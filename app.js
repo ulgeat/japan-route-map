@@ -2112,7 +2112,9 @@
   //  • tapping the map lowers it to peek.
   const isPhone = () => window.matchMedia('(max-width: 599px)').matches;
   const SHEET_ORDER = ['peek', 'half', 'full'];
-  const sheetPx = (st) => (st === 'peek' ? 74 : Math.round(window.innerHeight * (st === 'half' ? 0.5 : 0.88)));
+  // heights follow the visible app area (100dvh), which on iOS Safari ends above the bottom toolbar
+  const viewH = () => $('.layout')?.clientHeight || window.innerHeight;
+  const sheetPx = (st) => (st === 'peek' ? 74 : Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
   let sheetState = 'half';
   try { sheetState = localStorage.getItem('jrm:sheet') || 'half'; } catch { /* storage blocked */ }
   if (!SHEET_ORDER.includes(sheetState)) sheetState = 'half';
@@ -2238,6 +2240,8 @@
     $('#btnClearCache').addEventListener('click', clearCache);
     $('#searchForm').addEventListener('submit', onSearch);
     $('#searchInput').addEventListener('keydown', (e) => {
+      // the phone layout hides the search button, so submit explicitly on the keyboard's search/Enter key
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#searchForm').requestSubmit(); return; }
       if (e.key === 'ArrowDown' && !$('#searchResults').hidden) { e.preventDefault(); $('#searchResults li')?.focus(); }
       if (e.key === 'Escape') hideResults();
     });

@@ -691,3 +691,14 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   .map-day { height: 34px; border-radius: 17px; background: var(--surface); box-shadow: var(--shadow); padding: 0 14px; }
   .map-day.add { width: 34px; padding: 0; font-size: 18px; }
 }
+
+/* phone: search bar like Google Maps — no separate search button (the keyboard's search key submits),
+   even inner spacing; the app ends above Safari's bottom toolbar (dvh) so the sheet isn't hidden */
+@media (max-width: 599px) {
+  .layout { inset: auto; top: 0; left: 0; right: 0; height: 100vh; height: 100dvh; }
+  .map-search .search { height: 50px; padding: 0 6px; align-items: center; gap: 0; }
+  .map-search .search .btn { display: none; }
+  .map-search .search-box { display: flex; align-items: center; }
+  .map-search .search-box .search-icon { left: 8px; }
+  .map-search .search input { height: 44px; padding: 0 12px 0 34px; font-size: 16px; } /* 16px: no iOS zoom on focus */
+}

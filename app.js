@@ -1325,6 +1325,7 @@
     ensureRoutes(day, sched);
   }
 
+  let lastTabDay = null;
   function renderTabs() {
     const tabs = state.days.map((d) => h('button', {
       type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(d.id === state.activeDayId),
@@ -1332,11 +1333,18 @@
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
-    requestAnimationFrame(() => {
-      for (const el of document.querySelectorAll('.tab[aria-selected="true"], .map-day[aria-pressed="true"]')) {
-        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-    });
+    // When the day changes, bring its tab into view by scrolling only the tab strip sideways.
+    // (scrollIntoView also scrolled the itinerary panel up to the tabs on every re-render.)
+    if (state.activeDayId !== lastTabDay) {
+      lastTabDay = state.activeDayId;
+      requestAnimationFrame(() => {
+        for (const el of document.querySelectorAll('.tab[aria-selected="true"], .map-day[aria-pressed="true"]')) {
+          const strip = el.parentElement, r = el.getBoundingClientRect(), sr = strip.getBoundingClientRect();
+          if (r.left < sr.left) strip.scrollLeft += r.left - sr.left - 8;
+          else if (r.right > sr.right) strip.scrollLeft += r.right - sr.right + 8;
+        }
+      });
+    }
     // the same day switcher floats on the map while the itinerary panel is collapsed
     $('#mapDays').replaceChildren(...state.days.map((d) => h('button', {
       type: 'button', class: 'map-day', 'aria-pressed': String(d.id === state.activeDayId), title: `${d.title} ${d.date || ''}`,

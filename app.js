@@ -10,7 +10,7 @@
   const LS_SETTINGS = 'jrm:settings';
   const LS_QUOTA = 'jrm:quota';
   const NAVI_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
-  const NAVI_CANDIDATES = 5;
+  const NAVI_CANDIDATES = 10;
   const MIN = 60e3;
   const JST = 9 * 3600e3;
   const COLORS = { walk: '#6b7280', drive: '#2f3a4a', fail: '#a4a8b0', rail: '#5b7db1' };
@@ -109,6 +109,38 @@
     return 2 * R * Math.asin(Math.sqrt(x));
   }
 
+  function encodePolyline(coords) {
+    let lastLat = 0, lastLng = 0, out = '';
+    const enc = (v) => {
+      v = v < 0 ? ~(v << 1) : v << 1;
+      let r = '';
+      while (v >= 0x20) { r += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>= 5; }
+      return r + String.fromCharCode(v + 63);
+    };
+    for (const [lat, lng] of coords) {
+      const a = Math.round(lat * 1e5), b = Math.round(lng * 1e5);
+      out += enc(a - lastLat) + enc(b - lastLng);
+      lastLat = a; lastLng = b;
+    }
+    return out;
+  }
+
+  // Paths are kept as [[lat, lng], …] in memory and as encoded polyline strings in localStorage.
+  const mapRoutes = (entry, f) => (entry?.options ? { ...entry, options: entry.options.map(f) } : f(entry));
+  const packRoute = (r) => (r?.paths ? { ...r, paths: r.paths.map((p) => (Array.isArray(p.coords) ? { ...p, coords: encodePolyline(p.coords) } : p)) } : r);
+  const unpackRoute = (r) => (r?.paths ? { ...r, paths: r.paths.map((p) => (typeof p.coords === 'string' ? { ...p, coords: decodePolyline(p.coords) } : p)) } : r);
+  function packCache(c) {
+    return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, mapRoutes(v, packRoute)]));
+  }
+  function unpackCache(c) {
+    const out = {};
+    for (const [k, v] of Object.entries(c || {})) {
+      if (/^(transit|t5)\|/.test(k)) continue; // superseded by 't10' entries
+      try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
+    }
+    return out;
+  }
+
   function decodePolyline(str) {
     let i = 0, lat = 0, lng = 0;
     const out = [];
@@ -148,7 +180,7 @@
   // ── state ────────────────────────────────────────────────
   let S = { ...DEFAULT_SETTINGS, ...load(LS_SETTINGS, {}) };
   let state = null;
-  let cache = load(LS_CACHE, {});
+  let cache = unpackCache(load(LS_CACHE, {}));
   const failures = new Map(); // cacheKey → message (session only, so a retry is always possible)
   const inflight = new Set();
   let mapView = null;
@@ -173,12 +205,13 @@
   }
 
   // cache
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 't5' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 't10' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
     for (let tries = 0; tries < 20; tries++) {
-      if (store(LS_CACHE, cache)) return;
+      if (store(LS_CACHE, packCache(cache))) return;
       // over quota: drop the oldest quarter and retry
       const keys = Object.keys(cache).sort((x, y) => (cache[x].savedAt || 0) - (cache[y].savedAt || 0));
       if (keys.length <= 1) return;
@@ -341,6 +374,10 @@
       }
       options.push(normalizeNavitime(item, shapes, a, b, depMs));
     }
+    const seen = new Set();
+    const unique = options.filter((o) => { const k = routeSig(o); if (seen.has(k)) return false; seen.add(k); return true; });
+    options.length = 0;
+    options.push(...unique);
     return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
   }
 
@@ -361,7 +398,10 @@
     const total = rails.reduce((n, s) => n + (s.min || 1), 0);
     return rails.filter(isSubwayStep).reduce((n, s) => n + (s.min || 1), 0) / total;
   }
-  const routeSig = (route) => route.steps.filter((s) => s.kind === 'rail').map((s) => s.line).join('>') || 'walk';
+  // Identity of a candidate: each ride's line plus where it boards and alights. Two candidates on the
+  // same line from different stations are different routes; the same rides on a later train are not.
+  const routeSig = (route) => route.steps.filter((s) => s.kind === 'rail')
+    .map((s) => `${s.line}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk';
   function defaultOption(options) {
     if (!S.subwayPref || options.length < 2) return 0;
     const fastest = Math.min(...options.map((o) => o.durationMin ?? Infinity));
@@ -1143,6 +1183,7 @@
   // results — line-colour pills, depart–arrive, transfers, walking, fare, and badges (가장 빠름 …).
   // Hovering or focusing a row previews that candidate on the map.
   const openAlts = new Set();   // leg keys whose candidate list is open (session only)
+  const openAllAlts = new Set(); // leg keys showing every candidate, not just the first five
   let preview = null;           // { key, idx } candidate drawn on the map while hovered
   let lastDrawn = null;         // { day, sched } so a hover can redraw the map without a full render
 
@@ -1203,12 +1244,17 @@
     if (!open) return h('div', { class: 'alts' }, toggle);
 
     const badges = optionBadges(leg.options);
+    const SHOW_FIRST = 5;
+    const showAll = openAllAlts.has(leg.key) || leg.pick.idx >= SHOW_FIRST;
     const rows = leg.options.map((o, i) => {
       const rails = o.steps.filter((s) => s.kind === 'rail');
       const walkMin = o.steps.filter((s) => s.kind === 'walk').reduce((t, s) => t + (s.min || 0), 0);
       const shift = leg.depMs != null && o.requestedDep ? leg.depMs - parseIsoJst(o.requestedDep) : null;
       const span = shift != null && o.dep && o.arr ? `${fmtHM(parseIsoJst(o.dep) + shift)}–${fmtHM(parseIsoJst(o.arr) + shift)}` : null;
-      const meta = [span, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
+      // boarding station tells apart candidates on the same line ("아사쿠사 승차" vs "혼조아즈마바시 승차")
+      const boardJa = rails[0]?.from ? cleanName(rails[0].from, 'station') : null;
+      const board = boardJa ? `${koOf(boardJa, 'station', rails[0].fromCoord) || boardJa} 승차` : null;
+      const meta = [span, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
         walkMin ? `도보 ${walkMin}분` : null, o.fare ? `IC ${fmtYen(o.fare)}` : null].filter(Boolean);
       const on = i === leg.pick.idx;
       const choose = () => {
@@ -1236,7 +1282,11 @@
       h('div', { class: 'opt-dur' }, String(Math.round(o.durationMin ?? 0)), h('small', null, '분')));
     });
     return h('div', { class: 'alts open' }, toggle,
-      h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' }, rows),
+      h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' },
+        showAll ? rows : rows.slice(0, SHOW_FIRST),
+        !showAll && rows.length > SHOW_FIRST && h('li', { class: 'opts-more' },
+          h('button', { type: 'button', class: 'linklike', onclick: () => { openAllAlts.add(leg.key); render(); } },
+            `후보 ${rows.length - SHOW_FIRST}개 더 보기`))),
       leg.pick.manual && h('button', {
         type: 'button', class: 'linklike',
         onclick: () => { delete b.routePick; openAlts.delete(leg.key); saveState(); render(); },

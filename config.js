@@ -4,6 +4,6 @@
 //   naviProxy: URL of the Cloudflare Worker in worker/navitime-proxy.js, which holds the RapidAPI key.
 // Leave a value empty to make visitors enter their own key in 설정.
 window.JRM_CONFIG = {
-  googleKey: '',
+  googleKey: 'AIzaSyDYvpQ5mOi7iTbLCg4_1xLGUStn58dB9OY',
   naviProxy: '',
 };

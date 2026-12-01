@@ -1072,8 +1072,25 @@
     return gmapsPromise;
   }
 
-  function pinEl(n) {
-    return h('div', { class: 'pin' }, String(n));
+  function pinEl(label) {
+    return h('div', { class: `pin${String(label).length > 2 ? ' wide' : ''}` }, String(label));
+  }
+
+  // Stops within SAME_PLACE_M of each other are the same place visited more than once: one pin,
+  // labelled with all visit numbers in order. Clicking it focuses the first visit.
+  const SAME_PLACE_M = 30;
+  function pinGroups(stops) {
+    const groups = [];
+    stops.forEach((s, i) => {
+      const g = groups.find((x) => haversine(x, s) <= SAME_PLACE_M);
+      if (g) { g.nums.push(i + 1); g.names.push(s.name); } else groups.push({ lat: s.lat, lng: s.lng, nums: [i + 1], names: [s.name], idx: i });
+    });
+    return groups.map((g) => ({
+      ...g,
+      label: g.nums.join('·'),
+      title: g.nums.map((n, k) => `${n}. ${g.names[k]}`).join('\n'),
+      name: [...new Set(g.names)].join(' / '),
+    }));
   }
 
   class GoogleMapView {
@@ -1111,15 +1128,15 @@
         }));
       }
     }
-    marker(s, i, onClick) {
-      const position = { lat: s.lat, lng: s.lng }, title = `${i + 1}. ${s.name}`;
+    marker(m, onClick) {
+      const position = { lat: m.lat, lng: m.lng }, title = m.title;
       if (this.Adv) {
-        const el = pinEl(i + 1);
+        const el = pinEl(m.label);
         el.addEventListener('click', onClick);
-        const mk = new this.Adv({ map: this.map, position, content: el, title, zIndex: 100 + i });
+        const mk = new this.Adv({ map: this.map, position, content: el, title, zIndex: 100 + m.idx });
         this.objs.push(() => { mk.map = null; });
       } else {
-        const mk = new google.maps.Marker({ map: this.map, position, title, label: { text: String(i + 1), color: '#fff', fontWeight: '700' } });
+        const mk = new google.maps.Marker({ map: this.map, position, title, label: { text: m.label, color: '#fff', fontWeight: '700' } });
         mk.addListener('click', onClick);
         this.objs.push(() => mk.setMap(null));
       }
@@ -1127,7 +1144,7 @@
     draw(model) {
       this.clear();
       model.paths.forEach((p) => this.line(p));
-      model.stops.forEach((s, i) => this.marker(s, i, () => model.onStop(i)));
+      pinGroups(model.stops).forEach((m) => this.marker(m, () => model.onStop(m.idx)));
       if (model.fitKey !== this.fitKey) {
         this.fitKey = model.fitKey;
         this.fit(model.stops.map((s) => [s.lat, s.lng]));
@@ -1201,15 +1218,16 @@
       });
       layer((p) => p.style !== 'solid');
       layer((p) => p.style === 'solid');
-      model.stops.forEach((s, i) => {
+      pinGroups(model.stops).forEach((m) => {
         const g = mk('g', { class: 'pin-g', tabindex: 0 });
-        const x = X(s.lng), y = Y(s.lat);
-        const lbl = mk('text', { class: 'lbl', x: x + 18, y: y + 4 }); lbl.textContent = s.name;
-        const c = mk('circle', { class: 'pin-c', cx: x, cy: y, r: 13 });
-        const t = mk('text', { class: 'pin-t', x, y }); t.textContent = String(i + 1);
-        const title = mk('title'); title.textContent = `${i + 1}. ${s.name}`;
+        const x = X(m.lng), y = Y(m.lat);
+        const half = Math.max(13, 4 + m.label.length * 3.6); // pill grows with "1·5·9"
+        const lbl = mk('text', { class: 'lbl', x: x + half + 5, y: y + 4 }); lbl.textContent = m.name;
+        const c = mk('rect', { class: 'pin-c', x: x - half, y: y - 13, width: half * 2, height: 26, rx: 13 });
+        const t = mk('text', { class: 'pin-t', x, y }); t.textContent = m.label;
+        const title = mk('title'); title.textContent = m.title;
         g.append(title, lbl, c, t);
-        g.addEventListener('click', () => model.onStop(i));
+        g.addEventListener('click', () => model.onStop(m.idx));
         svg.append(g);
       });
       this.el.replaceChildren(svg);

@@ -591,3 +591,21 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   .map-search { left: 12px; width: calc(100% - 24px); }
   .place-card { max-height: 34vh; }
 }
+
+/* day switcher on the map, shown only while the itinerary panel is collapsed */
+.map-days {
+  position: absolute; top: 12px; right: 12px; z-index: 5; display: none; gap: 4px; padding: 4px;
+  max-width: calc(100% - 470px); overflow-x: auto; scrollbar-width: none;
+  background: var(--surface); border-radius: 10px; box-shadow: var(--shadow);
+}
+.map-days::-webkit-scrollbar { display: none; }
+.layout.collapsed .map-days { display: flex; }
+.map-day {
+  flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text-2); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.map-day:hover { background: var(--surface-2); color: var(--text); }
+.map-day[aria-pressed="true"] { background: var(--text); color: var(--bg); font-weight: 600; }
+.map-day[aria-pressed="true"] .tab-date { color: inherit; opacity: .75; }
+@media (max-width: 1000px) { .map-days { top: 64px; left: 40px; right: auto; max-width: calc(100% - 52px); } }
+.map-day .tab-date { margin-left: 5px; font-weight: 400; }

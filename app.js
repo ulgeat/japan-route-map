@@ -1314,6 +1314,11 @@
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
+    // the same day switcher floats on the map while the itinerary panel is collapsed
+    $('#mapDays').replaceChildren(...state.days.map((d) => h('button', {
+      type: 'button', class: 'map-day', 'aria-pressed': String(d.id === state.activeDayId), title: `${d.title} ${d.date || ''}`,
+      onclick: () => { state.activeDayId = d.id; saveState(); render(); },
+    }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date)))));
   }
 
   function renderWelcome() {

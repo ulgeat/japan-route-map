@@ -387,22 +387,52 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .leg-line.is-rail .tcol { padding-top: 11px; }
 
 /* candidate routes */
-.alts { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.alt {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px 0 7px; cursor: pointer;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-2);
-  font-size: 12px; font-variant-numeric: tabular-nums; transition: border-color .12s, background .12s;
+.alts { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.alts-toggle {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px 0 10px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 99px; background: var(--surface); color: var(--text-2);
+  font-size: 12px; font-weight: 500;
 }
-.alt:hover { border-color: var(--border-strong); color: var(--text); }
-.alt.on { border-color: var(--text); color: var(--text); box-shadow: inset 0 0 0 1px var(--text); }
-.alt-bars { display: inline-flex; gap: 2px; }
-.alt-bar { width: 4px; height: 14px; border-radius: 2px; }
-.alt-bar.walk { background: radial-gradient(circle, var(--walk) 1.5px, transparent 1.8px) center / 4px 5px repeat-y; }
-.alt-t { font-weight: 650; }
-.alt-x { color: var(--muted); }
-.alt-tag { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); }
-.alt-note { font-size: 11px; color: var(--muted); margin-left: 2px; }
-.leg-line.alts-line .leg-body { padding: 0 0 6px; }
+.alts-toggle:hover { border-color: var(--border-strong); color: var(--text); }
+.alts-toggle svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s; }
+.alts-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.alts-mode { color: var(--muted); font-weight: 400; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--border); }
+.opts {
+  list-style: none; margin: 0; padding: 4px; width: 100%;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+  animation: opts-in .18s ease-out;
+}
+@keyframes opts-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .opts { animation: none; } }
+.opt {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; align-items: start;
+  padding: 10px 10px 10px 8px; border-radius: 9px; cursor: pointer; outline: none;
+}
+.opt + .opt { margin-top: 2px; }
+.opt:hover, .opt:focus-visible { background: var(--surface-2); }
+.opt.on { background: var(--surface-2); }
+.radio { width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--border-strong); background: var(--surface); }
+.opt.on .radio { border: 5px solid var(--text); }
+.opt-main { min-width: 0; }
+.opt-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.pill {
+  display: inline-block; max-width: 100%; padding: 1px 7px; border-radius: 5px; font-size: 12px; font-weight: 650;
+  line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pill.walk { background: var(--surface-3); color: var(--text-2); }
+.pill-sep { color: var(--muted); font-size: 12px; }
+.opt-meta { margin-top: 4px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.opt-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.tag { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); }
+.tag.fast { background: #e3f4e8; color: #17733a; }
+.tag.subway { background: #e6effa; color: #1f5fa8; }
+@media (prefers-color-scheme: dark) {
+  .tag.fast { background: #173823; color: #7fd69c; }
+  .tag.subway { background: #172b45; color: #8fbcf0; }
+}
+.opt-dur { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; padding-top: 1px; }
+.opt-dur small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 1px; }
+.leg-line.alts-line .leg-body { padding: 0 0 8px; }
 .settings label.check { flex-direction: row; align-items: flex-start; gap: 8px; }
 .settings label.check input { height: 16px; width: 16px; margin: 2px 0 0; flex: none; }
 .settings label.check span { color: var(--text); }

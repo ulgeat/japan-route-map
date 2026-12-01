@@ -1138,30 +1138,113 @@
       h('div', { class: 'step-meta' }, `${MODE_LABEL[s.kind]} ${fmtDuration(s.min)}`, s.distanceM != null && ` · ${fmtDist(s.distanceM)}`));
   }
 
-  // Candidate routes as compact chips: line colours, time, transfers, and a "지하철" tag when the
-  // ride is all Toei / Tokyo Metro. The highlighted chip is the one drawn on the map.
-  function altChips(leg, b) {
-    if (leg.options.length < 2) return null;
-    const lineKo = (s) => { const n = cleanName(s.line, 'line'); return koOf(n, 'line') || n; };
-    return h('div', { class: 'alts', role: 'radiogroup', 'aria-label': '후보 경로' },
-      leg.options.map((o, i) => {
-        const rails = o.steps.filter((s) => s.kind === 'rail');
-        const on = i === leg.pick.idx;
-        return h('button', {
-          type: 'button', class: `alt${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on),
-          title: rails.map(lineKo).join(' → ') || '도보',
-          onclick: () => { b.routePick = routeSig(o); saveState(); render(); },
-        },
-        h('span', { class: 'alt-bars' }, rails.length
-          ? rails.map((s) => h('span', { class: 'alt-bar', style: `background:${s.color}` }))
-          : h('span', { class: 'alt-bar walk' })),
-        h('span', { class: 'alt-t' }, fmtDuration(o.durationMin)),
-        h('span', { class: 'alt-x' }, o.transfers ? `환승 ${o.transfers}` : '환승 없음'),
-        rails.length > 0 && subwayShare(o) === 1 && h('span', { class: 'alt-tag' }, '지하철'));
-      }),
-      leg.pick.manual
-        ? h('button', { type: 'button', class: 'linklike', title: '자동 선택으로 되돌리기', onclick: () => { delete b.routePick; saveState(); render(); } }, '자동 선택')
-        : h('span', { class: 'alt-note' }, S.subwayPref ? '지하철 우선 자동 선택' : '자동 선택'));
+  // ── candidate routes ─────────────────────────────────────
+  // Collapsed: one "다른 경로 N개" toggle. Open: a list modelled on Google Maps / Citymapper transit
+  // results — line-colour pills, depart–arrive, transfers, walking, fare, and badges (가장 빠름 …).
+  // Hovering or focusing a row previews that candidate on the map.
+  const openAlts = new Set();   // leg keys whose candidate list is open (session only)
+  let preview = null;           // { key, idx } candidate drawn on the map while hovered
+  let lastDrawn = null;         // { day, sched } so a hover can redraw the map without a full render
+
+  const OPERATOR_PREFIX = /^(도쿄메트로|도에이|JR|게이세이|도부|도큐|게이오|오다큐|세이부|게이큐|소테쓰|한큐|한신|긴테쓰|게이한|난카이|오사카메트로)\s+/;
+  function shortLine(s) {
+    const name = cleanName(s.line, 'line');
+    const full = koOf(name, 'line') || name;
+    const bare = full.replace(OPERATOR_PREFIX, '').replace(/\s*\(.*$/, '');
+    const m = /^(.*?(선|라인|익스프레스|모노레일|유리카모메|라이너))(\s|$)/.exec(bare);
+    return { short: m ? m[1] : bare, full };
+  }
+  function inkFor(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+    if (!m) return '#fff';
+    const n = parseInt(m[1], 16);
+    return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 165 ? '#1c1d21' : '#fff';
+  }
+  function linePill(s) {
+    const { short, full } = shortLine(s);
+    return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` }, short);
+  }
+
+  function optionBadges(options) {
+    // Lowest value among candidates, or null when more than half share it: a badge most rows carry
+    // says nothing ("환승 최소" on 4 of 5 rows).
+    const best = (arr) => {
+      const xs = arr.filter((v) => v != null);
+      if (xs.length < 2) return null;
+      const lo = Math.min(...xs);
+      return xs.filter((v) => v === lo).length > Math.max(1, Math.floor(options.length / 2)) ? null : lo;
+    };
+    const hasRail = (o) => o.steps.some((s) => s.kind === 'rail');
+    const fast = best(options.map((o) => o.durationMin));
+    const xfer = best(options.map((o) => (hasRail(o) ? o.transfers : null)));
+    const cheap = best(options.map((o) => o.fare || null));
+    return options.map((o) => {
+      const tags = [];
+      if (fast != null && o.durationMin === fast) tags.push('가장 빠름');
+      if (xfer != null && hasRail(o) && o.transfers === xfer) tags.push('환승 최소');
+      if (cheap != null && o.fare === cheap) tags.push('가장 저렴');
+      if (hasRail(o) && subwayShare(o) === 1) tags.push('지하철만');
+      if (!hasRail(o)) tags.push('도보만');
+      return tags;
+    });
+  }
+
+  function routeOptions(leg, b) {
+    const n = leg.options.length;
+    if (n < 2) return null;
+    const open = openAlts.has(leg.key);
+    const toggle = h('button', {
+      type: 'button', class: 'alts-toggle', 'aria-expanded': String(open),
+      onclick: () => { if (open) openAlts.delete(leg.key); else openAlts.add(leg.key); render(); },
+    },
+    h('span', { class: 'alts-label' }, open ? '경로 후보 닫기' : `다른 경로 ${n - 1}개`),
+    icon('down'),
+    h('span', { class: 'alts-mode' }, leg.pick.manual ? '직접 선택함' : S.subwayPref ? '지하철 우선 자동 선택' : '자동 선택'));
+    if (!open) return h('div', { class: 'alts' }, toggle);
+
+    const badges = optionBadges(leg.options);
+    const rows = leg.options.map((o, i) => {
+      const rails = o.steps.filter((s) => s.kind === 'rail');
+      const walkMin = o.steps.filter((s) => s.kind === 'walk').reduce((t, s) => t + (s.min || 0), 0);
+      const shift = leg.depMs != null && o.requestedDep ? leg.depMs - parseIsoJst(o.requestedDep) : null;
+      const span = shift != null && o.dep && o.arr ? `${fmtHM(parseIsoJst(o.dep) + shift)}–${fmtHM(parseIsoJst(o.arr) + shift)}` : null;
+      const meta = [span, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
+        walkMin ? `도보 ${walkMin}분` : null, o.fare ? `IC ${fmtYen(o.fare)}` : null].filter(Boolean);
+      const on = i === leg.pick.idx;
+      const choose = () => {
+        b.routePick = routeSig(o);
+        openAlts.delete(leg.key);
+        preview = null;
+        saveState(); render();
+      };
+      const show = () => { preview = { key: leg.key, idx: i }; redrawMap(); };
+      const hide = () => { if (preview?.key === leg.key && preview.idx === i) { preview = null; redrawMap(); } };
+      return h('li', {
+        class: `opt${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), tabindex: 0,
+        onclick: choose,
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } },
+        onmouseenter: show, onmouseleave: hide, onfocus: show, onblur: hide,
+      },
+      h('span', { class: 'radio', 'aria-hidden': 'true' }),
+      h('div', { class: 'opt-main' },
+        h('div', { class: 'opt-pills' }, rails.length
+          ? rails.flatMap((s, k) => (k ? [h('span', { class: 'pill-sep' }, '›'), linePill(s)] : [linePill(s)]))
+          : h('span', { class: 'pill walk' }, '도보')),
+        h('div', { class: 'opt-meta' }, meta.join(' · ')),
+        badges[i].length > 0 && h('div', { class: 'opt-tags' },
+          badges[i].map((t) => h('span', { class: `tag${t === '가장 빠름' ? ' fast' : t === '지하철만' ? ' subway' : ''}` }, t)))),
+      h('div', { class: 'opt-dur' }, String(Math.round(o.durationMin ?? 0)), h('small', null, '분')));
+    });
+    return h('div', { class: 'alts open' }, toggle,
+      h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' }, rows),
+      leg.pick.manual && h('button', {
+        type: 'button', class: 'linklike',
+        onclick: () => { delete b.routePick; openAlts.delete(leg.key); saveState(); render(); },
+      }, '자동 선택으로 되돌리기'));
+  }
+
+  function redrawMap() {
+    if (lastDrawn) renderMap(lastDrawn.day, lastDrawn.sched);
   }
 
   function legRow(day, leg, i) {
@@ -1189,7 +1272,7 @@
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
-      const alts = altChips(leg, b);
+      const alts = routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));
       lines.push(legLine('foot', null, railPiece('link'), h('div', { class: 'leg-links' }, link, transitLink)));
@@ -1208,10 +1291,12 @@
   }
 
   function renderMap(day, sched) {
+    lastDrawn = { day, sched };
     if (!mapView) return;
     const paths = [];
     for (const leg of sched.legs) {
-      if (leg.route) paths.push(...leg.route.paths);
+      const shown = preview?.key === leg.key ? leg.options[preview.idx] : leg.route;
+      if (shown) paths.push(...shown.paths);
       else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint' });
     }
     mapView.draw({

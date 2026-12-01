@@ -1109,8 +1109,9 @@
       this.map = new Map(this.el, {
         center: { lat: 35.68, lng: 139.76 }, zoom: 12, mapId: S.mapId || 'DEMO_MAP_ID',
         mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
-        clickableIcons: false, gestureHandling: 'greedy',
+        clickableIcons: false, gestureHandling: 'greedy', disableDefaultUI: isPhone(),
       });
+      this.map.addListener('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
     }
     destroy() { this.clear(); this.el.replaceChildren(); }
     center() { const c = this.map.getCenter(); return c ? { lat: c.lat(), lng: c.lng() } : null; }
@@ -1162,7 +1163,9 @@
       if (pts.length === 1) { this.map.setCenter({ lat: pts[0][0], lng: pts[0][1] }); this.map.setZoom(15); return; }
       const b = new google.maps.LatLngBounds();
       pts.forEach(([lat, lng]) => b.extend({ lat, lng }));
-      this.map.fitBounds(b, 56);
+      this.map.fitBounds(b, isPhone()
+        ? { top: 130, left: 24, right: 24, bottom: $('#panel').getBoundingClientRect().height + 24 }
+        : 56);
     }
     focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }
     // the place card covers the left of the map: shift the view so the place shows to its right
@@ -1335,7 +1338,8 @@
     $('#mapDays').replaceChildren(...state.days.map((d) => h('button', {
       type: 'button', class: 'map-day', 'aria-pressed': String(d.id === state.activeDayId), title: `${d.title} ${d.date || ''}`,
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
-    }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date)))));
+    }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date)))),
+    h('button', { type: 'button', class: 'map-day add', title: '날짜 추가', 'aria-label': '날짜 추가', onclick: addDay }, '+'));
   }
 
   function renderWelcome() {
@@ -1950,6 +1954,7 @@
 
   // stopNo: set when the place is already in the itinerary (opened from a stop card or its pin)
   async function showPlace(p, stopNo = null) {
+    if (isPhone()) setSheet('peek');
     placeShown = { p, d: null, loading: true, stopNo };
     renderPlaceCard();
     if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
@@ -2097,6 +2102,104 @@
   }
 
   // ── init ─────────────────────────────────────────────────
+  // ── phone layout: bottom sheet ───────────────────────────
+  // Under 600px the itinerary is a sheet over a full-screen map, behaving like Google Maps' sheet:
+  //  • three resting heights: peek (handle + day title), half, full;
+  //  • drag anywhere on it (not on text boxes) — it follows the finger, then settles to the nearest
+  //    height, or to the next one in the flick direction when released fast;
+  //  • dragging up raises the sheet first; only when full does the list scroll; dragging down from
+  //    the top of the list lowers it again;
+  //  • tapping the map lowers it to peek.
+  const isPhone = () => window.matchMedia('(max-width: 599px)').matches;
+  const SHEET_ORDER = ['peek', 'half', 'full'];
+  const sheetPx = (st) => (st === 'peek' ? 74 : Math.round(window.innerHeight * (st === 'half' ? 0.5 : 0.88)));
+  let sheetState = 'half';
+  try { sheetState = localStorage.getItem('jrm:sheet') || 'half'; } catch { /* storage blocked */ }
+  if (!SHEET_ORDER.includes(sheetState)) sheetState = 'half';
+
+  function setSheet(st, animate = true) {
+    if (!SHEET_ORDER.includes(st)) return;
+    sheetState = st;
+    try { localStorage.setItem('jrm:sheet', st); } catch { /* storage blocked */ }
+    const panel = $('#panel');
+    panel.classList.toggle('settling', animate);
+    panel.style.setProperty('--sheet-h', `${sheetPx(st)}px`);
+    panel.dataset.sheet = st;
+    if (st !== 'full') panel.scrollTop = 0;
+  }
+
+  function bindSheet() {
+    const panel = $('#panel');
+    let drag = null; // { y0, h0, samples: [[t, y]], active }
+    const typing = (el) => el.closest('input, textarea, select, [contenteditable]');
+    panel.addEventListener('touchstart', (e) => {
+      if (!isPhone() || e.touches.length !== 1 || typing(e.target)) { drag = null; return; }
+      const y = e.touches[0].clientY;
+      drag = { y0: y, h0: panel.getBoundingClientRect().height, samples: [[e.timeStamp, y]], active: false };
+    }, { passive: true });
+    panel.addEventListener('touchmove', (e) => {
+      if (!drag) return;
+      const y = e.touches[0].clientY, dy = y - drag.y0;
+      drag.samples.push([e.timeStamp, y]);
+      if (drag.samples.length > 5) drag.samples.shift();
+      if (!drag.active) {
+        if (Math.abs(dy) < 6) return;
+        // full sheet: let the list scroll, except a downward drag starting at the top of the list
+        if (sheetState === 'full' && (dy < 0 || panel.scrollTop > 0)) { drag = null; return; }
+        drag.active = true;
+        drag.y0 = y; drag.h0 = panel.getBoundingClientRect().height;
+        panel.classList.remove('settling');
+      }
+      e.preventDefault();
+      const h = Math.min(sheetPx('full'), Math.max(sheetPx('peek') - 20, drag.h0 - (y - drag.y0)));
+      panel.style.setProperty('--sheet-h', `${h}px`);
+    }, { passive: false });
+    const finish = () => {
+      if (!drag?.active) { drag = null; return; }
+      const [t0, y0] = drag.samples[0], [t1, y1] = drag.samples.at(-1);
+      const v = t1 > t0 ? (y1 - y0) / (t1 - t0) : 0; // px/ms, positive = finger moving down
+      const h = panel.getBoundingClientRect().height;
+      let target;
+      if (Math.abs(v) > 0.35) {
+        // flick: next resting height in that direction from where the sheet is now
+        const heights = SHEET_ORDER.map((st) => [st, sheetPx(st)]);
+        target = v < 0 ? (heights.find(([, px]) => px > h + 8) || heights.at(-1))[0]
+          : ([...heights].reverse().find(([, px]) => px < h - 8) || heights[0])[0];
+      } else {
+        target = SHEET_ORDER.reduce((a, b) => (Math.abs(sheetPx(b) - h) < Math.abs(sheetPx(a) - h) ? b : a));
+      }
+      drag = null;
+      setSheet(target);
+    };
+    panel.addEventListener('touchend', finish);
+    panel.addEventListener('touchcancel', finish);
+    // keyboard access to the handle: Enter/Space steps up, from full back to peek
+    $('#sheetHandle').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      setSheet(SHEET_ORDER[(SHEET_ORDER.indexOf(sheetState) + 1) % SHEET_ORDER.length]);
+    });
+    window.addEventListener('resize', () => setSheet(sheetState, false));
+    setSheet(sheetState, false);
+  }
+
+  function bindMenu() {
+    const btn = $('#menuBtn'), menu = $('#mobileMenu');
+    const close = () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu.hidden = !menu.hidden;
+      btn.setAttribute('aria-expanded', String(!menu.hidden));
+    });
+    menu.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (!act) return;
+      close();
+      $(`#${act}`).click();
+    });
+    document.addEventListener('click', (e) => { if (!e.target.closest('#mobileMenu, #menuBtn')) close(); });
+  }
+
   function applyPanel() {
     const collapsed = !!S.panelCollapsed;
     $('.layout').classList.toggle('collapsed', collapsed);
@@ -2110,6 +2213,8 @@
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
     $('#addDayBtn').addEventListener('click', addDay);
+    bindSheet();
+    bindMenu();
     $('#btnShare').addEventListener('click', () => { $('#shareMsg').textContent = ''; $('#shareOut').hidden = true; $('#shareDlg').showModal(); });
     $('#shareDay').addEventListener('click', () => makeShareLink(true));
     $('#shareAll').addEventListener('click', () => makeShareLink(false));
@@ -2301,6 +2406,7 @@
 
   async function init() {
     $('#verBadge').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
+    $('#verBadgeM').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     checkForUpdate();
     setInterval(checkForUpdate, 5 * 60e3);
     bindUI();

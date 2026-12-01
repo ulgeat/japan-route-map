@@ -519,6 +519,34 @@
     return fetchNavitime(a, b, depMs);
   }
 
+  // Street shape of a walk between two points (OSM foot routing). Endpoints closer than 60 m, or a
+  // failed lookup, keep the straight line. Shapes are kept in jrm:walkshapes (most recent 400).
+  const LS_WALKSHAPES = 'jrm:walkshapes';
+  const walkShapes = load(LS_WALKSHAPES, {});
+  const walkShapeWait = new Map();
+  let walkShapesTimer = null;
+  function walkShape(p, q) {
+    const straight = [p, q];
+    if (MOCK || haversine({ lat: p[0], lng: p[1] }, { lat: q[0], lng: q[1] }) < 60) return Promise.resolve(straight);
+    const key = [p[0], p[1], q[0], q[1]].map(round5).join(',');
+    if (walkShapes[key]) return Promise.resolve(decodePolyline(walkShapes[key]));
+    if (walkShapeWait.has(key)) return walkShapeWait.get(key);
+    const job = fetchOsmRoute({ lat: p[0], lng: p[1] }, { lat: q[0], lng: q[1] }, 'walk')
+      .then((r) => {
+        const coords = r.paths[0].coords;
+        walkShapes[key] = encodePolyline(coords);
+        const keys = Object.keys(walkShapes);
+        if (keys.length > 400) keys.slice(0, keys.length - 400).forEach((k) => delete walkShapes[k]);
+        clearTimeout(walkShapesTimer);
+        walkShapesTimer = setTimeout(() => store(LS_WALKSHAPES, walkShapes), 500);
+        return coords;
+      })
+      .catch((e) => { console.warn('walk shape failed', e); return straight; })
+      .finally(() => walkShapeWait.delete(key));
+    walkShapeWait.set(key, job);
+    return job;
+  }
+
   async function odptRoute(a, b, depMs) {
     const R = window.JRMOdpt;
     await R.load();
@@ -567,6 +595,8 @@
         requestedDep: fmtLocalIso(depMs), dep: toIso(j.dep), arr: toIso(j.arr), steps, paths,
       };
     });
+    await Promise.all(options.flatMap((o) => o.paths.filter((p) => p.color === COLORS.walk && p.coords.length === 2)
+      .map(async (p) => { p.coords = await walkShape(p.coords[0], p.coords[1]); })));
     return { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options };
   }
 
@@ -1913,6 +1943,7 @@
   }
 
   function addStop(p) {
+    rememberRecent(p);
     activeDay().stops.push(newStop(p));
     saveState(); render();
     requestAnimationFrame(() => document.querySelector('#itinerary .stop-row:last-child')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -1946,23 +1977,140 @@
       const ul = $('#searchResults');
       if (!results.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
       setSearchMsg(MOCK ? '목업 장소 목록입니다.' : '');
-      const pick = (p) => { hideResults(); setSearchMsg(''); showPlace(p); };
-      ul.replaceChildren(...results.map((p) => h('li', {
-        tabindex: 0, role: 'option',
-        onclick: () => pick(p),
-        onkeydown: (ev) => {
-          if (ev.key === 'Enter') { ev.preventDefault(); pick(p); }
-          if (ev.key === 'ArrowDown') { ev.preventDefault(); ev.currentTarget.nextElementSibling?.focus(); }
-          if (ev.key === 'ArrowUp') { ev.preventDefault(); (ev.currentTarget.previousElementSibling || input).focus(); }
-          if (ev.key === 'Escape') { hideResults(); input.focus(); }
-        },
-      }, h('div', { class: 'nm' }, p.name), p.address && h('div', { class: 'addr' }, p.address))));
-      ul.hidden = false;
+      suggestSeq++; // a late suggestion response must not replace these results
+      showList(null, results.map((p) => ({ name: p.name, address: p.address, icon: 'pin', pick: () => showPlace(p) })));
     } catch (err) {
       console.warn(err);
       setSearchMsg(err.message || String(err), true);
       hideResults();
     }
+  }
+
+  // ── search suggestions ───────────────────────────────────
+  // Like Google Maps: focusing the empty box lists recently added places; typing lists suggestions
+  // (Places Autocomplete, New) as you go; Enter still runs a full text search. The list shows only
+  // while the box is in use.
+  const LS_RECENT = 'jrm:recent';
+  const RECENT_MAX = 8;
+  let suggestSeq = 0, suggestTimer = null, acSession = null;
+
+  function recentPlaces() {
+    let list = load(LS_RECENT, null);
+    if (!Array.isArray(list)) {
+      // first use: seed from the itinerary, latest stops first
+      list = [];
+      for (const d of [...state.days].reverse()) for (const st of [...d.stops].reverse()) list.push(st);
+    }
+    const seen = new Set(), out = [];
+    for (const p of list) {
+      const k = p.placeId || `${p.name}@${p.lat},${p.lng}`;
+      if (!p.name || p.lat == null || seen.has(k)) continue;
+      seen.add(k);
+      out.push({ name: p.name, address: p.address || '', lat: p.lat, lng: p.lng, placeId: p.placeId || '' });
+      if (out.length >= RECENT_MAX) break;
+    }
+    return out;
+  }
+  function rememberRecent(p) {
+    const list = recentPlaces().filter((r) => (p.placeId ? r.placeId !== p.placeId : r.name !== p.name));
+    list.unshift({ name: p.name, address: p.address || '', lat: p.lat, lng: p.lng, placeId: p.placeId || '' });
+    store(LS_RECENT, list.slice(0, RECENT_MAX));
+  }
+
+  const LIST_ICONS = {
+    recent: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+    pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>',
+    search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></svg>',
+  };
+  // items: [{ name, address, icon, pick }]
+  function showList(title, items) {
+    const ul = $('#searchResults'), input = $('#searchInput');
+    if (!items.length) { hideResults(); return; }
+    const choose = (it) => { hideResults(); setSearchMsg(''); input.blur(); it.pick(); };
+    const sib = (el, dir) => { let n = el[dir]; while (n && !n.classList.contains('sr-item')) n = n[dir]; return n; };
+    ul.replaceChildren(
+      ...(title ? [h('li', { class: 'sr-head', role: 'presentation' }, title)] : []),
+      ...items.map((it) => {
+        const ic = h('span', { class: 'sr-ic', 'aria-hidden': 'true' });
+        ic.innerHTML = LIST_ICONS[it.icon] || '';
+        return h('li', {
+          tabindex: 0, role: 'option', class: 'sr-item',
+          onmousedown: (ev) => ev.preventDefault(), // keep focus in the box so the list doesn't close first
+          onclick: () => choose(it),
+          onkeydown: (ev) => {
+            if (ev.key === 'Enter') { ev.preventDefault(); choose(it); }
+            if (ev.key === 'ArrowDown') { ev.preventDefault(); sib(ev.currentTarget, 'nextElementSibling')?.focus(); }
+            if (ev.key === 'ArrowUp') { ev.preventDefault(); (sib(ev.currentTarget, 'previousElementSibling') || input).focus(); }
+            if (ev.key === 'Escape') { hideResults(); input.focus(); }
+          },
+        }, ic, h('div', { class: 'sr-txt' }, h('div', { class: 'nm' }, it.name), it.address && h('div', { class: 'addr' }, it.address)));
+      }));
+    ul.hidden = false;
+  }
+
+  function showRecent() {
+    const items = recentPlaces().map((p) => ({ name: p.name, address: p.address, icon: 'recent', pick: () => showPlace(p) }));
+    if (items.length) showList('최근 추가한 장소', items); else hideResults();
+  }
+
+  async function autocomplete(q) {
+    if (MOCK) {
+      return (await searchPlaces(q)).map((p) => ({ name: p.name, address: p.address, icon: 'pin', pick: () => showPlace(p) }));
+    }
+    acSession = acSession || (crypto.randomUUID?.() || uid('ac'));
+    const center = mapView?.center?.() || { lat: 35.68, lng: 139.76 };
+    const json = await fetchJson('https://places.googleapis.com/v1/places:autocomplete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': S.googleKey },
+      body: JSON.stringify({
+        input: q, languageCode: 'ko', regionCode: 'JP', sessionToken: acSession,
+        locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } },
+      }),
+    }, 'Places Autocomplete');
+    return (json.suggestions || []).map((x) => x.placePrediction).filter(Boolean).map((pp) => ({
+      name: pp.structuredFormat?.mainText?.text || pp.text?.text || '',
+      address: pp.structuredFormat?.secondaryText?.text || '',
+      icon: 'pin',
+      pick: () => pickPrediction(pp),
+    }));
+  }
+
+  // a suggestion carries no coordinates: fetch the place (this ends the autocomplete session), then show it
+  async function pickPrediction(pp) {
+    const token = acSession; acSession = null;
+    setSearchMsg('불러오는 중…');
+    try {
+      const qs = new URLSearchParams({ languageCode: 'ko', regionCode: 'JP', ...(token ? { sessionToken: token } : {}) });
+      const d = await fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(pp.placeId)}?${qs}`, {
+        headers: { 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': PLACE_FIELDS },
+      }, 'Place Details');
+      setSearchMsg('');
+      const p = { name: d.displayName?.text || pp.structuredFormat?.mainText?.text || '', address: d.formattedAddress || '',
+        lat: d.location.latitude, lng: d.location.longitude, placeId: d.id || pp.placeId };
+      showPlace(p, null, d);
+    } catch (e) {
+      console.warn(e);
+      setSearchMsg(e.message || String(e), true);
+    }
+  }
+
+  const COORD_RE = /^(?:.*@\s*)?-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/;
+  function onSearchInput() {
+    clearTimeout(suggestTimer);
+    const q = $('#searchInput').value.trim();
+    setSearchMsg('');
+    if (!q) { suggestSeq++; showRecent(); return; }
+    if (COORD_RE.test(q)) { suggestSeq++; hideResults(); return; } // coordinates: Enter adds them
+    if (!MOCK && !S.googleKey) return;
+    const seq = ++suggestSeq;
+    suggestTimer = setTimeout(async () => {
+      try {
+        const items = await autocomplete(q);
+        if (seq !== suggestSeq || !document.activeElement?.closest('#mapSearch')) return;
+        items.push({ name: `'${q}' 검색`, address: '', icon: 'search', pick: () => $('#searchForm').requestSubmit() });
+        showList(null, items);
+      } catch (e) { console.warn('autocomplete failed', e); }
+    }, 180);
   }
 
   // ── place card ───────────────────────────────────────────
@@ -1994,13 +2142,13 @@
   }
 
   // stopNo: set when the place is already in the itinerary (opened from a stop card or its pin)
-  async function showPlace(p, stopNo = null) {
+  async function showPlace(p, stopNo = null, prefetched = null) {
     if (isPhone()) setSheet('peek');
     placeShown = { p, d: null, loading: true, stopNo };
     renderPlaceCard();
     if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
     mapView?.clearCard?.();
-    try { placeShown.d = await placeDetails(p); } catch (e) { console.warn(e); placeShown.error = e.message; }
+    try { placeShown.d = prefetched || await placeDetails(p); } catch (e) { console.warn(e); placeShown.error = e.message; }
     if (placeShown?.p === p) { placeShown.loading = false; renderPlaceCard(); }
   }
   function closePlace() {
@@ -2280,10 +2428,20 @@
     $('#importFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importJson(f); });
     $('#btnClearCache').addEventListener('click', clearCache);
     $('#searchForm').addEventListener('submit', onSearch);
+    $('#searchInput').addEventListener('input', onSearchInput);
+    $('#searchInput').addEventListener('focus', () => {
+      if (!$('#searchInput').value.trim()) showRecent(); else if ($('#searchResults').hidden) onSearchInput();
+    });
+    $('#searchInput').addEventListener('blur', () => setTimeout(() => {
+      if (!document.activeElement?.closest('#searchResults')) { suggestSeq++; hideResults(); }
+    }, 120));
+    $('#searchResults').addEventListener('focusout', (e) => {
+      if (!e.relatedTarget?.closest('#mapSearch')) hideResults();
+    });
     $('#searchInput').addEventListener('keydown', (e) => {
       // the phone layout hides the search button, so submit explicitly on the keyboard's search/Enter key
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#searchForm').requestSubmit(); return; }
-      if (e.key === 'ArrowDown' && !$('#searchResults').hidden) { e.preventDefault(); $('#searchResults li')?.focus(); }
+      if (e.key === 'ArrowDown' && !$('#searchResults').hidden) { e.preventDefault(); $('#searchResults li.sr-item')?.focus(); }
       if (e.key === 'Escape') hideResults();
     });
     document.addEventListener('click', (e) => { if (!e.target.closest('#mapSearch')) hideResults(); });

@@ -708,3 +708,12 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 @media (max-width: 599px) {
   #map { inset: auto; top: 0; left: 0; width: calc(100% / 0.9); height: calc(100% / 0.9); zoom: 0.9; }
 }
+
+/* ── search suggestions / recent places ── */
+.search-results .sr-head { padding: 6px 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted); cursor: default; }
+.search-results .sr-head:hover { background: none; }
+.search-results .sr-item { display: flex; align-items: center; gap: 10px; }
+.search-results .sr-ic { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-2); display: grid; place-items: center; }
+.search-results .sr-ic svg { width: 16px; height: 16px; fill: none; stroke: var(--text-2); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.search-results .sr-txt { min-width: 0; }
+.search-results .sr-txt .nm, .search-results .sr-txt .addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

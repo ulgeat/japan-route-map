@@ -1,0 +1,11 @@
+{
+  "routes": [
+    {
+      "distanceMeters": 2400,
+      "duration": "540s",
+      "polyline": {
+        "encodedPolyline": "op~xEk`gtYf@kMfOcBzJrDbBwQfEgTwB_XsDsI"
+      }
+    }
+  ]
+}

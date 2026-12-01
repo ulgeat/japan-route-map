@@ -1,0 +1,1081 @@
+'use strict';
+(() => {
+  // ── constants ────────────────────────────────────────────
+  const params = new URLSearchParams(location.search);
+  const MOCK = params.get('mock') === '1';
+  const MOCK_FAIL = (params.get('fail') || '').split(',').filter(Boolean); // e.g. ?mock=1&fail=transit
+  const SUFFIX = MOCK ? ':mock' : '';
+  const LS_STATE = 'jrm:v1' + SUFFIX;
+  const LS_CACHE = 'jrm:cache' + SUFFIX;
+  const LS_SETTINGS = 'jrm:settings';
+  const NAVI_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
+  const MIN = 60e3;
+  const JST = 9 * 3600e3;
+  const COLORS = { walk: '#8c9099', drive: '#2f3a4a', fail: '#a4a8b0', rail: '#5b7db1' };
+  const MODE_LABEL = { auto: '자동', transit: '대중교통', walk: '도보', drive: '자동차' };
+  const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
+  const DEFAULT_SETTINGS = {
+    googleKey: '', mapId: '', rapidKey: '', rapidHost: NAVI_HOST, naviBase: '',
+    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, welcomeDismissed: false,
+  };
+
+  // ── small utils ──────────────────────────────────────────
+  const $ = (s, r = document) => r.querySelector(s);
+  const pad = (n) => String(n).padStart(2, '0');
+  const uid = (p) => p + Math.random().toString(36).slice(2, 9);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const round5 = (v) => Math.round(v * 1e5) / 1e5;
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k === 'style') el.style.cssText = v;
+        else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+        else if (k === 'value' || k === 'checked') el[k] = v;
+        else el.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const c of kids.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : String(c));
+    }
+    return el;
+  }
+
+  const ICONS = {
+    up: '<path d="m6 15 6-6 6 6"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  };
+  function icon(name) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('aria-hidden', 'true');
+    s.innerHTML = ICONS[name];
+    return s;
+  }
+
+  function load(key, fallback) {
+    try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
+  }
+  function store(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; }
+  }
+
+  // Times are kept as "JST wall-clock as UTC" milliseconds, so getUTC* reads Japan local time.
+  function jstMs(dateStr, hm) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const [hh, mm] = (hm || '00:00').split(':').map(Number);
+    return Date.UTC(y, m - 1, d, hh, mm);
+  }
+  function parseIsoJst(iso) {
+    if (!iso) return NaN;
+    return /([zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? Date.parse(iso) + JST : Date.parse(iso + 'Z');
+  }
+  const fmtLocalIso = (ms) => new Date(ms).toISOString().slice(0, 19);
+  const fmtIsoJst = (ms) => fmtLocalIso(ms) + '+09:00';
+  const fmtHM = (ms) => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
+  function todayStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  function addDays(dateStr, n) {
+    const d = new Date(jstMs(dateStr, '00:00') + n * 86400e3);
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  }
+  function fmtDuration(min) {
+    if (min == null || !isFinite(min)) return '–';
+    min = Math.round(min);
+    if (min < 60) return `${min}분`;
+    return `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`;
+  }
+  const fmtDist = (m) => (m == null ? '' : m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`);
+  const fmtYen = (n) => `${Number(n).toLocaleString('ko-KR')}엔`;
+  const fmtDateShort = (s) => { if (!s) return ''; const [, m, d] = s.split('-'); return `${+m}/${+d}`; };
+
+  function haversine(a, b) {
+    const R = 6371e3, rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+    const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(x));
+  }
+
+  function decodePolyline(str) {
+    let i = 0, lat = 0, lng = 0;
+    const out = [];
+    while (i < str.length) {
+      for (let k = 0; k < 2; k++) {
+        let shift = 0, result = 0, b;
+        do { b = str.charCodeAt(i++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+        const d = result & 1 ? ~(result >> 1) : result >> 1;
+        if (k === 0) lat += d; else lng += d;
+      }
+      out.push([lat / 1e5, lng / 1e5]);
+    }
+    return out;
+  }
+
+  function normColor(c) {
+    if (!c) return null;
+    c = String(c).trim();
+    return /^[0-9a-f]{6}$/i.test(c) ? '#' + c : c;
+  }
+  function pickFare(f) {
+    if (f == null) return null;
+    if (typeof f === 'number') return f;
+    if (typeof f === 'object') {
+      if (typeof f.unit_0 === 'number') return f.unit_0;
+      const v = Object.values(f).find((x) => typeof x === 'number');
+      return v ?? null;
+    }
+    return null;
+  }
+
+  // ── state ────────────────────────────────────────────────
+  let S = { ...DEFAULT_SETTINGS, ...load(LS_SETTINGS, {}) };
+  let state = null;
+  let cache = load(LS_CACHE, {});
+  const failures = new Map(); // cacheKey → message (session only, so a retry is always possible)
+  const inflight = new Set();
+  let mapView = null;
+
+  const activeDay = () => state.days.find((d) => d.id === state.activeDayId) || state.days[0];
+  const saveState = () => store(LS_STATE, state);
+  const saveSettings = () => store(LS_SETTINGS, S);
+
+  function newDay(n, date) {
+    return { id: uid('d'), title: `${n}일차`, date, startTime: '09:00', stops: [] };
+  }
+  function newStop(p) {
+    return {
+      id: uid('s'), name: p.name, placeId: p.placeId || '', lat: round5(p.lat), lng: round5(p.lng),
+      address: p.address || '', stayMin: p.stayMin ?? 60, note: '', legMode: p.legMode || 'auto',
+    };
+  }
+  function validState(s) {
+    return s && s.version === 1 && Array.isArray(s.days) && s.days.length > 0 &&
+      s.days.every((d) => d && d.id && Array.isArray(d.stops) &&
+        d.stops.every((p) => p && p.id && isFinite(p.lat) && isFinite(p.lng)));
+  }
+
+  // cache
+  const cacheKey = (mode, a, b) => `${mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  function cachePut(key, route) {
+    route.savedAt = Date.now();
+    cache[key] = route;
+    for (let tries = 0; tries < 20; tries++) {
+      if (store(LS_CACHE, cache)) return;
+      // over quota: drop the oldest quarter and retry
+      const keys = Object.keys(cache).sort((x, y) => (cache[x].savedAt || 0) - (cache[y].savedAt || 0));
+      if (keys.length <= 1) return;
+      keys.slice(0, Math.ceil(keys.length / 4)).forEach((k) => delete cache[k]);
+    }
+  }
+
+  // ── fixtures (mock mode) ─────────────────────────────────
+  const fixtureCache = {};
+  async function fixture(name) {
+    if (!fixtureCache[name]) {
+      fixtureCache[name] = fetch(`fixtures/${name}`).then((r) => {
+        if (!r.ok) throw new Error(`fixtures/${name} 를 읽지 못했습니다`);
+        return r.json();
+      });
+    }
+    return clone(await fixtureCache[name]);
+  }
+
+  // Similarity transform that maps fixture start/goal onto the requested start/goal,
+  // so mock routes have a plausible shape between any two stops.
+  function similarity(s0, g0, s1, g1) {
+    const k = Math.cos((s1[0] * Math.PI) / 180);
+    const toZ = (p) => [p[1] * k, p[0]];
+    const A = toZ(s0), B = toZ(g0), C = toZ(s1), D = toZ(g1);
+    const ux = B[0] - A[0], uy = B[1] - A[1], vx = D[0] - C[0], vy = D[1] - C[1];
+    const den = ux * ux + uy * uy || 1e-12;
+    const ar = (vx * ux + vy * uy) / den, ai = (vy * ux - vx * uy) / den;
+    return (p) => {
+      const z = toZ(p), x = z[0] - A[0], y = z[1] - A[1];
+      return [round5(C[1] + ai * x + ar * y), round5((C[0] + ar * x - ai * y) / k)];
+    };
+  }
+  const ll = (p) => ({ lat: p[0], lng: p[1] });
+
+  async function mockNavitime(a, b, depMs) {
+    if (MOCK_FAIL.includes('transit')) { await sleep(300); throw new Error('목업: 대중교통 조회 실패 (?fail=transit)'); }
+    const fx = await fixture('navitime_route_transit.json');
+    const it = fx.items[0], secs = it.sections, m = it.summary.move;
+    const s0 = [secs[0].coord.lat, secs[0].coord.lon], g0 = [secs.at(-1).coord.lat, secs.at(-1).coord.lon];
+    const tf = similarity(s0, g0, [a.lat, a.lng], [b.lat, b.lng]);
+    const ratio = Math.max(0.25, haversine(a, b) / haversine(ll(s0), ll(g0)));
+    const base = parseIsoJst(m.from_time);
+    const tt = (iso) => fmtIsoJst(depMs + Math.round(((parseIsoJst(iso) - base) * ratio) / MIN) * MIN);
+    for (const s of secs) {
+      if (s.coord) { const [la, lo] = tf([s.coord.lat, s.coord.lon]); s.coord = { lat: la, lon: lo }; }
+      if (s.from_time) {
+        s.from_time = tt(s.from_time); s.to_time = tt(s.to_time);
+        s.time = Math.round((parseIsoJst(s.to_time) - parseIsoJst(s.from_time)) / MIN);
+        s.distance = Math.round(s.distance * ratio);
+      }
+    }
+    m.from_time = tt(m.from_time); m.to_time = tt(m.to_time);
+    m.time = Math.round((parseIsoJst(m.to_time) - parseIsoJst(m.from_time)) / MIN);
+    m.distance = Math.round(m.distance * ratio); m.walk_distance = Math.round(m.walk_distance * ratio);
+    for (const f of it.shapes.features) {
+      f.geometry.coordinates = f.geometry.coordinates.map(([lo, la]) => { const [y, x] = tf([la, lo]); return [x, y]; });
+    }
+    await sleep(350);
+    return fx;
+  }
+
+  async function mockRoutes(a, b, mode) {
+    if (MOCK_FAIL.includes(mode)) { await sleep(250); throw new Error(`목업: ${MODE_LABEL[mode]} 조회 실패 (?fail=${mode})`); }
+    const fx = await fixture(mode === 'walk' ? 'routes_walk.json' : 'routes_drive.json');
+    const r = fx.routes[0];
+    const pts = decodePolyline(r.polyline.encodedPolyline);
+    const tf = similarity(pts[0], pts.at(-1), [a.lat, a.lng], [b.lat, b.lng]);
+    const ratio = Math.max(0.1, haversine(a, b) / haversine(ll(pts[0]), ll(pts.at(-1))));
+    r._coords = pts.map(tf);
+    r.duration = `${Math.round(parseInt(r.duration, 10) * ratio)}s`;
+    r.distanceMeters = Math.round(r.distanceMeters * ratio);
+    await sleep(200);
+    return fx;
+  }
+
+  // ── providers ────────────────────────────────────────────
+  async function fetchJson(url, opts, label) {
+    let res;
+    try { res = await fetch(url, opts); } catch {
+      throw new Error(`${label} 요청이 브라우저에서 차단되었습니다 (CORS 또는 네트워크). 설정의 프록시 항목을 확인하세요.`);
+    }
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { /* not JSON */ }
+    if (!res.ok) {
+      const msg = body?.error?.message || body?.message || text.slice(0, 160) || res.statusText;
+      throw new Error(`${label} ${res.status}: ${msg}`);
+    }
+    if (body == null) throw new Error(`${label}: JSON이 아닌 응답`);
+    return body;
+  }
+
+  function naviGet(path, qs) {
+    const base = (S.naviBase || `https://${S.rapidHost || NAVI_HOST}`).replace(/\/+$/, '');
+    return fetchJson(`${base}${path}?${qs}`, {
+      headers: { 'x-rapidapi-key': S.rapidKey, 'x-rapidapi-host': S.rapidHost || NAVI_HOST },
+    }, 'NAVITIME');
+  }
+
+  const hasFeatures = (fc) => fc && Array.isArray(fc.features) && fc.features.length > 0;
+
+  async function fetchNavitime(a, b, depMs) {
+    const qs = new URLSearchParams({
+      start: `${a.lat},${a.lng}`, goal: `${b.lat},${b.lng}`, start_time: fmtLocalIso(depMs),
+      limit: '1', shape: 'true', shape_color: 'railway_line', datum: 'wgs84', coord_unit: 'degree',
+    });
+    if (S.walkSpeed) qs.set('walk_speed', S.walkSpeed);
+    if (S.unuse) qs.set('unuse', S.unuse.trim());
+    if (S.order && S.order !== 'time_optimized') qs.set('order', S.order);
+
+    const json = MOCK ? await mockNavitime(a, b, depMs) : await naviGet('/route_transit', qs);
+    const item = json.items?.[0];
+    if (!item) throw new Error('NAVITIME: 경로를 찾지 못했습니다');
+
+    let shapes = item.shapes;
+    if (!hasFeatures(shapes) && !MOCK) {
+      // Fallback documented in CLAUDE.md: shape=true may be ignored on the RapidAPI edition.
+      try {
+        const q2 = new URLSearchParams(qs);
+        q2.delete('limit'); q2.delete('shape');
+        q2.set('format', 'geojson'); q2.set('options', 'transport_shape');
+        const sj = await naviGet('/shape_transit', q2);
+        shapes = sj.type === 'FeatureCollection' ? sj : sj.shapes || sj.items?.[0]?.shapes;
+      } catch (e) { console.warn('shape_transit failed', e); }
+    }
+    return normalizeNavitime(item, shapes, a, b, depMs);
+  }
+
+  function normalizeNavitime(item, shapes, a, b, depMs) {
+    const sum = item.summary?.move || {};
+    const secs = item.sections || [];
+    const ptName = (p) => (!p || p.name === 'start' || p.name === 'goal' ? null : p.name);
+    const ptCoord = (p, fallback) => (p?.coord ? [round5(p.coord.lat), round5(p.coord.lon)] : [fallback.lat, fallback.lng]);
+    const steps = [];
+    const fallbackPaths = [];
+    secs.forEach((s, i) => {
+      if (s.type !== 'move') return;
+      const p = secs[i - 1], n = secs[i + 1];
+      const walk = s.move === 'walk';
+      const t = s.transport || {};
+      const color = walk ? null : normColor(t.color) || COLORS.rail;
+      const min = s.time ?? (s.from_time && s.to_time ? Math.round((parseIsoJst(s.to_time) - parseIsoJst(s.from_time)) / MIN) : null);
+      steps.push({
+        kind: walk ? 'walk' : 'rail', move: s.move,
+        line: walk ? '도보' : t.name || s.line_name || '',
+        company: t.company?.name || '', color, dest: t.destination?.name || '',
+        from: ptName(p), to: ptName(n), gateway: n?.gateway || '',
+        dep: s.from_time || null, arr: s.to_time || null, min, distanceM: s.distance ?? null,
+        fare: pickFare(t.fare),
+      });
+      fallbackPaths.push({ coords: [ptCoord(p, a), ptCoord(n, b)], color: color || COLORS.walk, style: walk ? 'dashed' : 'solid' });
+    });
+
+    let paths = [];
+    if (hasFeatures(shapes)) {
+      for (const f of shapes.features) {
+        const g = f.geometry || {};
+        const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+        const pr = f.properties || {};
+        const walk = pr.ways === 'walk';
+        const color = walk ? COLORS.walk : normColor(pr.inline?.color || pr.color) || COLORS.rail;
+        for (const line of lines) {
+          if (line?.length > 1) paths.push({ coords: line.map(([lo, la]) => [round5(la), round5(lo)]), color, style: walk ? 'dashed' : 'solid' });
+        }
+      }
+    }
+    if (!paths.length) paths = fallbackPaths;
+
+    const railCount = steps.filter((s) => s.kind === 'rail').length;
+    return {
+      provider: 'navitime',
+      durationMin: sum.time ?? null,
+      distanceM: sum.distance ?? null,
+      walkM: sum.walk_distance ?? null,
+      transfers: sum.transit_count ?? Math.max(0, railCount - 1),
+      fare: pickFare(sum.fare),
+      fareRaw: sum.fare || null,
+      requestedDep: fmtLocalIso(depMs),
+      dep: sum.from_time || null,
+      arr: sum.to_time || null,
+      steps,
+      paths,
+    };
+  }
+
+  async function fetchGoogleRoute(a, b, mode) {
+    const json = MOCK ? await mockRoutes(a, b, mode) : await fetchJson('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': S.googleKey,
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
+      },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: a.lat, longitude: a.lng } } },
+        destination: { location: { latLng: { latitude: b.lat, longitude: b.lng } } },
+        travelMode: mode === 'walk' ? 'WALK' : 'DRIVE',
+        languageCode: 'ko',
+      }),
+    }, 'Routes API');
+    const r = json.routes?.[0];
+    if (!r) throw new Error('Routes API: 경로를 찾지 못했습니다');
+    const coords = (r._coords || decodePolyline(r.polyline?.encodedPolyline || '')).map(([x, y]) => [round5(x), round5(y)]);
+    const durationMin = Math.max(1, Math.round(parseInt(r.duration, 10) / 60));
+    return {
+      provider: 'google', durationMin, distanceM: r.distanceMeters ?? null, transfers: 0, fare: null,
+      requestedDep: null,
+      steps: [{ kind: mode, line: MODE_LABEL[mode], company: '', color: null, from: null, to: null, dep: null, arr: null, min: durationMin, distanceM: r.distanceMeters ?? null }],
+      paths: [{ coords: coords.length > 1 ? coords : [[a.lat, a.lng], [b.lat, b.lng]], color: mode === 'walk' ? COLORS.walk : COLORS.drive, style: mode === 'walk' ? 'dashed' : 'solid' }],
+    };
+  }
+
+  async function searchPlaces(q) {
+    if (MOCK) {
+      const { places } = await fixture('places.json');
+      const k = q.toLowerCase();
+      const hits = places.filter((p) => [p.name, ...p.aliases].some((s) => s.toLowerCase().includes(k)));
+      await sleep(150);
+      return (hits.length ? hits : places).map((p) => ({ name: p.name, address: p.address, lat: p.lat, lng: p.lng, placeId: p.id }));
+    }
+    if (!S.googleKey) throw new Error('장소 검색에는 Google 키가 필요합니다. "이름 @ 위도,경도"로 직접 추가할 수도 있습니다.');
+    const center = mapView?.center?.() || { lat: 35.68, lng: 139.76 };
+    try {
+      await loadGoogleMaps();
+      const { Place } = await google.maps.importLibrary('places');
+      const { places } = await Place.searchByText({
+        textQuery: q, fields: ['id', 'displayName', 'formattedAddress', 'location'],
+        language: 'ko', region: 'jp', maxResultCount: 8, locationBias: center,
+      });
+      return places.map((p) => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), placeId: p.id }));
+    } catch (e) {
+      console.warn('Place.searchByText failed, falling back to REST', e);
+      const json = await fetchJson('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': S.googleKey,
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location',
+        },
+        body: JSON.stringify({
+          textQuery: q, languageCode: 'ko', regionCode: 'JP', maxResultCount: 8,
+          locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } },
+        }),
+      }, 'Places API');
+      return (json.places || []).map((p) => ({
+        name: p.displayName?.text || '', address: p.formattedAddress || '',
+        lat: p.location.latitude, lng: p.location.longitude, placeId: p.id,
+      }));
+    }
+  }
+
+  // ── fetch queue (keeps RapidAPI / Google bursts small) ──
+  const queue = [];
+  let active = 0;
+  function enqueue(fn) {
+    return new Promise((resolve, reject) => { queue.push({ fn, resolve, reject }); pump(); });
+  }
+  function pump() {
+    while (active < 2 && queue.length) {
+      const { fn, resolve, reject } = queue.shift();
+      active++;
+      fn().then(resolve, reject).finally(() => { active--; pump(); });
+    }
+  }
+
+  // ── schedule ─────────────────────────────────────────────
+  function effectiveMode(a, b) {
+    if (b.legMode && b.legMode !== 'auto') return b.legMode;
+    return haversine(a, b) < (Number(S.autoWalkM) || 0) ? 'walk' : 'transit';
+  }
+
+  function resolveLeg(a, b, depMs) {
+    const mode = effectiveMode(a, b);
+    const key = cacheKey(mode, a, b);
+    const route = cache[key] || null;
+    const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
+    let arrMs = null, shiftMs = 0;
+    if (route && depMs != null) {
+      if (route.provider === 'navitime' && route.arr && route.requestedDep) {
+        // NAVITIME times are estimates, so the same route is reused and slid to the new departure.
+        shiftMs = depMs - parseIsoJst(route.requestedDep);
+        arrMs = parseIsoJst(route.arr) + shiftMs;
+      } else if (route.durationMin != null) {
+        arrMs = depMs + route.durationMin * MIN;
+      }
+    }
+    return { a, b, mode, key, route, status, depMs, arrMs, shiftMs, error: failures.get(key) || '' };
+  }
+
+  function computeSchedule(day) {
+    const out = { stops: [], legs: [] };
+    let t = day.date && day.startTime ? jstMs(day.date, day.startTime) : null;
+    day.stops.forEach((s, i) => {
+      if (i > 0) {
+        const leg = resolveLeg(day.stops[i - 1], s, t);
+        out.legs.push(leg);
+        t = leg.arrMs;
+      }
+      const arr = t;
+      const dep = arr == null ? null : arr + (Number(s.stayMin) || 0) * MIN;
+      out.stops.push({ arr, dep });
+      t = dep;
+    });
+    return out;
+  }
+
+  function canFetch(mode) {
+    if (MOCK) return '';
+    if (mode === 'transit') return S.rapidKey ? '' : 'RapidAPI 키가 없습니다. 설정에서 NAVITIME 키를 넣으세요.';
+    return S.googleKey ? '' : 'Google 키가 없습니다. 설정에서 키를 넣으세요.';
+  }
+
+  function ensureRoutes(day, sched) {
+    for (const leg of sched.legs) {
+      if (leg.status !== 'pending') continue;
+      const reason = canFetch(leg.mode);
+      if (reason) { failures.set(leg.key, reason); scheduleRender(); continue; }
+      inflight.add(leg.key);
+      const dep = leg.depMs ?? jstMs(day.date || todayStr(), day.startTime || '09:00');
+      const { a, b, mode, key } = leg;
+      enqueue(() => (mode === 'transit' ? fetchNavitime(a, b, dep) : fetchGoogleRoute(a, b, mode)))
+        .then((route) => cachePut(key, route))
+        .catch((e) => { console.warn(e); failures.set(key, e.message || String(e)); })
+        .finally(() => { inflight.delete(key); scheduleRender(); });
+    }
+  }
+
+  // ── Google Maps ──────────────────────────────────────────
+  let gmapsPromise = null;
+  function loadGoogleMaps() {
+    if (gmapsPromise) return gmapsPromise;
+    gmapsPromise = new Promise((resolve, reject) => {
+      window.__jrmMapsReady = () => resolve(window.google.maps);
+      window.gm_authFailure = () => showMapNote('Google 키 인증에 실패했습니다. 키, 사용 설정한 API, HTTP 리퍼러 제한을 확인하세요.');
+      const s = document.createElement('script');
+      s.src = 'https://maps.googleapis.com/maps/api/js?' + new URLSearchParams({
+        key: S.googleKey, v: 'weekly', loading: 'async', callback: '__jrmMapsReady', language: 'ko', region: 'JP',
+      });
+      s.async = true;
+      s.onerror = () => { gmapsPromise = null; reject(new Error('Google Maps 스크립트를 불러오지 못했습니다.')); };
+      document.head.append(s);
+    });
+    return gmapsPromise;
+  }
+
+  function pinEl(n) {
+    return h('div', { class: 'pin' }, String(n));
+  }
+
+  class GoogleMapView {
+    constructor(el) { this.el = el; this.objs = []; this.fitKey = ''; }
+    async init() {
+      const { Map } = await google.maps.importLibrary('maps');
+      try { this.Adv = (await google.maps.importLibrary('marker')).AdvancedMarkerElement; } catch { this.Adv = null; }
+      this.el.replaceChildren();
+      this.map = new Map(this.el, {
+        center: { lat: 35.68, lng: 139.76 }, zoom: 12, mapId: S.mapId || 'DEMO_MAP_ID',
+        mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
+        clickableIcons: false, gestureHandling: 'greedy',
+      });
+    }
+    destroy() { this.clear(); this.el.replaceChildren(); }
+    center() { const c = this.map.getCenter(); return c ? { lat: c.lat(), lng: c.lng() } : null; }
+    clear() { this.objs.forEach((off) => off()); this.objs = []; }
+    line(p) {
+      const G = google.maps, map = this.map;
+      const path = p.coords.map(([lat, lng]) => ({ lat, lng }));
+      const add = (o) => this.objs.push(() => o.setMap(null));
+      if (p.style === 'solid') {
+        add(new G.Polyline({ map, path, strokeColor: '#ffffff', strokeOpacity: 1, strokeWeight: p.weight ? p.weight + 4 : 9, zIndex: 1 }));
+        add(new G.Polyline({ map, path, strokeColor: p.color, strokeOpacity: 1, strokeWeight: p.weight || 5, zIndex: 2 }));
+      } else {
+        const faint = p.style === 'faint';
+        add(new G.Polyline({
+          map, path, strokeOpacity: 0, zIndex: 2,
+          icons: [{
+            icon: { path: 'M 0,-1 0,1', strokeOpacity: faint ? 0.7 : 1, strokeColor: p.color, strokeWeight: faint ? 3 : 4, scale: faint ? 2 : 3 },
+            offset: '0', repeat: faint ? '10px' : '13px',
+          }],
+        }));
+      }
+    }
+    marker(s, i, onClick) {
+      const position = { lat: s.lat, lng: s.lng }, title = `${i + 1}. ${s.name}`;
+      if (this.Adv) {
+        const el = pinEl(i + 1);
+        el.addEventListener('click', onClick);
+        const mk = new this.Adv({ map: this.map, position, content: el, title, zIndex: 100 + i });
+        this.objs.push(() => { mk.map = null; });
+      } else {
+        const mk = new google.maps.Marker({ map: this.map, position, title, label: { text: String(i + 1), color: '#fff', fontWeight: '700' } });
+        mk.addListener('click', onClick);
+        this.objs.push(() => mk.setMap(null));
+      }
+    }
+    draw(model) {
+      this.clear();
+      model.paths.forEach((p) => this.line(p));
+      model.stops.forEach((s, i) => this.marker(s, i, () => model.onStop(i)));
+      if (model.fitKey !== this.fitKey) {
+        this.fitKey = model.fitKey;
+        this.fit(model.stops.map((s) => [s.lat, s.lng]));
+      }
+    }
+    fit(pts) {
+      if (!pts.length) return;
+      if (pts.length === 1) { this.map.setCenter({ lat: pts[0][0], lng: pts[0][1] }); this.map.setZoom(15); return; }
+      const b = new google.maps.LatLngBounds();
+      pts.forEach(([lat, lng]) => b.extend({ lat, lng }));
+      this.map.fitBounds(b, 56);
+    }
+    focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }
+  }
+
+  // Lightweight SVG preview used until (or unless) Google Maps loads.
+  class SvgMapView {
+    constructor(el) {
+      this.el = el; this.model = null; this.view = null;
+      this.ro = new ResizeObserver(() => this.model && this.draw(this.model));
+      this.ro.observe(el);
+    }
+    destroy() { this.ro.disconnect(); this.el.replaceChildren(); }
+    center() { return null; }
+    focus(s) { this.view = { pts: [[s.lat, s.lng]], zoomM: 1200 }; this.draw(this.model, true); }
+    draw(model, keepView = false) {
+      this.model = model;
+      if (!keepView && model.fitKey !== this.lastFit) { this.lastFit = model.fitKey; this.view = null; }
+      const W = this.el.clientWidth, H = this.el.clientHeight;
+      const NS = 'http://www.w3.org/2000/svg';
+      const mk = (tag, attrs = {}) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+      if (!model.stops.length || !W || !H) {
+        this.el.replaceChildren(h('div', { class: 'map-empty' }, model.stops.length ? '' : '장소를 추가하면 여기에 경로가 그려집니다.'));
+        return;
+      }
+      let pts = model.stops.map((s) => [s.lat, s.lng]);
+      model.paths.forEach((p) => p.coords.forEach((c) => pts.push(c)));
+      // padding: [top, right, bottom, left]; right leaves room for labels, bottom for the map note
+      let padT = 40, padR = Math.min(110, W * 0.22), padB = 72, padL = 40;
+      if (this.view) {
+        const [la, lo] = this.view.pts[0], d = this.view.zoomM / 111320;
+        pts = [[la - d, lo - d], [la + d, lo + d]];
+        padT = padR = padB = padL = 0;
+      }
+      const lats = pts.map((p) => p[0]), lngs = pts.map((p) => p[1]);
+      const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+      const cLat = (minLat + maxLat) / 2, cLng = (minLng + maxLng) / 2;
+      const k = Math.cos((cLat * Math.PI) / 180);
+      const w = Math.max((maxLng - minLng) * k, 0.004), hh = Math.max(maxLat - minLat, 0.004);
+      const sc = Math.max(1, Math.min((W - padL - padR) / w, (H - padT - padB) / hh));
+      const cx = padL + (W - padL - padR) / 2, cy = padT + (H - padT - padB) / 2;
+      const X = (lng) => cx + (lng - cLng) * k * sc, Y = (lat) => cy - (lat - cLat) * sc;
+      const ox = X(minLng), oy = Y(maxLat);
+
+      const svg = mk('svg', { class: 'svgmap', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '경로 미리보기' });
+      const step = 48;
+      for (let x = (ox % step + step) % step; x < W; x += step) svg.append(mk('line', { class: 'grid', x1: x, y1: 0, x2: x, y2: H }));
+      for (let y = (oy % step + step) % step; y < H; y += step) svg.append(mk('line', { class: 'grid', x1: 0, y1: y, x2: W, y2: y }));
+      const layer = (filter) => model.paths.filter(filter).forEach((p) => {
+        const d = p.coords.map(([la, lo]) => `${X(lo).toFixed(1)},${Y(la).toFixed(1)}`).join(' ');
+        if (p.style === 'solid') {
+          svg.append(mk('polyline', { points: d, fill: 'none', stroke: '#fff', 'stroke-width': 9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+          svg.append(mk('polyline', { points: d, fill: 'none', stroke: p.color, 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+        } else {
+          const faint = p.style === 'faint';
+          svg.append(mk('polyline', {
+            points: d, fill: 'none', stroke: p.color, 'stroke-width': faint ? 2.5 : 3.5, 'stroke-linecap': 'round',
+            'stroke-dasharray': faint ? '1 7' : '2 7', opacity: faint ? 0.8 : 1,
+          }));
+        }
+      });
+      layer((p) => p.style !== 'solid');
+      layer((p) => p.style === 'solid');
+      model.stops.forEach((s, i) => {
+        const g = mk('g', { class: 'pin-g', tabindex: 0 });
+        const x = X(s.lng), y = Y(s.lat);
+        const lbl = mk('text', { class: 'lbl', x: x + 18, y: y + 4 }); lbl.textContent = s.name;
+        const c = mk('circle', { class: 'pin-c', cx: x, cy: y, r: 13 });
+        const t = mk('text', { class: 'pin-t', x, y }); t.textContent = String(i + 1);
+        const title = mk('title'); title.textContent = `${i + 1}. ${s.name}`;
+        g.append(title, lbl, c, t);
+        g.addEventListener('click', () => model.onStop(i));
+        svg.append(g);
+      });
+      this.el.replaceChildren(svg);
+    }
+  }
+
+  function showMapNote(text) {
+    const n = $('#mapNote');
+    n.textContent = text || '';
+    n.hidden = !text;
+  }
+
+  async function startGoogleMap() {
+    try {
+      await loadGoogleMaps();
+      const v = new GoogleMapView($('#map'));
+      await v.init();
+      mapView?.destroy();
+      mapView = v;
+      showMapNote('');
+      render();
+    } catch (e) {
+      showMapNote(`${e.message} 아래는 간이 미리보기입니다.`);
+    }
+  }
+
+  // ── rendering ────────────────────────────────────────────
+  let renderQueued = false;
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; render(); });
+  }
+
+  function render() {
+    const day = activeDay();
+    const sched = computeSchedule(day);
+
+    // Keep focus/caret across a full rebuild (async route results re-render while the user types).
+    const ae = document.activeElement;
+    const fk = ae?.dataset?.fk;
+    const sel = fk && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
+
+    renderTabs();
+    renderWelcome();
+    renderDayHeader(day, sched);
+    renderItinerary(day, sched);
+    renderMap(day, sched);
+
+    if (fk) {
+      const el = document.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+      if (el) { el.focus(); if (sel) try { el.setSelectionRange(...sel); } catch { /* number inputs */ } }
+    }
+    ensureRoutes(day, sched);
+  }
+
+  function renderTabs() {
+    const tabs = state.days.map((d) => h('button', {
+      type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(d.id === state.activeDayId),
+      title: `${d.title} ${d.date || ''}`,
+      onclick: () => { state.activeDayId = d.id; saveState(); render(); },
+    }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
+    tabs.push(h('button', { type: 'button', class: 'tab add', title: '날짜 추가', 'aria-label': '날짜 추가', onclick: addDay }, '+ 날짜'));
+    $('#tabs').replaceChildren(...tabs);
+  }
+
+  function renderWelcome() {
+    const box = $('#welcome');
+    const need = !MOCK && (!S.googleKey || !S.rapidKey) && !S.welcomeDismissed;
+    if (!need) { box.replaceChildren(); return; }
+    box.replaceChildren(h('div', { class: 'welcome' },
+      h('h2', null, '시작하려면 키 두 개가 필요합니다'),
+      h('p', null, '키는 이 브라우저에만 저장됩니다. 키 없이도 목업 데이터로 화면을 둘러볼 수 있습니다.'),
+      h('ol', null,
+        h('li', { class: S.googleKey ? 'done' : '' }, h('b', null, 'Google Maps Platform 키'), ' — 지도, 장소 검색, 도보·자동차 경로', S.googleKey ? ' ✓' : ''),
+        h('li', { class: S.rapidKey ? 'done' : '' }, h('b', null, 'RapidAPI 키'), ' — NAVITIME Route(totalnavi) 구독 후 대중교통 경로', S.rapidKey ? ' ✓' : '')),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn primary small', onclick: openSettings }, '키 입력하기'),
+        h('a', { class: 'btn small', href: '?mock=1' }, '목업으로 둘러보기'),
+        h('a', { class: 'btn ghost small', href: 'README.md', target: '_blank', rel: 'noopener' }, '키 발급 방법'),
+        h('button', { type: 'button', class: 'btn ghost small', onclick: () => { S.welcomeDismissed = true; saveSettings(); render(); } }, '닫기'))));
+  }
+
+  function timeEl(ms, day, cls) {
+    if (ms == null) return h('span', { class: `${cls} t-unknown` }, '?');
+    const dayOff = day.date ? Math.floor((ms - jstMs(day.date, '00:00')) / 86400e3) : 0;
+    return h('span', { class: cls }, fmtHM(ms), dayOff > 0 && h('span', { class: 't-plus' }, `+${dayOff}`));
+  }
+
+  function renderDayHeader(day, sched) {
+    const set = (field, rerender) => (e) => { day[field] = e.target.value; saveState(); if (rerender) render(); else renderTabs(); };
+    const okLegs = sched.legs.filter((l) => l.route);
+    const moveMin = okLegs.reduce((s, l) => s + (l.route.durationMin || 0), 0);
+    const fare = okLegs.reduce((s, l) => s + (l.route.fare || 0), 0);
+    const failed = sched.legs.filter((l) => l.status === 'fail').length;
+    const pending = sched.legs.filter((l) => l.status === 'loading' || l.status === 'pending').length;
+    const last = sched.stops.at(-1);
+    const stat = (label, value, unit) => h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, label),
+      h('div', { class: 'stat-value' }, value, unit && h('small', null, unit)));
+
+    $('#dayHeader').replaceChildren(
+      h('input', { class: 'day-title', value: day.title, 'data-fk': 'day-title', 'aria-label': '일정 이름', oninput: set('title') }),
+      h('div', { class: 'day-fields' },
+        h('label', { class: 'field' }, '날짜', h('input', { type: 'date', value: day.date || '', 'data-fk': 'day-date', onchange: set('date', true) })),
+        h('label', { class: 'field' }, '출발', h('input', { type: 'time', value: day.startTime || '', 'data-fk': 'day-start', onchange: set('startTime', true) })),
+        h('span', { class: 'spacer' }),
+        state.days.length > 1 && h('button', { type: 'button', class: 'icon-btn del', title: '이 날짜 삭제', 'aria-label': '이 날짜 삭제', onclick: deleteDay }, icon('trash'))),
+      day.stops.length > 1 && h('div', { class: 'day-stats' },
+        stat('장소', day.stops.length, '곳'),
+        stat('이동', pending ? '…' : fmtDuration(moveMin)),
+        stat('운임', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
+        stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.dep != null ? fmtHM(last.dep) : '?', failed ? '구간' : '')));
+  }
+
+  function renderItinerary(day, sched) {
+    const rows = [];
+    if (!day.stops.length) {
+      rows.push(h('li', { class: 'empty' }, h('b', null, '아직 장소가 없습니다'), '아래 검색창에서 첫 장소를 추가하세요.'));
+    }
+    day.stops.forEach((s, i) => {
+      if (i > 0) rows.push(legRow(day, sched.legs[i - 1], i));
+      rows.push(stopRow(day, s, i, sched.stops[i]));
+    });
+    $('#itinerary').replaceChildren(...rows);
+  }
+
+  function stopRow(day, s, i, t) {
+    const n = day.stops.length;
+    const move = (d) => () => {
+      const j = i + d;
+      [day.stops[i], day.stops[j]] = [day.stops[j], day.stops[i]];
+      saveState(); render();
+    };
+    const del = () => { day.stops.splice(i, 1); saveState(); render(); };
+    const stay = Number(s.stayMin) || 0;
+    return h('li', { class: 'row stop-row' },
+      h('div', { class: 'tcol' },
+        h('div', null, timeEl(t.arr, day, 't-arr')),
+        stay > 0 && i < n - 1 && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
+      h('div', { class: 'rail' }, h('span', { class: 'num' }, i + 1)),
+      h('div', { class: 'card stop' },
+        h('div', { class: 'card-top' },
+          h('div', { class: 'stop-name', title: '지도에서 보기', onclick: () => mapView?.focus(s) }, s.name),
+          h('div', { class: 'stop-actions' },
+            h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
+            h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
+            h('button', { type: 'button', class: 'icon-btn del', title: '삭제', 'aria-label': '삭제', onclick: del }, icon('x')))),
+        s.address && h('div', { class: 'stop-addr' }, s.address),
+        h('div', { class: 'stop-fields' },
+          h('label', { class: 'stay', title: '체류 시간' },
+            h('input', {
+              type: 'number', min: 0, step: 5, value: String(s.stayMin ?? 0), inputmode: 'numeric', 'data-fk': `stay-${s.id}`,
+              'aria-label': '체류 시간(분)',
+              onchange: (e) => { s.stayMin = Math.max(0, Number(e.target.value) || 0); saveState(); render(); },
+            }), '분 체류'),
+          h('input', {
+            class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모',
+            oninput: (e) => { s.note = e.target.value; saveState(); },
+          }))));
+  }
+
+  function gmapsLink(a, b, mode) {
+    const q = new URLSearchParams({ api: '1', origin: `${a.lat},${a.lng}`, destination: `${b.lat},${b.lng}`, travelmode: GMAPS_MODE[mode] });
+    if (a.placeId && !a.placeId.startsWith('mock-')) q.set('origin_place_id', a.placeId);
+    if (b.placeId && !b.placeId.startsWith('mock-')) q.set('destination_place_id', b.placeId);
+    return `https://www.google.com/maps/dir/?${q}`;
+  }
+
+  function railSegments(leg) {
+    if (leg.status === 'fail') return [h('span', { class: 'seg fail' })];
+    if (leg.status !== 'ok') return [h('span', { class: 'seg loading' })];
+    if (leg.mode === 'drive') return [h('span', { class: 'seg drive' })];
+    return leg.route.steps.map((st) => h('span', {
+      class: `seg ${st.kind === 'walk' ? 'walk' : ''}`,
+      style: `flex-grow:${Math.max(1, st.min || 1)};${st.kind === 'rail' ? `background:${st.color}` : ''}`,
+    }));
+  }
+
+  function legRow(day, leg, i) {
+    const b = day.stops[i];
+    const r = leg.route;
+    const autoLabel = `자동 · ${MODE_LABEL[effectiveMode(leg.a, { ...b, legMode: 'auto' })]}`;
+    const select = h('select', {
+      class: 'mode-select', 'aria-label': '이동 수단', 'data-fk': `mode-${b.id}`,
+      onchange: (e) => { b.legMode = e.target.value; saveState(); render(); },
+    }, ['auto', 'transit', 'walk', 'drive'].map((m) => h('option', { value: m, selected: (b.legMode || 'auto') === m }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
+
+    const link = h('a', { href: gmapsLink(leg.a, b, leg.mode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
+    const transitLink = leg.mode !== 'transit' &&
+      h('a', { href: gmapsLink(leg.a, b, 'transit'), target: '_blank', rel: 'noopener' }, '대중교통으로 보기', icon('ext'));
+    const body = [];
+
+    if (leg.status === 'ok') {
+      const navi = r.provider === 'navitime';
+      const sum = [h('span', null, h('b', null, fmtDuration(r.durationMin)), navi && h('span', { class: 'est' }, '추정'))];
+      if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
+      if (r.fare != null) sum.push(h('span', null, fmtYen(r.fare)));
+      if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
+      body.push(h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum)));
+
+      const rails = r.steps.filter((s) => s.kind === 'rail');
+      if (rails.length) {
+        body.push(h('div', { class: 'chips' }, rails.map((s) => h('span', { class: 'chip', title: s.dest ? `${s.line} · ${s.dest} 방면` : s.line },
+          h('span', { class: 'bar', style: `background:${s.color}` }),
+          h('span', { class: 'ln' }, s.line), s.company && h('span', { class: 'co' }, s.company)))));
+      }
+      if (navi && r.steps.length) {
+        const shift = (iso) => (iso ? parseIsoJst(iso) + leg.shiftMs : null);
+        const nameOf = (n, fallback) => n || fallback;
+        body.push(h('details', { class: 'steps' },
+          h('summary', null, `경로 상세 · ${r.steps.length}단계`),
+          h('ol', null, r.steps.map((s) => {
+            const tdep = shift(s.dep), tarr = shift(s.arr);
+            const tcell = leg.depMs != null && tdep != null ? `${fmtHM(tdep)}–${fmtHM(tarr)}` : `${s.min ?? '?'}분`;
+            const what = s.kind === 'walk'
+              ? h('span', { class: 'what' }, `도보 ${s.min ?? '?'}분`, s.distanceM != null && h('small', null, ` · ${fmtDist(s.distanceM)}`),
+                s.to && h('small', null, ` → ${s.to}${s.gateway ? ` ${s.gateway}` : ''}`))
+              : h('span', { class: 'what' }, `${nameOf(s.from, leg.a.name)} → ${nameOf(s.to, b.name)} `,
+                h('small', null, `${s.line}${s.dest ? ` · ${s.dest} 방면` : ''}${s.fare != null ? ` · ${fmtYen(s.fare)}` : ''}`));
+            return h('li', null, h('span', { class: 't' }, tcell),
+              h('span', { class: `dot ${s.kind === 'walk' ? 'walk' : ''}`, style: s.kind === 'rail' ? `background:${s.color}` : '' }), what);
+          }))));
+      }
+      body.push(h('div', { class: 'leg-links' }, link, transitLink));
+    } else if (leg.status === 'fail') {
+      body.push(h('div', { class: 'leg-head' }, select, h('span', { class: 'leg-fail' }, '경로 없음')));
+      body.push(h('div', { class: 'leg-err' }, leg.error));
+      body.push(h('div', { class: 'leg-links' }, link, transitLink,
+        h('button', { type: 'button', class: 'linklike', onclick: () => { failures.delete(leg.key); render(); } }, '다시 시도')));
+    } else {
+      body.push(h('div', { class: 'leg-head' }, select, h('span', { class: 'loading-text' }, '경로 찾는 중…')));
+    }
+
+    return h('li', { class: `row leg-row mode-${leg.mode} status-${leg.status}` },
+      h('div', { class: 'tcol' }),
+      h('div', { class: 'rail' }, h('div', { class: 'leg-rail' }, railSegments(leg))),
+      h('div', { class: 'leg' }, body));
+  }
+
+  function renderMap(day, sched) {
+    if (!mapView) return;
+    const paths = [];
+    for (const leg of sched.legs) {
+      if (leg.route) paths.push(...leg.route.paths);
+      else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint' });
+    }
+    mapView.draw({
+      stops: day.stops,
+      paths,
+      fitKey: day.id + '|' + day.stops.map((s) => `${s.lat},${s.lng}`).join(';'),
+      onStop: (i) => {
+        const rows = document.querySelectorAll('#itinerary .stop-row');
+        rows[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        mapView.focus?.(day.stops[i]);
+      },
+    });
+  }
+
+  // ── actions ──────────────────────────────────────────────
+  function addDay() {
+    const last = state.days.at(-1);
+    const d = newDay(state.days.length + 1, last?.date ? addDays(last.date, 1) : todayStr());
+    state.days.push(d);
+    state.activeDayId = d.id;
+    saveState(); render();
+    $('.day-title')?.select();
+  }
+
+  function deleteDay() {
+    const day = activeDay();
+    if (!confirm(`"${day.title}" 일정을 삭제할까요? 장소 ${day.stops.length}곳이 함께 지워집니다.`)) return;
+    const idx = state.days.indexOf(day);
+    state.days.splice(idx, 1);
+    state.activeDayId = state.days[Math.max(0, idx - 1)].id;
+    saveState(); render();
+  }
+
+  function addStop(p) {
+    activeDay().stops.push(newStop(p));
+    saveState(); render();
+    requestAnimationFrame(() => document.querySelector('#itinerary .stop-row:last-child')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  }
+
+  function setSearchMsg(text, err) {
+    const m = $('#searchMsg');
+    m.textContent = text || '';
+    m.classList.toggle('err', !!err);
+  }
+
+  function hideResults() { $('#searchResults').hidden = true; }
+
+  async function onSearch(e) {
+    e.preventDefault();
+    const input = $('#searchInput');
+    const q = input.value.trim();
+    if (!q) return;
+    // "이름 @ 35.71, 139.79" or just "35.71, 139.79"
+    const m = q.match(/^(?:(.*?)\s*@\s*)?(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+    if (m) {
+      const lat = Number(m[2]), lng = Number(m[3]);
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) { setSearchMsg('좌표 범위를 확인하세요.', true); return; }
+      addStop({ name: m[1] || `지점 ${lat.toFixed(4)}, ${lng.toFixed(4)}`, lat, lng });
+      input.value = ''; setSearchMsg(''); hideResults();
+      return;
+    }
+    setSearchMsg('검색 중…');
+    try {
+      const results = await searchPlaces(q);
+      const ul = $('#searchResults');
+      if (!results.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
+      setSearchMsg(MOCK ? '목업 장소 목록입니다.' : '');
+      const pick = (p) => { addStop(p); input.value = ''; hideResults(); setSearchMsg(''); input.focus(); };
+      ul.replaceChildren(...results.map((p) => h('li', {
+        tabindex: 0, role: 'option',
+        onclick: () => pick(p),
+        onkeydown: (ev) => {
+          if (ev.key === 'Enter') { ev.preventDefault(); pick(p); }
+          if (ev.key === 'ArrowDown') { ev.preventDefault(); ev.currentTarget.nextElementSibling?.focus(); }
+          if (ev.key === 'ArrowUp') { ev.preventDefault(); (ev.currentTarget.previousElementSibling || input).focus(); }
+          if (ev.key === 'Escape') { hideResults(); input.focus(); }
+        },
+      }, h('div', { class: 'nm' }, p.name), p.address && h('div', { class: 'addr' }, p.address))));
+      ul.hidden = false;
+    } catch (err) {
+      console.warn(err);
+      setSearchMsg(err.message || String(err), true);
+      hideResults();
+    }
+  }
+
+  function exportJson() {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: `japan-route-map-${todayStr()}.json` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function importJson(file) {
+    try {
+      const data = JSON.parse(await file.text());
+      if (!validState(data)) throw new Error('이 앱에서 내보낸 일정 파일(version 1)이 아닙니다.');
+      if (!confirm(`일정 ${data.days.length}일치를 불러옵니다. 지금 일정은 덮어씁니다.`)) return;
+      if (!data.days.some((d) => d.id === data.activeDayId)) data.activeDayId = data.days[0].id;
+      state = data; saveState(); render();
+    } catch (e) {
+      alert(`불러오기 실패: ${e.message}`);
+    }
+  }
+
+  function clearCache() {
+    const n = Object.keys(cache).length;
+    if (!confirm(`저장된 경로 ${n}건을 지우고 다시 조회할까요?`)) return;
+    cache = {}; store(LS_CACHE, cache); failures.clear(); render();
+  }
+
+  // settings
+  function openSettings() {
+    const f = $('#settingsForm');
+    for (const el of f.elements) if (el.name && el.name in S) el.value = S[el.name] ?? '';
+    $('#settingsDlg').showModal();
+  }
+  function onSettingsClose() {
+    const dlg = $('#settingsDlg');
+    if (dlg.returnValue !== 'save') return;
+    const prevKey = S.googleKey, prevMapId = S.mapId;
+    for (const el of $('#settingsForm').elements) if (el.name && el.name in S) S[el.name] = el.value.trim();
+    S.rapidHost = S.rapidHost || NAVI_HOST;
+    S.autoWalkM = Number(S.autoWalkM) || 0;
+    saveSettings();
+    failures.clear();
+    if (gmapsPromise && (S.googleKey !== prevKey || S.mapId !== prevMapId)) { location.reload(); return; }
+    if (S.googleKey && !gmapsPromise) startGoogleMap();
+    render();
+  }
+
+  // ── mock seed ────────────────────────────────────────────
+  async function mockSeed() {
+    const { places } = await fixture('places.json');
+    const P = (name, extra = {}) => { const p = places.find((x) => x.name === name); return newStop({ ...p, placeId: p.id, ...extra }); };
+    const base = addDays(todayStr(), 30);
+    const d1 = {
+      ...newDay(1, base), title: '1일차 아사쿠사·우에노',
+      stops: [P('센소지', { stayMin: 60 }), P('도쿄 스카이트리', { stayMin: 90 }), P('우에노 공원', { stayMin: 60 }),
+        P('아키하바라역', { stayMin: 90 }), P('도쿄역', { stayMin: 30, legMode: 'drive' }), P('긴자', { stayMin: 60, legMode: 'walk' })],
+    };
+    const d2 = {
+      ...newDay(2, addDays(base, 1)), title: '2일차 시부야·신주쿠', startTime: '10:00',
+      stops: [P('메이지 신궁', { stayMin: 60 }), P('시부야 스크램블 교차로', { stayMin: 45 }), P('신주쿠 교엔', { stayMin: 90 })],
+    };
+    return { version: 1, activeDayId: d1.id, days: [d1, d2] };
+  }
+
+  // ── init ─────────────────────────────────────────────────
+  function bindUI() {
+    $('#mockBadge').hidden = !MOCK;
+    $('#btnSettings').addEventListener('click', openSettings);
+    $('#settingsDlg').addEventListener('close', onSettingsClose);
+    $('#btnExport').addEventListener('click', exportJson);
+    $('#btnImport').addEventListener('click', () => $('#importFile').click());
+    $('#importFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importJson(f); });
+    $('#btnClearCache').addEventListener('click', clearCache);
+    $('#searchForm').addEventListener('submit', onSearch);
+    $('#searchInput').addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && !$('#searchResults').hidden) { e.preventDefault(); $('#searchResults li')?.focus(); }
+      if (e.key === 'Escape') hideResults();
+    });
+    document.addEventListener('click', (e) => { if (!e.target.closest('#searchForm')) hideResults(); });
+  }
+
+  async function init() {
+    bindUI();
+    state = load(LS_STATE, null);
+    if (!validState(state)) {
+      try { state = MOCK ? await mockSeed() : null; } catch (e) { console.warn(e); state = null; }
+      state = state || { version: 1, activeDayId: null, days: [newDay(1, todayStr())] };
+      saveState();
+    }
+    if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
+    mapView = new SvgMapView($('#map'));
+    if (S.googleKey) startGoogleMap();
+    else showMapNote(MOCK ? '목업 모드 · 간이 미리보기 지도입니다. Google 키를 넣으면 실제 지도가 나옵니다.' : 'Google 키를 넣으면 실제 지도가 표시됩니다.');
+    render();
+  }
+
+  init();
+})();

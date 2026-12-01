@@ -1,0 +1,221 @@
+# 일본 여행 경로 지도 (japan-route-map)
+
+하루 일정에 들어간 장소를 순서대로 잇고, 구간마다 대중교통·도보·자동차 경로를 실제 선으로 그려 주는 지도 사이트. GitHub Pages에 올리는 정적 사이트로 만든다. 백엔드 없음.
+
+만드는 이유: Google 내 지도(My Maps)에서 경로를 저장하면 도보·자동차·자전거만 고를 수 있어서, 일본 여행 일정을 대중교통 기준으로 한 장의 지도에 정리할 수가 없다.
+
+이 문서는 claude.ai 대화에서 조사·결정한 내용을 Claude Code로 넘기기 위해 정리한 것이다. 아직 코드는 없다.
+
+---
+
+## 1. 반드시 알고 시작할 제약
+
+### Google API로는 일본 대중교통 경로를 받을 수 없다
+- Directions API(레거시)와 Routes API 모두 일본 구간에 `TRANSIT`을 요청하면 빈 결과가 온다. Directions API는 `available_travel_modes`에 `TRANSIT`이 빠진 채 `ZERO_RESULTS`를 돌려주고, 도보·자동차·자전거는 정상 동작한다(2026년 7월 일본 개발자 보고).
+- Routes API도 마찬가지로 일본 대부분의 구간이 빈 응답이고, 일부는 HTTP 200에 대중교통 단계가 하나도 없는 도보 경로로 대체돼 온다(다른 개발자들의 2026년 보고 여러 건).
+- Google 지도 앱·웹에서는 일본 대중교통이 나오지만 API에는 열려 있지 않다. 그러니 대중교통 경로 데이터는 Google이 아닌 곳에서 가져와야 한다.
+- Routes API의 대중교통 모드는 원래 경유지(intermediate waypoints)를 지원하지 않는다. 어느 제공자를 쓰든 구간(A→B, B→C …)마다 따로 요청해서 이어 붙이는 구조로 간다.
+
+### 대중교통 데이터: NAVITIME Route(totalnavi) on RapidAPI
+- 대중교통+도보로 문 앞에서 문 앞까지 경로와 요금을 계산한다. 회사 구분 없이 경로 하나로 돌려주므로 JR·지하철·사철을 따로 처리할 필요가 없다. 응답 구간마다 운행 회사, 노선명, 추천 노선 색, 구간 운임이 붙어 온다.
+- **실제 시간표가 아니다.** RapidAPI 버전은 NAVITIME이 자체 산출한 추정 시간으로 검색한다. 지연·운휴 반영 없음.
+- **버스 없음.** RapidAPI 버전은 버스 검색을 제공하지 않는다. 시간표·버스 데이터는 NAVITIME에 별도 문의(유료 계약).
+- 그래서 이 사이트가 정확하게 보여 주는 범위는 "어느 노선을 타고 어디서 갈아타는지, 운임, 대략적인 소요시간"이다. 실제 출발 시각은 구간별 "Google 지도에서 열기" 링크로 앱에서 확인한다. 이 한계는 UI에도 짧게 표시한다(예: 시각 옆에 "추정").
+
+### 검토했다가 보류한 대안
+- 駅すぱあと API: 무료 플랜이 있지만 이용 신청이 필요하다. 무료 플랜에서 시간표 기반 탐색이 되는지는 확인 못 함. NAVITIME이 막히면 다음 후보.
+- ODPT(공공교통 오픈데이터): 도에이 등은 시간표·지연·열차 위치까지 주지만 경로 탐색 엔진이 아니라 원자료다. 환승 경로 계산을 직접 구현해야 하고 지역도 도쿄권 중심이라 보류.
+
+### Claude 아티팩트로는 안 됨
+claude.ai 아티팩트 페이지는 CSP 때문에 외부 스크립트(maps.googleapis.com)와 외부 fetch가 막혀 있다. 그래서 GitHub Pages로 간다.
+
+---
+
+## 2. 구조
+
+```
+index.html        단일 페이지 (마크업 + 스타일 + 스크립트를 나눠도 되지만 빌드 단계는 두지 않는다)
+app.js            상태, 렌더링, API 호출
+style.css
+fixtures/         키 없이 개발하기 위한 목업 응답 (navitime_route_transit.json, routes_walk.json 등)
+README.md         사용법, 키 발급 방법
+.nojekyll
+```
+
+- 프레임워크 없이 바닐라 JS. 정적 파일만으로 동작해야 한다.
+- API 키는 **코드에 넣지 않는다.** 사용자가 설정 창에 입력하면 `localStorage`에만 저장한다. 저장소에 키가 들어가면 안 된다.
+- `?mock=1`이면 `fixtures/`의 응답을 써서 키 없이 화면과 로직을 개발·테스트할 수 있게 한다.
+
+### 사용하는 API
+
+| 용도 | API | 키 |
+|---|---|---|
+| 지도, 마커, 선 | Maps JavaScript API (`importLibrary`) | Google |
+| 장소 검색 | Places API (New): JS `Place.searchByText`, 실패 시 REST `places:searchText` | Google |
+| 도보·자동차 경로 | Routes API REST `directions/v2:computeRoutes` (`WALK`, `DRIVE`) | Google |
+| 대중교통 경로·형상 | NAVITIME `/route_transit` (+ 필요 시 `/shape_transit`) | RapidAPI |
+| 실시간 확인용 링크 | Google Maps URL `travelmode=transit` | 없음 |
+
+레거시 `DirectionsService`와 레거시 Places Autocomplete는 쓰지 않는다. 신규 프로젝트에서는 쓸 수 없고 Maps Demo Key도 지원하지 않는다.
+
+---
+
+## 3. API 상세
+
+### NAVITIME `/route_transit` (RapidAPI)
+
+```
+GET https://navitime-route-totalnavi.p.rapidapi.com/route_transit
+  ?start=35.7148,139.7967          # 위도,경도
+  &goal=35.6984,139.7731
+  &start_time=2027-01-10T10:00:00  # 일본 현지 시각(JST = KST와 같은 UTC+9)
+  &limit=1
+  &shape=true                      # 응답에 shapes(GeoJSON) 포함
+  &shape_color=railway_line        # 노선 색으로 형상 색칠
+  &datum=wgs84&coord_unit=degree
+headers:
+  x-rapidapi-key: <사용자 키>
+  x-rapidapi-host: navitime-route-totalnavi.p.rapidapi.com
+```
+
+- `start_time`, `goal_time`, `first_operation`, `last_operation` 중 정확히 하나만 넣는다.
+- 쓸 만한 옵션: `unuse`(이용 안 할 수단, 마침표 구분. 예: `superexpress_train.domestic_flight`), `order`(`time_optimized` 기본, `fare`, `transit` 등), `walk_speed`(3.0–8.0 km/h), `limit`(1–10).
+- 경로 내 경유지(`via`, 최대 10개)도 있지만 구간별 표시와 체류시간 계산을 위해 구간마다 따로 호출한다.
+
+응답에서 쓰는 필드:
+
+```
+items[0].summary.move
+  from_time, to_time        "2019-10-01T08:01:00+09:00" 형식
+  time                      총 소요(분)
+  distance, walk_distance   m
+  transit_count             환승 횟수
+  fare                      { "unit_<요금구분ID>": 금액 }
+  move_types                사용 수단 목록
+items[0].sections[]         point / move가 번갈아 나옴
+  point: name, coord{lat,lon}, gateway(출입구), numbering(역 번호)
+  move:  move(walk, local_train, rapid_train, express_train, superexpress_train, ...),
+         line_name("徒歩" 포함), from_time, to_time, time, distance,
+         transport{ name, color, company{id,name}, destination{name}, fare, links[] }
+items[0].shapes             FeatureCollection (shape=true일 때)
+  features[].geometry       LineString, 좌표는 [경도, 위도] 순서
+  features[].properties     ways("walk" | "transport"), inline{color, width, line_style}, outline{...}
+```
+
+`shape=true`가 RapidAPI 버전에서 안 먹으면 같은 파라미터로 `/shape_transit?...&format=geojson&options=transport_shape&shape_color=railway_line`을 추가 호출한다. `options=transport_shape`가 없으면 도보 형상만 온다.
+
+### Google Routes API (도보·자동차)
+
+```
+POST https://routes.googleapis.com/directions/v2:computeRoutes
+headers:
+  Content-Type: application/json
+  X-Goog-Api-Key: <키>
+  X-Goog-FieldMask: routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline
+body:
+  { "origin": {"location": {"latLng": {"latitude": .., "longitude": ..}}},
+    "destination": {...},
+    "travelMode": "WALK" | "DRIVE",
+    "languageCode": "ko" }
+```
+
+`duration`은 `"754s"` 같은 문자열. 인코딩된 polyline은 직접 디코더를 짜거나 `geometry` 라이브러리의 `encoding.decodePath`를 쓴다.
+
+### Google Maps URL (키 불필요)
+
+```
+https://www.google.com/maps/dir/?api=1
+  &origin=LAT,LNG&origin_place_id=<id>
+  &destination=LAT,LNG&destination_place_id=<id>
+  &travelmode=transit
+```
+
+모든 대중교통 구간에 붙인다. NAVITIME 키가 없거나 조회가 실패한 구간에서는 이 링크가 유일한 대중교통 정보다.
+
+---
+
+## 4. 데이터 모델 (localStorage `jrm:v1`)
+
+```js
+{
+  version: 1,
+  activeDayId: "d1",
+  days: [{
+    id: "d1",
+    title: "1일차 아사쿠사·우에노",
+    date: "2027-01-10",
+    startTime: "09:00",
+    stops: [{
+      id: "s1", name: "센소지", placeId: "...", lat: 35.7148, lng: 139.7967,
+      address: "...", stayMin: 60, note: "",
+      legMode: "auto"   // 이전 지점에서 여기로 오는 구간: auto | transit | walk | drive
+    }]
+  }]
+}
+```
+
+경로 캐시는 따로 `jrm:cache`에 둔다. 키는 `mode|lat1,lng1|lat2,lng2`(소수점 5자리). 값은 제공자와 무관하게 정규화한 형태로 저장한다.
+
+```js
+{ provider: "navitime" | "google" | "fallback",
+  durationMin, distanceM, transfers, fare,
+  requestedDep: "2027-01-10T10:00:00",
+  steps: [{ kind: "walk" | "rail", line, company, color, from, to, dep, arr, min }],
+  paths: [{ coords: [[lat,lng], ...], color, style: "solid" | "dashed" }] }
+```
+
+NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 소요시간은 같다고 보고, 캐시를 재사용하면서 시각만 `요청 출발시각 - requestedDep`만큼 평행이동한다. 무료 쿼터를 아끼는 게 목적이다.
+
+---
+
+## 5. 동작 규칙
+
+- **시각 이어 계산**: 첫 지점 도착 = 그날 `startTime`. 각 지점 출발 = 도착 + `stayMin`. 다음 지점 도착 = 출발 + 구간 소요시간(대중교통은 NAVITIME `to_time`을 평행이동한 값).
+- **auto 모드**: 두 지점 직선거리가 800m 미만이면 도보, 이상이면 대중교통. 기준값은 설정에서 바꿀 수 있게.
+- **실패 처리**: 대중교통 조회 실패나 키 없음이면 점선 직선으로 잇고 구간 카드에 "경로 없음 · Google 지도에서 열기"를 띄운다. 시각 계산은 그 구간을 비워 두고 이후 시각에 "?"를 표시한다.
+- **선 스타일**: 전철 구간은 노선 색 실선(흰 외곽선), 도보는 회색 점선, 자동차는 진한 실선, 실패 구간은 옅은 점선. 지점 마커는 번호 표시(AdvancedMarkerElement, `mapId: "DEMO_MAP_ID"` 또는 본인 Map ID).
+- **구간 카드**: 소요시간, 환승 횟수, 운임, 노선 칩(노선 색 + "東京メトロ銀座線" 같은 노선명 + 회사명), 시각 옆 "추정" 표시, Google 지도 링크.
+- 지점 추가(검색), 순서 변경, 삭제, 체류시간 수정, 날짜 탭 추가·삭제.
+- JSON 내보내기·가져오기(파일 다운로드/업로드), 캐시 비우기.
+- 레이아웃: 넓은 화면은 왼쪽 일정 패널 + 오른쪽 지도. 600px 미만은 지도 위, 일정 아래.
+
+---
+
+## 6. 시작 전에 확인할 것 (실제 키로)
+
+아래는 문서만 보고 정한 것이라 첫 호출에서 확인해야 한다.
+
+1. RapidAPI에서 NAVITIME Route(totalnavi)를 구독하고 대시보드 코드 스니펫에서 host 문자열과 엔드포인트 경로를 확인. 요금제(무료 쿼터)는 대화에서 확인하지 못했다.
+2. `route_transit`의 `shape=true`가 RapidAPI 버전에서도 `shapes`를 돌려주는지.
+3. 브라우저에서 RapidAPI를 직접 호출할 때 CORS가 허용되는지. 막히면 Cloudflare Workers 같은 작은 프록시가 필요해진다.
+4. `fare`의 `unit_*` 키가 각각 무엇(IC 운임, 승차권 운임)인지 `/fare_table`로 확인. `unit_0`이 보통 운임일 것으로 추정.
+5. 사철 커버리지: 京成, 東武, 小田急, 阪急, 近鉄 등이 섞인 구간이 회사·노선명과 함께 제대로 나오는지.
+6. Google 키: 카드 없이 받는 Maps Demo Key로 시작할 수 있다(개인 Gmail 계정 필요, 일일 한도 있음, 지원 기능은 Maps JS 지도·마커·선, Place 클래스, Places API (New), Geocoding, Compute Routes). 한국에서 발급되는지는 확인 못 함. 안 되면 일반 키(결제 계정 필요, SKU별 월 무료 사용량 있음).
+7. Google Cloud 콘솔에서 Maps JavaScript API, Places API (New), Routes API 사용 설정. 키는 HTTP 리퍼러를 `https://<github-username>.github.io/*`와 `http://localhost:*/*`로 제한.
+8. Places·Routes REST를 브라우저에서 바로 호출할 때 CORS 문제가 없는지. 문제가 있으면 장소 검색은 JS `Place.searchByText`로, 경로는 JS `Route` 클래스로 바꾼다.
+
+---
+
+## 7. 작업 순서
+
+1. 정적 뼈대, 데이터 모델, localStorage 저장, 날짜 탭과 지점 목록 UI (지도 없이, `?mock=1`)
+2. Google 지도 로드, 장소 검색으로 지점 추가, 번호 마커
+3. 도보·자동차 구간 (Routes API) + 선 그리기
+4. 대중교통 구간 (NAVITIME) + 노선 색 형상 + 구간 카드 + 시각 이어 계산
+5. 캐시, 실패 처리, Google 지도 링크, 내보내기·가져오기, 모바일 레이아웃
+6. 키 없이 열었을 때의 첫 화면(설정 안내), README 작성
+7. GitHub 저장소에 올리고 Settings → Pages에서 `main` 브랜치 루트로 배포
+
+---
+
+## 참고 링크
+
+- Directions API transit ZERO_RESULTS (일본, 2026-07): https://discuss.google.dev/t/directions-api-transit-mode-returns-zero-results/378267
+- Routes API 일본 대중교통 실패 보고: https://github.com/jyje/mungchilog/issues/85 , https://github.com/Lilstanie/AI_TRIP_PLANNER/pull/83 , https://github.com/wanyiyeh/ai-travel-agent/pull/96
+- Routes API 대중교통 경로(경유지 미지원): https://developers.google.com/maps/documentation/routes/transit-route
+- NAVITIME Route(totalnavi) on RapidAPI: https://rapidapi.com/navitimejapan-navitimejapan/api/navitime-route-totalnavi
+- NAVITIME `/route_transit` 사양: https://api-sdk.navitime.co.jp/api/specs/api_guide/route_transit.html
+- NAVITIME `/shape_transit` 사양: https://api-sdk.navitime.co.jp/api/specs/api_guide/shape_transit.html
+- Maps Demo Key: https://mapsplatform.google.com/maps-demo-key/ , https://developers.google.com/maps/demo-key
+- 駅すぱあと API 무료 플랜 신청: https://qiita.com/chocode/items/01e3d9762112dcdc598c
+- ODPT(공공교통 오픈데이터): https://www.odpt.org/

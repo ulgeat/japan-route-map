@@ -1,0 +1,397 @@
+{
+  "items": [
+    {
+      "summary": {
+        "start": {
+          "type": "point",
+          "coord": {
+            "lat": 35.7148,
+            "lon": 139.7967
+          },
+          "name": "start"
+        },
+        "goal": {
+          "type": "point",
+          "coord": {
+            "lat": 35.6984,
+            "lon": 139.7731
+          },
+          "name": "goal"
+        },
+        "move": {
+          "type": "move",
+          "transit_count": 1,
+          "walk_distance": 820,
+          "distance": 4800,
+          "time": 28,
+          "from_time": "2027-01-10T10:00:00+09:00",
+          "to_time": "2027-01-10T10:28:00+09:00",
+          "fare": {
+            "unit_0": 330,
+            "unit_48": 324
+          },
+          "move_type": [
+            "walk",
+            "local_train"
+          ]
+        }
+      },
+      "sections": [
+        {
+          "type": "point",
+          "name": "start",
+          "coord": {
+            "lat": 35.7148,
+            "lon": 139.7967
+          }
+        },
+        {
+          "type": "move",
+          "move": "walk",
+          "line_name": "徒歩",
+          "from_time": "2027-01-10T10:00:00+09:00",
+          "to_time": "2027-01-10T10:07:00+09:00",
+          "time": 7,
+          "distance": 450
+        },
+        {
+          "type": "point",
+          "name": "浅草",
+          "coord": {
+            "lat": 35.711,
+            "lon": 139.7976
+          },
+          "node_id": "00000838",
+          "node_types": [
+            "station"
+          ],
+          "gateway": "1番出口",
+          "numbering": {
+            "departure": [
+              {
+                "symbol": "G",
+                "number": "19"
+              }
+            ]
+          }
+        },
+        {
+          "type": "move",
+          "move": "local_train",
+          "line_name": "東京メトロ銀座線",
+          "from_time": "2027-01-10T10:10:00+09:00",
+          "to_time": "2027-01-10T10:15:00+09:00",
+          "time": 5,
+          "distance": 2200,
+          "transport": {
+            "name": "東京メトロ銀座線",
+            "color": "#F39700",
+            "company": {
+              "id": "00000075",
+              "name": "東京地下鉄"
+            },
+            "destination": {
+              "name": "渋谷"
+            },
+            "fare": {
+              "unit_0": 180,
+              "unit_48": 178
+            },
+            "links": []
+          }
+        },
+        {
+          "type": "point",
+          "name": "上野",
+          "coord": {
+            "lat": 35.7113,
+            "lon": 139.777
+          },
+          "node_types": [
+            "station"
+          ],
+          "numbering": {
+            "arrival": [
+              {
+                "symbol": "G",
+                "number": "16"
+              }
+            ]
+          }
+        },
+        {
+          "type": "move",
+          "move": "walk",
+          "line_name": "徒歩",
+          "from_time": "2027-01-10T10:15:00+09:00",
+          "to_time": "2027-01-10T10:20:00+09:00",
+          "time": 5,
+          "distance": 250
+        },
+        {
+          "type": "point",
+          "name": "上野",
+          "coord": {
+            "lat": 35.7138,
+            "lon": 139.7773
+          },
+          "node_types": [
+            "station"
+          ],
+          "numbering": {
+            "departure": [
+              {
+                "symbol": "JY",
+                "number": "05"
+              }
+            ]
+          }
+        },
+        {
+          "type": "move",
+          "move": "local_train",
+          "line_name": "ＪＲ山手線外回り",
+          "from_time": "2027-01-10T10:22:00+09:00",
+          "to_time": "2027-01-10T10:26:00+09:00",
+          "time": 4,
+          "distance": 1780,
+          "transport": {
+            "name": "ＪＲ山手線外回り",
+            "color": "#9ACD32",
+            "company": {
+              "id": "00000001",
+              "name": "ＪＲ東日本"
+            },
+            "destination": {
+              "name": "東京・品川方面"
+            },
+            "fare": {
+              "unit_0": 150,
+              "unit_48": 146
+            },
+            "links": []
+          }
+        },
+        {
+          "type": "point",
+          "name": "秋葉原",
+          "coord": {
+            "lat": 35.6982,
+            "lon": 139.7737
+          },
+          "node_types": [
+            "station"
+          ],
+          "gateway": "電気街口",
+          "numbering": {
+            "arrival": [
+              {
+                "symbol": "JY",
+                "number": "03"
+              }
+            ]
+          }
+        },
+        {
+          "type": "move",
+          "move": "walk",
+          "line_name": "徒歩",
+          "from_time": "2027-01-10T10:26:00+09:00",
+          "to_time": "2027-01-10T10:28:00+09:00",
+          "time": 2,
+          "distance": 120
+        },
+        {
+          "type": "point",
+          "name": "goal",
+          "coord": {
+            "lat": 35.6984,
+            "lon": 139.7731
+          }
+        }
+      ],
+      "shapes": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": {
+              "ways": "walk",
+              "inline": {
+                "color": "#7F7F7F",
+                "width": 4,
+                "line_style": "dot"
+              },
+              "outline": {
+                "color": "#FFFFFF",
+                "width": 6,
+                "line_style": "solid"
+              }
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  139.7967,
+                  35.7148
+                ],
+                [
+                  139.7964,
+                  35.713
+                ],
+                [
+                  139.7965,
+                  35.7116
+                ],
+                [
+                  139.7972,
+                  35.7112
+                ],
+                [
+                  139.7976,
+                  35.711
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "ways": "transport",
+              "inline": {
+                "color": "#F39700",
+                "width": 6,
+                "line_style": "solid"
+              },
+              "outline": {
+                "color": "#FFFFFF",
+                "width": 9,
+                "line_style": "solid"
+              }
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  139.7976,
+                  35.711
+                ],
+                [
+                  139.7907,
+                  35.7097
+                ],
+                [
+                  139.7826,
+                  35.7113
+                ],
+                [
+                  139.777,
+                  35.7113
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "ways": "walk",
+              "inline": {
+                "color": "#7F7F7F",
+                "width": 4,
+                "line_style": "dot"
+              },
+              "outline": {
+                "color": "#FFFFFF",
+                "width": 6,
+                "line_style": "solid"
+              }
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  139.777,
+                  35.7113
+                ],
+                [
+                  139.7768,
+                  35.7125
+                ],
+                [
+                  139.7773,
+                  35.7138
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "ways": "transport",
+              "inline": {
+                "color": "#9ACD32",
+                "width": 6,
+                "line_style": "solid"
+              },
+              "outline": {
+                "color": "#FFFFFF",
+                "width": 9,
+                "line_style": "solid"
+              }
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  139.7773,
+                  35.7138
+                ],
+                [
+                  139.7746,
+                  35.7074
+                ],
+                [
+                  139.7742,
+                  35.703
+                ],
+                [
+                  139.7737,
+                  35.6982
+                ]
+              ]
+            }
+          },
+          {
+            "type": "Feature",
+            "properties": {
+              "ways": "walk",
+              "inline": {
+                "color": "#7F7F7F",
+                "width": 4,
+                "line_style": "dot"
+              },
+              "outline": {
+                "color": "#FFFFFF",
+                "width": 6,
+                "line_style": "solid"
+              }
+            },
+            "geometry": {
+              "type": "LineString",
+              "coordinates": [
+                [
+                  139.7737,
+                  35.6982
+                ],
+                [
+                  139.7731,
+                  35.6984
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

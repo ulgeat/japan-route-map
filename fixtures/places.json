@@ -1,0 +1,136 @@
+{
+  "places": [
+    {
+      "id": "mock-place-1",
+      "name": "센소지",
+      "aliases": [
+        "浅草寺",
+        "senso-ji"
+      ],
+      "address": "東京都台東区浅草2-3-1",
+      "lat": 35.7148,
+      "lng": 139.7967
+    },
+    {
+      "id": "mock-place-2",
+      "name": "도쿄 스카이트리",
+      "aliases": [
+        "東京スカイツリー",
+        "tokyo skytree"
+      ],
+      "address": "東京都墨田区押上1-1-2",
+      "lat": 35.7101,
+      "lng": 139.8107
+    },
+    {
+      "id": "mock-place-3",
+      "name": "우에노 공원",
+      "aliases": [
+        "上野恩賜公園",
+        "ueno park"
+      ],
+      "address": "東京都台東区上野公園",
+      "lat": 35.7148,
+      "lng": 139.7737
+    },
+    {
+      "id": "mock-place-4",
+      "name": "아키하바라역",
+      "aliases": [
+        "秋葉原駅",
+        "akihabara station"
+      ],
+      "address": "東京都千代田区外神田1-17-6",
+      "lat": 35.6984,
+      "lng": 139.7731
+    },
+    {
+      "id": "mock-place-5",
+      "name": "도쿄역",
+      "aliases": [
+        "東京駅",
+        "tokyo station"
+      ],
+      "address": "東京都千代田区丸の内1-9-1",
+      "lat": 35.6812,
+      "lng": 139.7671
+    },
+    {
+      "id": "mock-place-6",
+      "name": "긴자",
+      "aliases": [
+        "銀座",
+        "ginza"
+      ],
+      "address": "東京都中央区銀座4-6",
+      "lat": 35.6717,
+      "lng": 139.765
+    },
+    {
+      "id": "mock-place-7",
+      "name": "츠키지 장외시장",
+      "aliases": [
+        "築地場外市場",
+        "tsukiji outer market"
+      ],
+      "address": "東京都中央区築地4-16-2",
+      "lat": 35.6654,
+      "lng": 139.7707
+    },
+    {
+      "id": "mock-place-8",
+      "name": "시부야 스크램블 교차로",
+      "aliases": [
+        "渋谷スクランブル交差点",
+        "shibuya crossing"
+      ],
+      "address": "東京都渋谷区道玄坂2-2-1",
+      "lat": 35.6595,
+      "lng": 139.7005
+    },
+    {
+      "id": "mock-place-9",
+      "name": "메이지 신궁",
+      "aliases": [
+        "明治神宮",
+        "meiji jingu"
+      ],
+      "address": "東京都渋谷区代々木神園町1-1",
+      "lat": 35.6764,
+      "lng": 139.6993
+    },
+    {
+      "id": "mock-place-10",
+      "name": "신주쿠 교엔",
+      "aliases": [
+        "新宿御苑",
+        "shinjuku gyoen"
+      ],
+      "address": "東京都新宿区内藤町11",
+      "lat": 35.6852,
+      "lng": 139.7101
+    },
+    {
+      "id": "mock-place-11",
+      "name": "도톤보리",
+      "aliases": [
+        "道頓堀",
+        "dotonbori"
+      ],
+      "address": "大阪府大阪市中央区道頓堀1",
+      "lat": 34.6687,
+      "lng": 135.5013
+    },
+    {
+      "id": "mock-place-12",
+      "name": "후시미 이나리 타이샤",
+      "aliases": [
+        "伏見稲荷大社",
+        "fushimi inari"
+      ],
+      "address": "京都府京都市伏見区深草藪之内町68",
+      "lat": 34.9671,
+      "lng": 135.7727
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+# 일본 여행 경로 지도
+
+하루 일정의 장소를 순서대로 잇고, 구간마다 대중교통·도보·자동차 경로를 실제 선으로 그려 주는 정적 사이트입니다. Google 내 지도에서는 일본 대중교통 경로를 저장할 수 없어서 만들었습니다.
+
+- 대중교통: NAVITIME Route(totalnavi, RapidAPI). 노선 색, 노선명, 회사, 운임, 환승 횟수
+- 도보·자동차: Google Routes API
+- 지도와 장소 검색: Google Maps JavaScript API, Places API (New)
+- 백엔드 없음. 키는 브라우저 localStorage에만 저장됩니다.
+
+## 바로 둘러보기 (키 없이)
+
+주소 뒤에 `?mock=1`을 붙이면 `fixtures/`의 목업 응답으로 동작합니다. 목업 모드 데이터는 실제 일정과 따로 저장됩니다.
+
+- `?mock=1&fail=transit` 대중교통 조회 실패 화면 확인 (`walk`, `drive`도 가능, 쉼표로 여러 개)
+
+로컬에서 열 때는 `fixtures/`를 fetch해야 하므로 파일을 더블클릭하지 말고 간단한 서버를 띄웁니다.
+
+```
+python -m http.server 8000
+# http://localhost:8000/?mock=1
+```
+
+## 키 준비
+
+### 1. Google Maps Platform 키
+
+1. [Google Cloud 콘솔](https://console.cloud.google.com/)에서 프로젝트를 만들고 결제 계정을 연결합니다. 카드 없이 시작하려면 [Maps Demo Key](https://developers.google.com/maps/demo-key)를 먼저 시도해 볼 수 있습니다(개인 Gmail 계정, 일일 한도 있음).
+2. **API 및 서비스 → 라이브러리**에서 다음 세 가지를 사용 설정합니다.
+   - Maps JavaScript API
+   - Places API (New)
+   - Routes API
+3. **사용자 인증 정보 → API 키 만들기** 후 키를 제한합니다.
+   - 애플리케이션 제한: HTTP 리퍼러
+     - `https://<github-username>.github.io/*`
+     - `http://localhost:*/*`
+   - API 제한: 위 세 API만
+4. 번호 마커는 Advanced Marker를 쓰므로 Map ID가 필요합니다. 비워 두면 `DEMO_MAP_ID`를 씁니다. 지도 스타일을 바꾸고 싶으면 콘솔의 **지도 관리**에서 Map ID를 만들어 넣습니다.
+
+### 2. RapidAPI 키 (NAVITIME)
+
+1. [NAVITIME Route(totalnavi)](https://rapidapi.com/navitimejapan-navitimejapan/api/navitime-route-totalnavi)에서 요금제를 골라 구독합니다.
+2. 엔드포인트 화면의 코드 스니펫에서 `x-rapidapi-key`와 `x-rapidapi-host`를 확인합니다. host 기본값은 `navitime-route-totalnavi.p.rapidapi.com`입니다.
+
+### 3. 사이트에 입력
+
+오른쪽 위 **설정**에 두 키를 넣고 저장합니다.
+
+## 사용법
+
+- **날짜 탭**: `+ 날짜`로 추가, 휴지통 아이콘으로 삭제. 탭마다 날짜와 출발 시각을 정합니다.
+- **장소 추가**: 아래 검색창에서 검색 후 선택. 키 없이 좌표로 넣으려면 `도톤보리 @ 34.6687, 135.5013`처럼 입력합니다.
+- **순서·체류시간·메모**: 장소 카드에서 바꿉니다. 바꾸면 이후 시각이 다시 계산됩니다.
+- **이동 수단**: 구간마다 `자동 / 대중교통 / 도보 / 자동차`를 고릅니다. 자동은 직선거리 800m 미만이면 도보, 이상이면 대중교통입니다(설정에서 변경).
+- **내보내기·가져오기**: 일정을 JSON 파일로 저장하고 다시 불러옵니다.
+- **캐시 비우기**: 저장해 둔 경로 응답을 지우고 다시 조회합니다.
+
+## 알아 둘 한계
+
+- **시각은 추정입니다.** RapidAPI 버전 NAVITIME은 실제 시간표가 아니라 NAVITIME이 산출한 추정 시간으로 검색합니다. 지연·운휴도 반영하지 않습니다. 실제 출발 시각은 구간마다 있는 **Google 지도에서 열기** 링크로 확인하세요.
+- **버스는 나오지 않습니다.** RapidAPI 버전은 버스 검색을 제공하지 않습니다.
+- Google API(Directions, Routes)는 일본 대중교통 경로를 돌려주지 않습니다. 그래서 대중교통은 NAVITIME만 씁니다.
+- 대중교통 경로는 출발 시각이 바뀌어도 같은 결과를 재사용하고 시각만 평행이동합니다(무료 쿼터 절약). 다시 조회하려면 캐시를 비웁니다.
+- 운임은 응답의 `unit_0` 값을 표시합니다. `unit_*` 각각이 IC 운임인지 승차권 운임인지는 아직 확인하지 못했습니다.
+- 조회에 실패하거나 키가 없는 구간은 옅은 점선 직선으로 잇고, 그 뒤 시각은 `?`로 표시합니다.
+
+## 브라우저에서 NAVITIME이 막힐 때 (CORS)
+
+RapidAPI가 브라우저 직접 호출을 막으면 구간 카드에 "요청이 브라우저에서 차단되었습니다"가 뜹니다. 이때는 작은 프록시를 두고 **설정 → 프록시 주소**에 넣습니다. 예: Cloudflare Workers
+
+```js
+export default {
+  async fetch(req) {
+    const origin = req.headers.get('Origin') || '';
+    const allow = origin.endsWith('.github.io') || origin.startsWith('http://localhost');
+    const cors = {
+      'Access-Control-Allow-Origin': allow ? origin : 'null',
+      'Access-Control-Allow-Headers': 'x-rapidapi-key, x-rapidapi-host',
+    };
+    if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+    const url = new URL(req.url);
+    const upstream = 'https://navitime-route-totalnavi.p.rapidapi.com' + url.pathname + url.search;
+    const res = await fetch(upstream, {
+      headers: {
+        'x-rapidapi-key': req.headers.get('x-rapidapi-key'),
+        'x-rapidapi-host': 'navitime-route-totalnavi.p.rapidapi.com',
+      },
+    });
+    return new Response(res.body, { status: res.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+  },
+};
+```
+
+## 배포 (GitHub Pages)
+
+1. 이 폴더를 GitHub 저장소로 올립니다.
+2. 저장소 **Settings → Pages → Build and deployment**에서 Source를 `Deploy from a branch`, 브랜치를 `main` / `(root)`로 고릅니다.
+3. `https://<github-username>.github.io/<저장소 이름>/`에서 열립니다. 빌드 단계는 없습니다(`.nojekyll` 포함).
+
+## 파일 구성
+
+```
+index.html   마크업
+style.css    스타일 (라이트·다크, 600px 미만은 지도 위·일정 아래)
+app.js       상태, 렌더링, API 호출
+fixtures/    ?mock=1 에서 쓰는 목업 응답
+```
+
+저장 위치(localStorage): 일정 `jrm:v1`, 경로 캐시 `jrm:cache`, 설정과 키 `jrm:settings`. 목업 모드는 `:mock`이 붙은 별도 키를 씁니다.

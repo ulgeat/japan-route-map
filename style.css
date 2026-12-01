@@ -503,3 +503,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .est.tt { background: #e3f4e8; color: #17733a; }
 @media (prefers-color-scheme: dark) { .est.tt { background: #173823; color: #7fd69c; } }
 .app-ver { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+
+/* walking / driving steps read like rides */
+.leg-line.is-walk .leg-body, .leg-line.is-drive .leg-body { padding: 8px 0; }
+.leg-line.is-walk .tcol, .leg-line.is-drive .tcol { padding-top: 9px; }
+.is-walk .step-title, .is-drive .step-title { font-size: 14px; font-weight: 650; color: var(--text); }
+.mode-ico { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface-2); color: var(--text-2); }
+.mode-ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

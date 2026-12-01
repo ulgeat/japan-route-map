@@ -55,6 +55,8 @@
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    walk: '<circle cx="13" cy="4" r="2"/><path d="M11 21l2-6 3 3v3M9 11l3-3 3 2 2 3M12 8l-2 6-3 2"/>',
+    car: '<path d="M5 16V11l2-5h10l2 5v5M3 16h18v3H3zM7 19v1M17 19v1M5 11h14"/>',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1513,16 +1515,23 @@
               s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
               s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)))));
     }
+    // Walking and driving read like a ride: a mode icon left of the rail, a bold title, details below.
+    const modeIcon = (kind) => h('span', { class: 'mode-ico', 'aria-hidden': 'true' }, icon(kind === 'drive' ? 'car' : 'walk'));
     if (s.kind === 'walk') {
-      return legLine('step is-walk', time, railPiece('walk'),
-        h('div', { class: 'step-meta walk-text' },
-          `도보 ${s.min ?? '?'}분`, s.distanceM > 0 && ` · ${fmtDist(s.distanceM)}`,
-          s.to && h('span', null, ' → ', jk(s.to, 'station', s.toCoord)),
-          s.gateway && h('span', null, ' ', gateJk(s.gateway))));
+      const where = s.to || s.gateway;
+      return legLine('step is-walk', h('div', { class: 't-ride' }, time, modeIcon('walk')), railPiece('walk'),
+        h('div', { class: 'ride-text' },
+          h('div', { class: 'step-title' }, `도보 ${fmtDuration(s.min ?? 0)}`),
+          (s.distanceM > 0 || where) && h('div', { class: 'step-sub' },
+            s.distanceM > 0 && fmtDist(s.distanceM),
+            s.to && h('span', null, s.distanceM > 0 ? ' → ' : '→ ', jk(s.to, 'station', s.toCoord)),
+            s.gateway && h('span', null, ' ', gateJk(s.gateway)))));
     }
     // Google walk / drive: one step for the whole leg
-    return legLine(`step is-${s.kind}`, null, railPiece(s.kind),
-      h('div', { class: 'step-meta' }, `${MODE_LABEL[s.kind]} ${fmtDuration(s.min)}`, s.distanceM != null && ` · ${fmtDist(s.distanceM)}`));
+    return legLine(`step is-${s.kind}`, h('div', { class: 't-ride' }, modeIcon(s.kind)), railPiece(s.kind),
+      h('div', { class: 'ride-text' },
+        h('div', { class: 'step-title' }, `${MODE_LABEL[s.kind]} ${fmtDuration(s.min)}`),
+        s.distanceM != null && h('div', { class: 'step-sub' }, fmtDist(s.distanceM))));
   }
 
   // ── candidate routes ─────────────────────────────────────
@@ -1851,7 +1860,8 @@
   // ── mock seed ────────────────────────────────────────────
   async function mockSeed() {
     const { places } = await fixture('places.json');
-    const P = (name, extra = {}) => { const p = places.find((x) => x.name === name); return newStop({ ...p, placeId: p.id, ...extra }); };
+    const P = (name, extra = {}) => { const p = places.find((x) => x.name === name); // the demo keeps 'auto' legs so it shows transit as well as walking
+    return newStop({ ...p, placeId: p.id, legMode: 'auto', ...extra }); };
     const base = addDays(todayStr(), 30);
     const d1 = {
       ...newDay(1, base), title: '1일차 아사쿠사·우에노',

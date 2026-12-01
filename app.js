@@ -495,11 +495,11 @@
     return out;
   }
   async function walkLeg(from, to) {
-    if (!MOCK && S.googleKey) {
+    if (!MOCK) {
       try {
         const r = await fetchGoogleRoute(from, to, 'walk');
         return { min: r.durationMin, distanceM: r.distanceM, coords: r.paths[0].coords };
-      } catch (e) { console.warn('walk leg via Google failed, estimating', e); }
+      } catch (e) { console.warn('walk leg routing failed, estimating', e); }
     }
     const m = haversine(from, to) * 1.3; // street detour over straight line, at 80 m/min
     return { min: Math.max(1, Math.round(m / 80)), distanceM: Math.round(m), coords: [[from.lat, from.lng], [to.lat, to.lng]] };
@@ -719,7 +719,37 @@
     };
   }
 
+  // Walk/drive: Google Routes first; when it fails (the shared Demo Key's daily quota runs out with
+  // HTTP 429, or there is no key) fall back to OpenStreetMap routing (FOSSGIS OSRM, free, CORS *).
   async function fetchGoogleRoute(a, b, mode) {
+    if (MOCK) return fetchGoogleRouteOnly(a, b, mode);
+    try {
+      if (!S.googleKey) throw new Error('Google 키 없음');
+      return await fetchGoogleRouteOnly(a, b, mode);
+    } catch (e) {
+      console.warn('Routes API failed, using OSM routing', e);
+      try { return await fetchOsmRoute(a, b, mode); } catch (e2) { console.warn('OSM routing failed', e2); throw e; }
+    }
+  }
+
+  async function fetchOsmRoute(a, b, mode) {
+    const profile = mode === 'walk' ? 'routed-foot' : 'routed-car';
+    const url = `https://routing.openstreetmap.de/${profile}/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=polyline`;
+    const json = await fetchJson(url, {}, 'OSM 경로');
+    const r = json.routes?.[0];
+    if (json.code !== 'Ok' || !r) throw new Error('OSM 경로: 경로를 찾지 못했습니다');
+    const coords = decodePolyline(r.geometry || '').map(([x, y]) => [round5(x), round5(y)]);
+    const durationMin = Math.max(1, Math.round(r.duration / 60));
+    const distanceM = Math.round(r.distance);
+    return {
+      provider: 'osm', durationMin, distanceM, transfers: 0, fare: null,
+      requestedDep: null,
+      steps: [{ kind: mode, line: MODE_LABEL[mode], company: '', color: null, from: null, to: null, dep: null, arr: null, min: durationMin, distanceM }],
+      paths: [{ coords: coords.length > 1 ? coords : [[a.lat, a.lng], [b.lat, b.lng]], color: mode === 'walk' ? COLORS.walk : COLORS.drive, style: mode === 'walk' ? 'dashed' : 'solid' }],
+    };
+  }
+
+  async function fetchGoogleRouteOnly(a, b, mode) {
     const json = MOCK ? await mockRoutes(a, b, mode) : await fetchJson('https://routes.googleapis.com/directions/v2:computeRoutes', {
       method: 'POST',
       headers: {
@@ -1037,7 +1067,7 @@
   function canFetch(mode) {
     if (MOCK) return '';
     if (mode === 'transit') return S.rapidKey || naviViaRelay() ? '' : 'RapidAPI 키가 없습니다. 설정에서 NAVITIME 키를 넣으세요.';
-    return S.googleKey ? '' : 'Google 키가 없습니다. 설정에서 키를 넣으세요.';
+    return ''; // walk/drive: Google, or OSM routing without a key
   }
 
   function ensureRoutes(day, sched) {
@@ -1798,7 +1828,7 @@
     if (leg.status === 'ok') {
       const navi = r.provider === 'navitime';
       const wait = startWait(r);
-      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && h('span', { class: 'est' }, '추정'), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'))];
+      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && h('span', { class: 'est' }, '추정'), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden

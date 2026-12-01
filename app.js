@@ -1319,6 +1319,11 @@
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
+    requestAnimationFrame(() => {
+      for (const el of document.querySelectorAll('.tab[aria-selected="true"], .map-day[aria-pressed="true"]')) {
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    });
     // the same day switcher floats on the map while the itinerary panel is collapsed
     $('#mapDays').replaceChildren(...state.days.map((d) => h('button', {
       type: 'button', class: 'map-day', 'aria-pressed': String(d.id === state.activeDayId), title: `${d.title} ${d.date || ''}`,
@@ -2092,6 +2097,15 @@
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
     $('#addDayBtn').addEventListener('click', addDay);
+    // a vertical wheel over the day tabs scrolls them sideways (mice have no horizontal wheel)
+    for (const sel of ['#tabs', '#mapDays']) {
+      $(sel).addEventListener('wheel', (e) => {
+        const el = e.currentTarget;
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || el.scrollWidth <= el.clientWidth) return;
+        el.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }, { passive: false });
+    }
     $('#btnTransferKeys').addEventListener('click', () => copyTransferLink(false));
     $('#btnTransferAll').addEventListener('click', () => copyTransferLink(true));
     $('#panelToggle').addEventListener('click', () => { S.panelCollapsed = !S.panelCollapsed; saveSettings(); applyPanel(); });

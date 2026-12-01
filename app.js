@@ -390,7 +390,9 @@
   // NAVITIME has no operator filter, so "prefer Toei + Tokyo Metro" is done here: among candidates
   // no more than SUBWAY_SLACK_MIN slower than the fastest, take the one with the largest share of
   // riding minutes on those subways (a Tokyo Subway Ticket covers exactly these lines).
-  const SUBWAY_SLACK_MIN = 30;
+  // 10, not more: with 30 the airport leg picked a 94-minute Toei through-run over the 62-minute
+  // Skyliner.
+  const SUBWAY_SLACK_MIN = 10;
   const isSubwayStep = (s) => {
     const t = `${s.line || ''} ${s.company || ''}`.normalize('NFKC');
     return /東京メトロ|東京地下鉄/.test(t) || /都営(浅草|三田|新宿|大江戸)線/.test(t);
@@ -455,6 +457,8 @@
         fromNo: stationNo(p?.numbering?.departure), toNo: stationNo(n?.numbering?.arrival),
         dep: s.from_time || null, arr: s.to_time || null, min, distanceM: s.distance ?? null,
         fare: pickIcFare(t.fare),
+        // unit_2 = limited-express / liner ticket (Skyliner 1,300), charged on top of the fare
+        surcharge: typeof t.fare?.unit_2 === 'number' && t.fare.unit_2 > 0 ? t.fare.unit_2 : null,
       });
       fallbackPaths.push({ coords: [ptCoord(p, a), ptCoord(n, b)], color: color || COLORS.walk, style: walk ? 'dashed' : 'solid' });
     });
@@ -703,9 +707,25 @@
   }
   // Operators: Korean only, Japanese on hover. The line name next to it already shows the operator
   // in Japanese, and nested brackets such as "(東京地下鉄(メトロ))" are hard to read.
+  // Operator logos from Wikimedia Commons in icons/operators/ (see CREDITS.md there); wide logos were
+  // cropped to their mark. "北総鉄道/京成電鉄" gets both logos.
+  const OPERATOR_LOGOS = [
+    [/東京地下鉄|東京メトロ/, 'metro'], [/東京都交通局|都営/, 'toei'], [/JR東日本|東日本旅客/, 'jre'],
+    [/JR東海|東海旅客/, 'jrc'], [/JR西日本|西日本旅客/, 'jrw'], [/京成/, 'keisei'], [/京浜急行|京急/, 'keikyu'],
+    [/東武/, 'tobu'], [/東急/, 'tokyu'], [/小田急/, 'odakyu'], [/西武/, 'seibu'], [/東京モノレール/, 'monorail'],
+    [/首都圏新都市|つくばエクスプレス/, 'tx'], [/北総/, 'hokuso'], [/東京臨海|りんかい/, 'rinkai'],
+  ];
+  function operatorLogos(ja) {
+    const parts = jaShow(ja).split(/[/／・]/);
+    const keys = [...new Set(parts.map((p) => OPERATOR_LOGOS.find(([re]) => re.test(p))?.[1]).filter(Boolean))];
+    return keys.map((k) => h('img', {
+      class: 'op-logo', src: `icons/operators/${k}.svg`, alt: '', 'aria-hidden': 'true', loading: 'lazy',
+      onerror: (e) => e.currentTarget.remove(),
+    }));
+  }
   function companyKo(ja) {
     if (!ja) return null;
-    return h('span', { title: jaShow(ja) }, koOf(jaShow(ja), 'company') || jaShow(ja));
+    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(ja), koOf(jaShow(ja), 'company') || jaShow(ja));
   }
   function gateJk(ja) {
     if (!ja) return null;
@@ -1261,6 +1281,7 @@
       const meta = [`${s.min ?? '?'}분`];
       // 0 means the fare is counted on a later segment of the same operator (through fare)
       if (s.fare) meta.push(`IC ${fmtYen(s.fare)}`);
+      if (s.surcharge) meta.push(`특급권 ${fmtYen(s.surcharge)}`);
       // The line mark sits in the time column, just left of the coloured rail (as Google Maps does),
       // so the title, stations and details all start at the same x on the right.
       return legLine('step is-rail', h('div', { class: 't-ride' }, time, lineMark(s)), railPiece('rail', s.color),
@@ -1429,6 +1450,14 @@
       const navi = r.provider === 'navitime';
       const sum = [h('span', null, h('b', null, fmtDuration(r.durationMin)), navi && h('span', { class: 'est' }, '추정'))];
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
+      // say so when the chosen route isn't the fastest one, so a faster option is never hidden
+      const fastest = Math.min(...leg.options.map((o) => o.durationMin ?? Infinity));
+      if (isFinite(fastest) && r.durationMin != null && r.durationMin > fastest) {
+        sum.push(h('button', {
+          type: 'button', class: 'slower', title: '경로 후보 보기',
+          onclick: () => { openAlts.add(leg.key); render(); },
+        }, `가장 빠른 경로보다 ${Math.round(r.durationMin - fastest)}분 느림`));
+      }
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
           navi ? `IC ${fmtYen(r.fare)}` : fmtYen(r.fare)));

@@ -492,3 +492,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .t-ride .lmark-img { margin-top: 1px; }
 .stno-img { display: block; width: 24px; height: 24px; object-fit: contain; flex: none; }
 .pill-icon { width: 15px; height: 15px; margin-right: 4px; vertical-align: -3px; object-fit: contain; background: #fff; border-radius: 50%; }
+.slower {
+  border: 0; padding: 0 6px; height: 20px; border-radius: 5px; cursor: pointer; font-size: 11.5px; font-weight: 600;
+  background: var(--warn-bg); color: var(--warn);
+}
+.slower:hover { filter: brightness(0.97); }
+.op { white-space: nowrap; }
+.op-logo { height: 13px; width: auto; max-width: 30px; margin-right: 4px; vertical-align: -2px; }

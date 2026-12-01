@@ -241,3 +241,11 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 노선 마크는 Wikimedia Commons PD 파일을 `icons/lines/<회사>-<기호>.svg`로 저장해 쓴다(`app.js` `LINE_ICON_SETS`). 기호만으로는 회사가 겹치므로(오사카메트로 M 등) 노선·회사 이름이 맞을 때만 쓴다.
 - 역 번호 아이콘은 Commons에 역마다 파일이 있는 회사만 `Special:FilePath`로 불러온다: `Tokyo Metro station G-19.svg`, `Tobu station TS-01.svg`, `Keio station KO-01.svg`, `Odakyu station OH-01.svg`. 도에이·JR·게이세이는 같은 규칙의 파일이 없다.
 - Commons 다운로드는 연락처가 든 User-Agent가 없으면 429로 막힌다.
+
+## ODPT 시간표 길찾기
+
+- 공개 API(`api-public.odpt.org`, 키 불필요, CORS `*`)에는 도에이만 있다. 도쿄메트로는 빈 배열 → 개발자 키 필요.
+- 덤프: `/api/v4/odpt:TrainTimetable.json` 등은 302로 Azure blob에 리다이렉트(약 27MB). `tools/build-toei.mjs`가 `data/toei.json`으로 압축.
+- 도에이 데이터 라이선스 CC BY 4.0(ODPT 카탈로그). README와 설정 창에 출처 표시.
+- `odpt.js`: RAPTOR, 최대 5라운드, 역 900m 이내 도보 접근(앱에서 지정), 400m 이내·같은 이름 역은 환승 도보(최소 3분). 운임은 첫 승차역→마지막 하차역 `RailwayFare`.
+- 앱: `fetchTransit` → ODPT 결과가 있으면 그것(provider 'odpt'), 없으면 NAVITIME. 출발 시각이 바뀌면 ODPT 결과는 로컬에서 다시 계산.

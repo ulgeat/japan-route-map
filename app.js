@@ -18,7 +18,7 @@
   const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
   const DEFAULT_SETTINGS = {
     googleKey: '', mapId: '', rapidKey: '', rapidHost: NAVI_HOST, naviBase: '',
-    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true,
+    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true, useOdpt: true,
     welcomeDismissed: false, panelCollapsed: false,
   };
 
@@ -492,6 +492,88 @@
     return { min: Math.max(1, Math.round(m / 80)), distanceM: Math.round(m), coords: [[from.lat, from.lng], [to.lat, to.lng]] };
   }
 
+  // ── ODPT timetable routing (Toei) ───────────────────────
+  // Toei timetables are public (CC BY 4.0) and routed locally by odpt.js. A leg uses them when both
+  // ends are within ODPT_ACCESS_M of a Toei station; otherwise, or if nothing is found, NAVITIME.
+  const ODPT_ACCESS_M = 900; // ≈ 15 minutes on foot
+  async function fetchTransit(a, b, depMs) {
+    if (S.useOdpt && window.JRMOdpt) {
+      try {
+        const r = await odptRoute(a, b, depMs);
+        if (r) return r;
+      } catch (e) { console.warn('ODPT routing failed, using NAVITIME', e); }
+    }
+    return fetchNavitime(a, b, depMs);
+  }
+
+  async function odptRoute(a, b, depMs) {
+    const R = window.JRMOdpt;
+    await R.load();
+    const d = new Date(depMs);
+    const dateStr = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+    const dayStart = jstMs(dateStr, '00:00');
+    const journeys = R.plan(a, b, Math.round((depMs - dayStart) / MIN), dateStr, { accessM: ODPT_ACCESS_M });
+    if (!journeys.length) return null;
+    const toIso = (m) => fmtIsoJst(dayStart + m * MIN);
+    const num = (code) => { const m = /^([A-Z]+)-?(\d+)$/.exec(code || ''); return m ? { s: m[1], n: m[2] } : null; };
+    const options = journeys.map((j) => {
+      const steps = [], paths = [];
+      let prevPoint = [a.lat, a.lng];
+      j.legs.forEach((leg, i) => {
+        if (leg.type === 'walk') {
+          const from = leg.fromStop != null ? R.station(leg.fromStop) : null;
+          const to = leg.toStop != null ? R.station(leg.toStop) : null;
+          const end = to ? [to.lat, to.lng] : [b.lat, b.lng];
+          steps.push({ kind: 'walk', line: '도보', from: from?.name || null, to: to?.name || null, gateway: '',
+            dep: toIso(leg.dep), arr: toIso(leg.arr), min: leg.min, distanceM: leg.dist ?? null });
+          paths.push({ coords: [from ? [from.lat, from.lng] : prevPoint, end], color: COLORS.walk, style: 'dashed' });
+          prevPoint = end;
+          return;
+        }
+        const L = R.line(leg.line);
+        const st = leg.stops.map((x) => R.station(x));
+        const first = st[0], last = st.at(-1);
+        steps.push({
+          kind: 'rail', move: 'local_train',
+          line: ['A', 'I', 'S', 'E'].includes(L.code) ? `都営${L.name}` : L.name,
+          company: '東京都交通局', color: L.color, dest: R.station(leg.dest)?.name || '',
+          from: first.name, to: last.name, gateway: '',
+          fromCoord: [first.lat, first.lng], toCoord: [last.lat, last.lng],
+          fromNo: num(first.code), toNo: num(last.code),
+          dep: toIso(leg.dep), arr: toIso(leg.arr), min: leg.arr - leg.dep, distanceM: null,
+          // Toei fares are by first boarding → last alighting, so the whole fare sits on the first ride
+          fare: i === j.legs.findIndex((x) => x.type === 'ride') ? j.fare?.ic ?? null : null, surcharge: null,
+        });
+        paths.push({ coords: st.map((x) => [x.lat, x.lng]), color: L.color, style: 'solid' });
+        prevPoint = [last.lat, last.lng];
+      });
+      return {
+        provider: 'odpt', durationMin: j.arr - j.dep, distanceM: null,
+        transfers: Math.max(0, steps.filter((x) => x.kind === 'rail').length - 1),
+        fare: j.fare?.ic ?? null, fareTicket: j.fare?.ticket ?? null,
+        requestedDep: fmtLocalIso(depMs), dep: toIso(j.dep), arr: toIso(j.arr), steps, paths,
+      };
+    });
+    return { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options };
+  }
+
+  // Adds NAVITIME's candidates to a leg answered from the Toei timetable (one API call).
+  async function addNavitime(leg) {
+    const entry = cache[leg.key];
+    if (!entry) return;
+    if (!MOCK && !S.rapidKey) { alert('RapidAPI 키가 없습니다. 설정에서 넣어 주세요.'); render(); return; }
+    try {
+      const navi = await fetchNavitime(leg.a, leg.b, leg.depMs ?? parseIsoJst(entry.requestedDep));
+      entry.options.push(...navi.options);
+      entry.naviAdded = true;
+      cachePut(leg.key, entry);
+      openAlts.add(leg.key);
+    } catch (e) {
+      alert(`NAVITIME 조회 실패: ${e.message}`);
+    }
+    render();
+  }
+
   // ── candidate choice ────────────────────────────────────
   // NAVITIME has no operator filter, so "prefer Toei + Tokyo Metro" is done here: among candidates
   // no more than SUBWAY_SLACK_MIN slower than the fastest, take the one with the largest share of
@@ -901,7 +983,7 @@
     const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
     if (route && depMs != null) {
-      if (route.provider === 'navitime' && route.arr && route.requestedDep) {
+      if ((route.provider === 'navitime' || route.provider === 'odpt') && route.arr && route.requestedDep) {
         // NAVITIME times are estimates, so the same route is reused and slid to the new departure.
         shiftMs = depMs - parseIsoJst(route.requestedDep);
         arrMs = parseIsoJst(route.arr) + shiftMs;
@@ -947,13 +1029,19 @@
 
   function ensureRoutes(day, sched) {
     for (const leg of sched.legs) {
+      const entry = cache[leg.key];
+      if (entry?.provider === 'odpt' && leg.depMs != null && !inflight.has(leg.key)
+        && Math.abs(parseIsoJst(entry.requestedDep) - leg.depMs) >= MIN) {
+        delete cache[leg.key];
+        leg.status = 'pending';
+      }
       if (leg.status !== 'pending') continue;
       const reason = canFetch(leg.mode);
       if (reason) { failures.set(leg.key, reason); scheduleRender(); continue; }
       inflight.add(leg.key);
       const dep = leg.depMs ?? jstMs(day.date || todayStr(), day.startTime || '09:00');
       const { a, b, mode, key } = leg;
-      enqueue(() => (mode === 'transit' ? fetchNavitime(a, b, dep) : fetchGoogleRoute(a, b, mode)))
+      enqueue(() => (mode === 'transit' ? fetchTransit(a, b, dep) : fetchGoogleRoute(a, b, mode)))
         .then((route) => cachePut(key, route))
         .catch((e) => { console.warn(e); failures.set(key, e.message || String(e)); })
         .finally(() => { inflight.delete(key); scheduleRender(); });
@@ -1566,7 +1654,7 @@
     if (leg.status === 'ok') {
       const navi = r.provider === 'navitime';
       const wait = startWait(r);
-      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && h('span', { class: 'est' }, '추정'))];
+      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && h('span', { class: 'est' }, '추정'), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
@@ -1579,10 +1667,17 @@
       }
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
-          navi ? `IC ${fmtYen(r.fare)}` : fmtYen(r.fare)));
+          navi || r.provider === 'odpt' ? `IC ${fmtYen(r.fare)}` : fmtYen(r.fare)));
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
+      const entry = cache[leg.key];
+      if (entry?.provider === 'odpt' && !entry.naviAdded) {
+        lines.push(legLine('alts-line', null, railPiece('link'), h('button', {
+          type: 'button', class: 'alts-toggle', title: '도에이 시간표 경로와 함께 NAVITIME 경로도 받아 후보에 추가합니다',
+          onclick: (e) => { e.currentTarget.disabled = true; addNavitime(leg); },
+        }, 'NAVITIME 경로도 찾기', h('span', { class: 'alts-mode' }, '호출 1회'))));
+      }
       const alts = routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));

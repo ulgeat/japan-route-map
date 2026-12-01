@@ -9,9 +9,10 @@
   <meta name="theme-color" content="#141518" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8102e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=35">
-  <script src="names.js?v=35" defer></script>
-  <script src="app.js?v=35" defer></script>
+  <link rel="stylesheet" href="style.css?v=37">
+  <script src="names.js?v=37" defer></script>
+  <script src="odpt.js?v=37" defer></script>
+  <script src="app.js?v=37" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -82,6 +83,7 @@
           </label>
           <label><span>도보 속도 km/h</span><input name="walkSpeed" type="number" min="3" max="8" step="0.5" placeholder="기본"></label>
         </div>
+        <label class="check"><input type="checkbox" name="useOdpt"><span>도에이 시간표로 먼저 찾기 <em>도에이 지하철·도덴·닛포리 도네리 라이너만으로 갈 수 있는 구간은 실제 시간표로 직접 길찾기 (NAVITIME 호출 없음). 출처: 공공교통 오픈데이터센터(ODPT)·도쿄도 교통국, CC BY 4.0</em></span></label>
         <label class="check"><input type="checkbox" name="subwayPref"><span>지하철 우선 <em>도에이·도쿄메트로 비중이 큰 후보를 자동 선택 (가장 빠른 경로보다 10분 넘게 느리면 제외)</em></span></label>
         <label><span>이용하지 않을 수단 <em>마침표로 구분</em></span><input name="unuse" placeholder="superexpress_train.domestic_flight" spellcheck="false"></label>
       </fieldset>

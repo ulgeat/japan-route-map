@@ -135,7 +135,7 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall)\|/.test(k)) continue; // superseded by 'tw' entries (all candidates + walk variants)
+      if (/^(transit|t5|t10|tall|tw)\|/.test(k)) continue; // superseded by 'tw2' entries (all candidates + walk variants)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -206,7 +206,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw2' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -384,20 +384,19 @@
     return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
   }
 
-  // NAVITIME never offers "stay on the Skyliner to Keisei-Ueno and walk 10 minutes": it always adds a
-  // one-stop subway hop instead. Google Maps does offer it, so build those candidates here: for any
-  // candidate whose remaining rides after some station are short (≤ WALKVAR_REST_MIN) and whose goal is
-  // within WALKVAR_MAX_M of that station, make a copy that gets off there and walks (walking route
-  // from Google, or an estimate without a key). At most WALKVAR_MAX per leg.
-  const WALKVAR_REST_MIN = 12, WALKVAR_MAX_M = 1600, WALKVAR_MAX = 3;
+  // NAVITIME never offers "stay on the Skyliner to Keisei-Ueno and walk": it always adds a subway hop
+  // instead. Google Maps does offer it, so build those candidates here: for every station where a
+  // candidate changes trains and the goal is within WALKVAR_MAX_M (about 35–40 minutes on foot), make a
+  // copy that gets off there and walks (walking route from Google, or an estimate without a key).
+  // The user decides from the shown times; the cap only keeps one leg from firing dozens of walk calls.
+  const WALKVAR_MAX_M = 3000, WALKVAR_MAX = 5;
   async function walkVariants(options, goal) {
     const out = [], seen = new Set();
     for (const o of options) {
       const rideIdx = o.steps.map((x, i) => (x.kind === 'rail' ? i : -1)).filter((i) => i >= 0);
       for (let r = 0; r < rideIdx.length - 1 && out.length < WALKVAR_MAX; r++) {
         const at = o.steps[rideIdx[r]];
-        const rest = rideIdx.slice(r + 1).reduce((n, i) => n + (o.steps[i].min || 0), 0);
-        if (rest > WALKVAR_REST_MIN || !at.toCoord || !at.arr) continue;
+        if (!at.toCoord || !at.arr) continue;
         const from = { lat: at.toCoord[0], lng: at.toCoord[1] };
         if (haversine(from, goal) > WALKVAR_MAX_M) continue;
         const kept = o.steps.slice(0, rideIdx[r] + 1);

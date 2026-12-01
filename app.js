@@ -1721,7 +1721,9 @@
     mapView.draw({
       stops: day.stops,
       paths,
-      fitKey: day.id + '|' + day.stops.map((s) => `${s.lat},${s.lng}`).join(';'),
+      // Refit only when switching days or when an empty day gets its first stop; adding, moving or
+      // removing stops keeps whatever the user is looking at.
+      fitKey: day.id + (day.stops.length ? '' : ':empty'),
       onStop: (i) => {
         const rows = document.querySelectorAll('#itinerary .stop-row');
         rows[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });

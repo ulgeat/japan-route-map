@@ -282,6 +282,11 @@
         s.to_time = late(s.to_time); s.time += 4; after = true;
       } else if (after && s.from_time) { s.from_time = late(s.from_time); s.to_time = late(s.to_time); }
     }
+    // the Hibiya ride boards at Ueno (H17) and alights at Akihabara (H15)
+    for (const s of alt.sections) {
+      if (s.numbering?.departure?.[0]?.symbol === 'JY') s.numbering.departure = [{ symbol: 'H', number: '17' }];
+      if (s.numbering?.arrival?.[0]?.symbol === 'JY') s.numbering.arrival = [{ symbol: 'H', number: '15' }];
+    }
     alt.summary.move.to_time = late(alt.summary.move.to_time); alt.summary.move.time += 4;
     alt.shapes.features.forEach((f) => { if (f.properties.inline?.color === '#9ACD32') f.properties.inline.color = '#B5B5AC'; });
     fx.items.push(alt);
@@ -421,6 +426,8 @@
     return { idx: defaultOption(options), manual: false };
   }
 
+  const stationNo = (list) => (list?.[0]?.symbol ? { s: String(list[0].symbol), n: String(list[0].number ?? '') } : null);
+
   function normalizeNavitime(item, shapes, a, b, depMs) {
     const sum = item.summary?.move || {};
     const secs = item.sections || [];
@@ -444,6 +451,8 @@
         company: t.company?.name || '', color, dest,
         from: ptName(p), to: ptName(n), gateway: n?.gateway || '',
         fromCoord: p?.coord ? [p.coord.lat, p.coord.lon] : null, toCoord: n?.coord ? [n.coord.lat, n.coord.lon] : null,
+        // station numbering as on the signs: { s: 'G', n: '19' }
+        fromNo: stationNo(p?.numbering?.departure), toNo: stationNo(n?.numbering?.arrival),
         dep: s.from_time || null, arr: s.to_time || null, min, distanceM: s.distance ?? null,
         fare: pickIcFare(t.fare),
       });
@@ -678,7 +687,7 @@
   function koOf(ja, kind, coord) {
     const whole = koName(ja);
     if (whole != null) return whole;
-    const parts = N.koParts(ja, learned);
+    const parts = N.koParts(ja, learned, { hanja: kind === 'line' });
     for (const p of parts) if (p.ja && p.ko == null && N.hasJapanese(p.ja)) wantName(p.ja, kind, coord);
     return parts.some((p) => p.ja && p.ko != null) ? N.joinParts(parts, (p) => p.ko ?? p.ja) : null;
   }
@@ -1150,6 +1159,35 @@
   }
   const railPiece = (kind, color) => h('span', { class: `seg ${kind}`, style: color ? `background:${color}` : null });
 
+  // ── line marks and station numbers (as on Tokyo station signs) ──
+  // The symbol comes from the station numbering in the NAVITIME response ("G" of G19); routes cached
+  // before numbering was kept fall back to this table of Tokyo subway and main JR lines.
+  const LINE_SYMBOLS = [
+    [/銀座線/, 'G'], [/丸ノ内線/, 'M'], [/日比谷線/, 'H'], [/東西線/, 'T'], [/千代田線/, 'C'], [/有楽町線/, 'Y'],
+    [/半蔵門線/, 'Z'], [/南北線/, 'N'], [/副都心線/, 'F'], [/都営浅草線/, 'A'], [/都営三田線/, 'I'], [/都営新宿線/, 'S'],
+    [/都営大江戸線/, 'E'], [/山手線/, 'JY'], [/中央線快速/, 'JC'], [/中央・?総武線|総武線各駅/, 'JB'], [/京浜東北線/, 'JK'],
+    [/埼京線/, 'JA'], [/湘南新宿ライン/, 'JS'], [/京葉線/, 'JE'], [/常磐線/, 'JJ'], [/東海道線/, 'JT'], [/横須賀線|総武快速線/, 'JO'],
+    [/ゆりかもめ/, 'U'], [/りんかい線/, 'R'], [/つくばエクスプレス/, 'TX'], [/東京モノレール/, 'MO'],
+  ];
+  function lineSymbol(s) {
+    const fromData = s.fromNo?.s || s.toNo?.s;
+    if (fromData) return fromData;
+    const name = String(s.line || '').normalize('NFKC');
+    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || null;
+  }
+  // Two-letter symbols (JR "JY", private "KS") use a rounded square like JR East signs; one-letter
+  // Metro / Toei symbols use the round mark.
+  function lineMark(s) {
+    const sym = lineSymbol(s);
+    if (!sym) return null;
+    return h('span', { class: `lmark${sym.length > 1 ? ' sq' : ''}`, style: `--c:${s.color}`, 'aria-hidden': 'true' }, sym);
+  }
+  function stationBadge(no, color) {
+    if (!no) return null;
+    return h('span', { class: `stno${no.s.length > 1 ? ' sq' : ''}`, style: `--c:${color}`, title: `역 번호 ${no.s}${no.n}` },
+      h('span', { class: 'stno-s' }, no.s), h('span', { class: 'stno-n' }, no.n));
+  }
+
   function stepLine(leg, s, b) {
     const shifted = (iso) => (iso && leg.depMs != null ? parseIsoJst(iso) + leg.shiftMs : null);
     const tdep = shifted(s.dep);
@@ -1159,17 +1197,21 @@
       // 0 means the fare is counted on a later segment of the same operator (through fare)
       if (s.fare) meta.push(`IC ${fmtYen(s.fare)}`);
       return legLine('step is-rail', time, railPiece('rail', s.color),
-        h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name')),
-        h('div', { class: 'step-meta' },
-          jk(s.from || leg.a.name, 'station', s.fromCoord), ' → ', jk(s.to || b.name, 'station', s.toCoord),
-          h('span', { class: 'sep' }, ' · '), meta.join(' · ')),
-        (s.dest || s.company) && h('div', { class: 'step-sub' },
-          wayJk(s.dest), s.dest && s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)));
+        h('div', { class: 'step-title' }, lineMark(s), jk(s.line, 'line', null, 'line-name')),
+        // badge + station name stay together so a wrap never separates them
+        h('div', { class: 'step-stations' },
+          h('span', { class: 'st' }, stationBadge(s.fromNo, s.color), jk(s.from || leg.a.name, 'station', s.fromCoord)),
+          h('span', { class: 'st-arrow' }, '→'),
+          h('span', { class: 'st' }, stationBadge(s.toNo, s.color), jk(s.to || b.name, 'station', s.toCoord))),
+        h('div', { class: 'step-sub' },
+          meta.join(' · '),
+          s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
+          s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)));
     }
     if (s.kind === 'walk') {
       return legLine('step is-walk', time, railPiece('walk'),
         h('div', { class: 'step-meta walk-text' },
-          `도보 ${s.min ?? '?'}분`, s.distanceM != null && ` · ${fmtDist(s.distanceM)}`,
+          `도보 ${s.min ?? '?'}분`, s.distanceM > 0 && ` · ${fmtDist(s.distanceM)}`,
           s.to && h('span', null, ' → ', jk(s.to, 'station', s.toCoord)),
           s.gateway && h('span', null, ' ', gateJk(s.gateway))));
     }
@@ -1203,7 +1245,9 @@
   }
   function linePill(s) {
     const { short, full } = shortLine(s);
-    return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` }, short);
+    const sym = lineSymbol(s);
+    return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
+      sym && h('span', { class: 'pill-mark', style: `color:${s.color}` }, sym), short);
   }
 
   function optionBadges(options) {

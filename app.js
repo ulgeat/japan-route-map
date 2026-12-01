@@ -344,6 +344,7 @@
         line: walk ? '도보' : t.name || s.line_name || '',
         company: t.company?.name || '', color, dest,
         from: ptName(p), to: ptName(n), gateway: n?.gateway || '',
+        fromCoord: p?.coord ? [p.coord.lat, p.coord.lon] : null, toCoord: n?.coord ? [n.coord.lat, n.coord.lon] : null,
         dep: s.from_time || null, arr: s.to_time || null, min, distanceM: s.distance ?? null,
         fare: pickIcFare(t.fare),
       });
@@ -448,6 +449,127 @@
     }
   }
 
+  // ── Korean names ─────────────────────────────────────────
+  // Order: names.js tables → Japanese Wikipedia's Korean interlanguage link (free, no key)
+  // → Google Places Korean name (stations only) → leave the Japanese as is.
+  // Results, including misses (''), are kept in jrm:names so each name is looked up once.
+  const N = window.JRMNames;
+  const LS_NAMES = 'jrm:names';
+  const learned = load(LS_NAMES, {});
+  const nameQueue = new Map(); // ja → { kind: 'station' | 'line' | 'company', coord }
+  let nameTimer = null;
+  const normJa = (s) => String(s).normalize('NFKC').trim().replace(/駅$/, '');
+
+  function koName(ja) {
+    return ja ? N.ko(ja, learned) : null;
+  }
+  function wantName(ja, kind, coord) {
+    if (!ja || !N.hasJapanese(ja) || koName(ja) != null) return;
+    const k = normJa(ja);
+    if (k in learned || nameQueue.has(k)) return;
+    nameQueue.set(k, { kind, coord });
+    clearTimeout(nameTimer);
+    nameTimer = setTimeout(runNameLookup, 300);
+  }
+
+  async function wikiKo(entries) {
+    // Stations sharing a name are titled "神田駅 (東京都)" on Wikipedia; NAVITIME writes "神田(東京都)".
+    const title = ([ja, { kind }]) => {
+      if (kind !== 'station') return ja;
+      const m = /^(.+?)\((.+)\)$/.exec(ja);
+      return m ? `${m[1]}駅 (${m[2]})` : `${ja}駅`;
+    };
+    const qs = new URLSearchParams({
+      action: 'query', titles: entries.map(title).join('|'), prop: 'langlinks', lllang: 'ko',
+      redirects: '1', format: 'json', formatversion: '2', origin: '*',
+    });
+    const j = await fetchJson(`https://ja.wikipedia.org/w/api.php?${qs}`, {}, 'Wikipedia');
+    const back = {};
+    for (const x of j.query?.normalized || []) back[x.to] = x.from;
+    for (const x of j.query?.redirects || []) back[x.to] = back[x.from] || x.from;
+    const byTitle = {};
+    for (const p of j.query?.pages || []) {
+      const ko = p.langlinks?.[0]?.title;
+      if (ko) byTitle[back[p.title] || p.title] = ko;
+    }
+    const out = {};
+    for (const e of entries) {
+      let ko = byTitle[title(e)];
+      if (!ko) continue;
+      ko = ko.replace(/\s*\([^)]*\)$/, '').trim();          // "도쿄 지하철 (기업)"
+      if (e[1].kind === 'station') ko = ko.replace(/역$/, ''); // NAVITIME names have no 駅
+      if (/[가-힣]/.test(ko)) out[e[0]] = ko;
+    }
+    return out;
+  }
+
+  async function placesStationKo(ja, coord) {
+    const body = { textQuery: `${ja}駅`, languageCode: 'ko', regionCode: 'JP', maxResultCount: 3 };
+    if (coord) body.locationBias = { circle: { center: { latitude: coord[0], longitude: coord[1] }, radius: 1500 } };
+    const j = await fetchJson('https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': 'places.displayName' },
+      body: JSON.stringify(body),
+    }, 'Places API');
+    const hit = (j.places || []).map((p) => p.displayName?.text || '').find((t) => /[가-힣]역$/.test(t) && !N.hasJapanese(t));
+    return hit ? hit.replace(/역$/, '') : null;
+  }
+
+  async function runNameLookup() {
+    const batch = [...nameQueue].slice(0, 40); // Wikipedia accepts 50 titles per query
+    batch.forEach(([k]) => nameQueue.delete(k));
+    if (!batch.length) return;
+    let wiki = {};
+    try { wiki = await wikiKo(batch); } catch (e) { console.warn('Wikipedia lookup failed', e); }
+    for (const [ja, { kind, coord }] of batch) {
+      let ko = wiki[ja] || null;
+      if (!ko && kind === 'station' && S.googleKey && !MOCK) {
+        try { ko = await placesStationKo(ja, coord); } catch (e) { console.warn('Places name lookup failed', e); }
+      }
+      learned[ja] = ko || '';
+    }
+    store(LS_NAMES, learned);
+    scheduleRender();
+    if (nameQueue.size) nameTimer = setTimeout(runNameLookup, 300);
+  }
+
+  // "도쿄메트로 긴자선 (東京メトロ銀座線)": Korean first, the original in parentheses.
+  // Half-width forms read better in parentheses: "ＪＲ中央線（快速）" → "JR中央線(快速)".
+  const jaShow = (s) => String(s).normalize('NFKC');
+
+  function jk(ja, kind, coord, cls = '') {
+    if (!ja) return null;
+    // "神田(東京都)": the prefecture only disambiguates same-named stations; drop it on screen.
+    if (kind === 'station') ja = jaShow(ja).replace(/\s*\([^()]*\)$/, '') || ja;
+    if (!N.hasJapanese(ja)) return h('span', { class: cls }, jaShow(ja));
+    const ko = koName(ja);
+    if (ko == null) wantName(ja, kind, coord);
+    return ko && ko !== ja
+      ? h('span', { class: cls }, ko, h('span', { class: 'ja' }, ` (${jaShow(ja)})`))
+      : h('span', { class: cls }, jaShow(ja));
+  }
+  // Operators: Korean only, Japanese on hover. The line name next to it already shows the operator
+  // in Japanese, and nested brackets such as "(東京地下鉄(メトロ))" are hard to read.
+  function companyKo(ja) {
+    if (!ja) return null;
+    const ko = koName(ja);
+    if (ko == null) wantName(ja, 'company');
+    return h('span', { title: jaShow(ja) }, ko || jaShow(ja));
+  }
+  function gateJk(ja) {
+    if (!ja) return null;
+    const ko = N.gateKo(ja, learned);
+    return ko ? h('span', null, ko, h('span', { class: 'ja' }, ` (${jaShow(ja)})`)) : h('span', null, jaShow(ja));
+  }
+  function wayJk(dest) {
+    if (!dest) return null;
+    const parts = jaShow(dest).replace(/\s*方面$/, '').split(/[·・,、]/).map((x) => x.trim()).filter(Boolean);
+    const kos = parts.map((p) => { const k = koName(p); if (k == null) wantName(p, 'station'); return k; });
+    return kos.every(Boolean)
+      ? h('span', null, `${kos.join('·')} 방면`, h('span', { class: 'ja' }, ` (${parts.join('·')})`))
+      : h('span', null, `${parts.join('·')} 방면`);
+  }
+
   // ── fetch queue (keeps RapidAPI / Google bursts small) ──
   const queue = [];
   let active = 0;
@@ -496,8 +618,18 @@
         t = leg.arrMs;
       }
       const arr = t;
-      const dep = arr == null ? null : arr + (Number(s.stayMin) || 0) * MIN;
-      out.stops.push({ arr, dep });
+      // A departure time the user typed wins; otherwise arrival + stayMin. A fixed departure also
+      // restarts the chain after a failed leg, so later times stop being "?".
+      let dep = null, fixed = false;
+      if (s.depTime && day.date) {
+        dep = jstMs(day.date, s.depTime);
+        const ref = arr ?? (i === 0 && day.startTime ? jstMs(day.date, day.startTime) : null);
+        if (ref != null) while (dep < ref - 12 * 3600e3) dep += 86400e3; // past midnight
+        fixed = true;
+      } else if (arr != null) {
+        dep = arr + (Number(s.stayMin) || 0) * MIN;
+      }
+      out.stops.push({ arr, dep, fixed, late: fixed && arr != null && dep < arr ? Math.round((arr - dep) / MIN) : 0 });
       t = dep;
     });
     return out;
@@ -787,14 +919,14 @@
       h('input', { class: 'day-title', value: day.title, 'data-fk': 'day-title', 'aria-label': '일정 이름', oninput: set('title') }),
       h('div', { class: 'day-fields' },
         h('label', { class: 'field' }, '날짜', h('input', { type: 'date', value: day.date || '', 'data-fk': 'day-date', onchange: set('date', true) })),
-        h('label', { class: 'field' }, '출발', h('input', { type: 'time', value: day.startTime || '', 'data-fk': 'day-start', onchange: set('startTime', true) })),
+        h('label', { class: 'field' }, '시작', h('input', { type: 'time', value: day.startTime || '', 'data-fk': 'day-start', onchange: set('startTime', true) })),
         h('span', { class: 'spacer' }),
         state.days.length > 1 && h('button', { type: 'button', class: 'icon-btn del', title: '이 날짜 삭제', 'aria-label': '이 날짜 삭제', onclick: deleteDay }, icon('trash'))),
       day.stops.length > 1 && h('div', { class: 'day-stats' },
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
         stat('운임 (IC)', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
-        stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.dep != null ? fmtHM(last.dep) : '?', failed ? '구간' : '')),
+        stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.arr != null ? fmtHM(last.arr) : '?', failed ? '구간' : '')),
     ].filter(Boolean));
   }
 
@@ -818,11 +950,25 @@
       saveState(); render();
     };
     const del = () => { day.stops.splice(i, 1); saveState(); render(); };
-    const stay = Number(s.stayMin) || 0;
+    const last = i === n - 1;
+    const stayMin = t.arr != null && t.dep != null ? Math.round((t.dep - t.arr) / MIN) : null;
+    const depField = !last && h('div', { class: 'stop-fields' },
+      h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각' : '자동: 도착 + 1시간. 시각을 고르면 고정됩니다' },
+        h('span', { class: 'dep-label' }, '출발'),
+        h('input', {
+          type: 'time', value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), 'data-fk': `dep-${s.id}`, 'aria-label': '출발 시각',
+          onchange: (e) => { s.depTime = e.target.value; saveState(); render(); },
+        })),
+      s.depTime
+        ? h('button', { type: 'button', class: 'linklike small', title: '자동 계산으로 되돌리기', onclick: () => { s.depTime = ''; saveState(); render(); } }, '자동으로')
+        : h('span', { class: 'dep-hint' }, '자동'),
+      t.late > 0
+        ? h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`)
+        : stayMin != null && h('span', { class: 'dep-hint' }, `${fmtDuration(stayMin)} 머묾`));
     return h('li', { class: 'row stop-row' },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
-        stay > 0 && i < n - 1 && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
+        !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
       h('div', { class: 'rail' }, h('span', { class: 'num' }, i + 1)),
       h('div', { class: 'card stop' },
         h('div', { class: 'card-top' },
@@ -832,17 +978,11 @@
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
             h('button', { type: 'button', class: 'icon-btn del', title: '삭제', 'aria-label': '삭제', onclick: del }, icon('x')))),
         s.address && h('div', { class: 'stop-addr' }, s.address),
-        h('div', { class: 'stop-fields' },
-          h('label', { class: 'stay', title: '체류 시간' },
-            h('input', {
-              type: 'number', min: 0, step: 5, value: String(s.stayMin ?? 0), inputmode: 'numeric', 'data-fk': `stay-${s.id}`,
-              'aria-label': '체류 시간(분)',
-              onchange: (e) => { s.stayMin = Math.max(0, Number(e.target.value) || 0); saveState(); render(); },
-            }), '분 체류'),
-          h('input', {
-            class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모',
-            oninput: (e) => { s.note = e.target.value; saveState(); },
-          }))));
+        depField,
+        h('input', {
+          class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모',
+          oninput: (e) => { s.note = e.target.value; saveState(); },
+        })));
   }
 
   function gmapsLink(a, b, mode) {
@@ -852,14 +992,42 @@
     return `https://www.google.com/maps/dir/?${q}`;
   }
 
-  function railSegments(leg) {
-    if (leg.status === 'fail') return [h('span', { class: 'seg fail' })];
-    if (leg.status !== 'ok') return [h('span', { class: 'seg loading' })];
-    if (leg.mode === 'drive') return [h('span', { class: 'seg drive' })];
-    return leg.route.steps.map((st) => h('span', {
-      class: `seg ${st.kind === 'walk' ? 'walk' : ''}`,
-      style: `flex-grow:${Math.max(1, st.min || 1)};${st.kind === 'rail' ? `background:${st.color}` : ''}`,
-    }));
+  // One timeline row inside a leg: [time][rail piece][content]. The rail piece carries the colour,
+  // so consecutive steps read as one continuous, colour-coded line down the left side.
+  function legLine(cls, time, seg, ...content) {
+    return h('div', { class: `row leg-line ${cls}` },
+      h('div', { class: 'tcol' }, time),
+      h('div', { class: 'rail' }, seg),
+      h('div', { class: 'leg-body' }, ...content));
+  }
+  const railPiece = (kind, color) => h('span', { class: `seg ${kind}`, style: color ? `background:${color}` : null });
+
+  function stepLine(leg, s, b) {
+    const shifted = (iso) => (iso && leg.depMs != null ? parseIsoJst(iso) + leg.shiftMs : null);
+    const tdep = shifted(s.dep);
+    const time = tdep != null ? h('span', { class: 't-step' }, fmtHM(tdep)) : null;
+    if (s.kind === 'rail') {
+      const meta = [`${s.min ?? '?'}분`];
+      // 0 means the fare is counted on a later segment of the same operator (through fare)
+      if (s.fare) meta.push(`IC ${fmtYen(s.fare)}`);
+      return legLine('step is-rail', time, railPiece('rail', s.color),
+        h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name')),
+        h('div', { class: 'step-meta' },
+          jk(s.from || leg.a.name, 'station', s.fromCoord), ' → ', jk(s.to || b.name, 'station', s.toCoord),
+          h('span', { class: 'sep' }, ' · '), meta.join(' · ')),
+        (s.dest || s.company) && h('div', { class: 'step-sub' },
+          wayJk(s.dest), s.dest && s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)));
+    }
+    if (s.kind === 'walk') {
+      return legLine('step is-walk', time, railPiece('walk'),
+        h('div', { class: 'step-meta walk-text' },
+          `도보 ${s.min ?? '?'}분`, s.distanceM != null && ` · ${fmtDist(s.distanceM)}`,
+          s.to && h('span', null, ' → ', jk(s.to, 'station', s.toCoord)),
+          s.gateway && h('span', null, ' ', gateJk(s.gateway))));
+    }
+    // Google walk / drive: one step for the whole leg
+    return legLine(`step is-${s.kind}`, null, railPiece(s.kind),
+      h('div', { class: 'step-meta' }, `${MODE_LABEL[s.kind]} ${fmtDuration(s.min)}`, s.distanceM != null && ` · ${fmtDist(s.distanceM)}`));
   }
 
   function legRow(day, leg, i) {
@@ -874,7 +1042,8 @@
     const link = h('a', { href: gmapsLink(leg.a, b, leg.mode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
     const transitLink = leg.mode !== 'transit' &&
       h('a', { href: gmapsLink(leg.a, b, 'transit'), target: '_blank', rel: 'noopener' }, '대중교통으로 보기', icon('ext'));
-    const body = [];
+    const lines = [];
+    const connector = railPiece('link');
 
     if (leg.status === 'ok') {
       const navi = r.provider === 'navitime';
@@ -885,45 +1054,21 @@
           navi ? `IC ${fmtYen(r.fare)}` : fmtYen(r.fare)));
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
-      body.push(h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum)));
-
-      const rails = r.steps.filter((s) => s.kind === 'rail');
-      if (rails.length) {
-        body.push(h('div', { class: 'chips' }, rails.map((s) => h('span', { class: 'chip', title: s.dest ? `${s.line} · ${s.dest} 방면` : s.line },
-          h('span', { class: 'bar', style: `background:${s.color}` }),
-          h('span', { class: 'ln' }, s.line), s.company && h('span', { class: 'co' }, s.company)))));
-      }
-      if (navi && r.steps.length) {
-        const shift = (iso) => (iso ? parseIsoJst(iso) + leg.shiftMs : null);
-        const nameOf = (n, fallback) => n || fallback;
-        body.push(h('details', { class: 'steps' },
-          h('summary', null, `경로 상세 · ${r.steps.length}단계`),
-          h('ol', null, r.steps.map((s) => {
-            const tdep = shift(s.dep), tarr = shift(s.arr);
-            const tcell = leg.depMs != null && tdep != null ? `${fmtHM(tdep)}–${fmtHM(tarr)}` : `${s.min ?? '?'}분`;
-            const what = s.kind === 'walk'
-              ? h('span', { class: 'what' }, `도보 ${s.min ?? '?'}분`, s.distanceM != null && h('small', null, ` · ${fmtDist(s.distanceM)}`),
-                s.to && h('small', null, ` → ${s.to}${s.gateway ? ` ${s.gateway}` : ''}`))
-              : h('span', { class: 'what' }, `${nameOf(s.from, leg.a.name)} → ${nameOf(s.to, b.name)} `,
-                h('small', null, `${s.line}${s.dest ? ` · ${s.dest} 방면` : ''}${s.fare != null ? ` · ${fmtYen(s.fare)}` : ''}`));
-            return h('li', null, h('span', { class: 't' }, tcell),
-              h('span', { class: `dot ${s.kind === 'walk' ? 'walk' : ''}`, style: s.kind === 'rail' ? `background:${s.color}` : '' }), what);
-          }))));
-      }
-      body.push(h('div', { class: 'leg-links' }, link, transitLink));
+      lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
+      r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));
+      lines.push(legLine('foot', null, railPiece('link'), h('div', { class: 'leg-links' }, link, transitLink)));
     } else if (leg.status === 'fail') {
-      body.push(h('div', { class: 'leg-head' }, select, h('span', { class: 'leg-fail' }, '경로 없음')));
-      body.push(h('div', { class: 'leg-err' }, leg.error));
-      body.push(h('div', { class: 'leg-links' }, link, transitLink,
-        h('button', { type: 'button', class: 'linklike', onclick: () => { failures.delete(leg.key); render(); } }, '다시 시도')));
+      lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('span', { class: 'leg-fail' }, '경로 없음'))));
+      lines.push(legLine('step', null, railPiece('fail'),
+        h('div', { class: 'leg-err' }, leg.error),
+        h('div', { class: 'leg-links' }, link, transitLink,
+          h('button', { type: 'button', class: 'linklike', onclick: () => { failures.delete(leg.key); render(); } }, '다시 시도'))));
     } else {
-      body.push(h('div', { class: 'leg-head' }, select, h('span', { class: 'loading-text' }, '경로 찾는 중…')));
+      lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select)));
+      lines.push(legLine('step', null, railPiece('loading'), h('span', { class: 'loading-text' }, '경로 찾는 중…')));
     }
 
-    return h('li', { class: `row leg-row mode-${leg.mode} status-${leg.status}` },
-      h('div', { class: 'tcol' }),
-      h('div', { class: 'rail' }, h('div', { class: 'leg-rail' }, railSegments(leg))),
-      h('div', { class: 'leg' }, body));
+    return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}` }, lines);
   }
 
   function renderMap(day, sched) {

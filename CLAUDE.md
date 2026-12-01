@@ -203,6 +203,10 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - `transport.destination`은 없고 방면은 `transport.links[0].way`("銀座,渋谷")에 있다.
 - 8: Places `places:searchText`, Routes `computeRoutes` 모두 브라우저 REST 호출 정상. 한국어 검색 정상.
 - 5(사철 커버리지)는 아직 확인 안 함.
+- `lang=ko`, `lang=en`은 RapidAPI 계약에서 막혀 있다(`400 bad usage on this contract : Multilingual`). 그래서 한국어 이름은 `names.js`(사전 + 가나 표기 규칙) → 일본어 위키백과 langlinks(`lllang=ko`, 키 불필요, CORS `origin=*`) → Places `searchText`(`languageCode: ko`, 역만) 순서로 만들고 `jrm:names`에 저장한다. Google Cloud Translation은 Demo Key에서 403이고, 번역기는 고유명사를 뜻으로 옮겨서 쓰지 않는다.
+- 같은 이름의 역은 위키백과 제목이 `神田駅 (東京都)` 형식이고 NAVITIME은 `神田(東京都)`로 준다.
+- 구간 운임이 0이면 같은 회사 다음 구간에 합산된 것(통과 운임)이다.
+- headless Chrome에서 `--timeout` 모드는 외부 fetch 응답을 처리하지 않는 경우가 있다. 검증 스크린샷은 `--virtual-time-budget`을 쓴다.
 
 ---
 

@@ -12,7 +12,7 @@
   const NAVI_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
   const MIN = 60e3;
   const JST = 9 * 3600e3;
-  const COLORS = { walk: '#8c9099', drive: '#2f3a4a', fail: '#a4a8b0', rail: '#5b7db1' };
+  const COLORS = { walk: '#6b7280', drive: '#2f3a4a', fail: '#a4a8b0', rail: '#5b7db1' };
   const MODE_LABEL = { auto: '자동', transit: '대중교통', walk: '도보', drive: '자동차' };
   const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
   const DEFAULT_SETTINGS = {
@@ -454,7 +454,7 @@
   // → Google Places Korean name (stations only) → leave the Japanese as is.
   // Results, including misses (''), are kept in jrm:names so each name is looked up once.
   const N = window.JRMNames;
-  const LS_NAMES = 'jrm:names';
+  const LS_NAMES = 'jrm:names:v2';
   const learned = load(LS_NAMES, {});
   const nameQueue = new Map(); // ja → { kind: 'station' | 'line' | 'company', coord }
   let nameTimer = null;
@@ -472,13 +472,39 @@
     nameTimer = setTimeout(runNameLookup, 300);
   }
 
-  async function wikiKo(entries) {
-    // Stations sharing a name are titled "神田駅 (東京都)" on Wikipedia; NAVITIME writes "神田(東京都)".
-    const title = ([ja, { kind }]) => {
-      if (kind !== 'station') return ja;
+  function wikiTitle(ja, kind) {
+    if (kind === 'station') {
       const m = /^(.+?)\((.+)\)$/.exec(ja);
       return m ? `${m[1]}駅 (${m[2]})` : `${ja}駅`;
-    };
+    }
+    // NAVITIME adds the operator prefix and service type; Wikipedia titles the line itself ("山手線").
+    if (kind === 'line') return ja.replace(/^JR/, '').replace(/(快速|各駅停車|外回り|内回り|普通|急行|特急|準急)$/, '') || ja;
+    return ja;
+  }
+  function cleanKo(ko, kind) {
+    ko = ko.replace(/\s*\([^)]*\)$/, '').trim();               // "도쿄 지하철 (기업)"
+    if (kind === 'station') ko = ko.replace(/역$/, '');          // NAVITIME names have no 駅
+    return /[가-힣]/.test(ko) && !N.hasJapanese(ko) ? ko : null;
+  }
+
+  // Second Wikipedia try for names whose exact title doesn't exist: take the top search hit,
+  // but only if its title contains the name, so an unrelated article is never used.
+  async function wikiSearchKo(ja, kind) {
+    const qs = new URLSearchParams({
+      action: 'query', generator: 'search', gsrsearch: wikiTitle(ja, kind), gsrlimit: '1', gsrnamespace: '0',
+      prop: 'langlinks', lllang: 'ko', format: 'json', formatversion: '2', origin: '*',
+    });
+    const j = await fetchJson(`https://ja.wikipedia.org/w/api.php?${qs}`, {}, 'Wikipedia');
+    const p = j.query?.pages?.[0];
+    const base = wikiTitle(ja, kind).replace(/駅.*$/, '');
+    if (!p || !p.title.normalize('NFKC').includes(base)) return null;
+    const ko = p.langlinks?.[0]?.title;
+    return ko ? cleanKo(ko, kind) : null;
+  }
+
+  async function wikiKo(entries) {
+    // Stations sharing a name are titled "神田駅 (東京都)" on Wikipedia; NAVITIME writes "神田(東京都)".
+    const title = ([ja, { kind }]) => wikiTitle(ja, kind);
     const qs = new URLSearchParams({
       action: 'query', titles: entries.map(title).join('|'), prop: 'langlinks', lllang: 'ko',
       redirects: '1', format: 'json', formatversion: '2', origin: '*',
@@ -494,11 +520,9 @@
     }
     const out = {};
     for (const e of entries) {
-      let ko = byTitle[title(e)];
-      if (!ko) continue;
-      ko = ko.replace(/\s*\([^)]*\)$/, '').trim();          // "도쿄 지하철 (기업)"
-      if (e[1].kind === 'station') ko = ko.replace(/역$/, ''); // NAVITIME names have no 駅
-      if (/[가-힣]/.test(ko)) out[e[0]] = ko;
+      const ko = byTitle[title(e)];
+      const clean = ko && cleanKo(ko, e[1].kind);
+      if (clean) out[e[0]] = clean;
     }
     return out;
   }
@@ -523,6 +547,9 @@
     try { wiki = await wikiKo(batch); } catch (e) { console.warn('Wikipedia lookup failed', e); }
     for (const [ja, { kind, coord }] of batch) {
       let ko = wiki[ja] || null;
+      if (!ko) {
+        try { ko = await wikiSearchKo(ja, kind); } catch (e) { console.warn('Wikipedia search failed', e); }
+      }
       if (!ko && kind === 'station' && S.googleKey && !MOCK) {
         try { ko = await placesStationKo(ja, coord); } catch (e) { console.warn('Places name lookup failed', e); }
       }
@@ -537,24 +564,40 @@
   // Half-width forms read better in parentheses: "ＪＲ中央線（快速）" → "JR中央線(快速)".
   const jaShow = (s) => String(s).normalize('NFKC');
 
+  // Trim parts that only add noise on screen:
+  //   station "神田(東京都)" → 神田 (prefecture disambiguator), "とうきょうスカイツリー[業平橋]" → old name dropped
+  //   line "東武伊勢崎線(スカイツリーライン)(浅草-東武動物公園)" → running section dropped
+  function cleanName(ja, kind) {
+    let s = jaShow(ja).trim();
+    if (kind === 'station') s = s.replace(/\s*[[〔【][^\]〕】]*[\]〕】]$/, '').replace(/\s*\([^()]*\)$/, '');
+    if (kind === 'line') s = s.replace(/\s*\([^()]*[-~〜][^()]*\)$/, '');
+    return s.trim() || jaShow(ja);
+  }
+
+  // Converts piece by piece (split on brackets and separators) so one unknown piece never leaves
+  // the whole name in Japanese; unknown pieces are queued for lookup and filled in on re-render.
+  function koOf(ja, kind, coord) {
+    const whole = koName(ja);
+    if (whole != null) return whole;
+    const parts = N.koParts(ja, learned);
+    for (const p of parts) if (p.ja && p.ko == null && N.hasJapanese(p.ja)) wantName(p.ja, kind, coord);
+    return parts.some((p) => p.ja && p.ko != null) ? N.joinParts(parts, (p) => p.ko ?? p.ja) : null;
+  }
+
   function jk(ja, kind, coord, cls = '') {
     if (!ja) return null;
-    // "神田(東京都)": the prefecture only disambiguates same-named stations; drop it on screen.
-    if (kind === 'station') ja = jaShow(ja).replace(/\s*\([^()]*\)$/, '') || ja;
-    if (!N.hasJapanese(ja)) return h('span', { class: cls }, jaShow(ja));
-    const ko = koName(ja);
-    if (ko == null) wantName(ja, kind, coord);
-    return ko && ko !== ja
-      ? h('span', { class: cls }, ko, h('span', { class: 'ja' }, ` (${jaShow(ja)})`))
-      : h('span', { class: cls }, jaShow(ja));
+    const s = cleanName(ja, kind);
+    if (!N.hasJapanese(s)) return h('span', { class: cls }, s);
+    const ko = koOf(s, kind, coord);
+    return ko && ko !== s
+      ? h('span', { class: cls }, ko, h('span', { class: 'ja' }, ` (${s})`))
+      : h('span', { class: cls }, s);
   }
   // Operators: Korean only, Japanese on hover. The line name next to it already shows the operator
   // in Japanese, and nested brackets such as "(東京地下鉄(メトロ))" are hard to read.
   function companyKo(ja) {
     if (!ja) return null;
-    const ko = koName(ja);
-    if (ko == null) wantName(ja, 'company');
-    return h('span', { title: jaShow(ja) }, ko || jaShow(ja));
+    return h('span', { title: jaShow(ja) }, koOf(jaShow(ja), 'company') || jaShow(ja));
   }
   function gateJk(ja) {
     if (!ja) return null;
@@ -564,7 +607,7 @@
   function wayJk(dest) {
     if (!dest) return null;
     const parts = jaShow(dest).replace(/\s*方面$/, '').split(/[·・,、]/).map((x) => x.trim()).filter(Boolean);
-    const kos = parts.map((p) => { const k = koName(p); if (k == null) wantName(p, 'station'); return k; });
+    const kos = parts.map((p) => koOf(cleanName(p, 'station'), 'station'));
     return kos.every(Boolean)
       ? h('span', null, `${kos.join('·')} 방면`, h('span', { class: 'ja' }, ` (${parts.join('·')})`))
       : h('span', null, `${parts.join('·')} 방면`);
@@ -705,8 +748,10 @@
         add(new G.Polyline({
           map, path, strokeOpacity: 0, zIndex: 2,
           icons: [{
-            icon: { path: 'M 0,-1 0,1', strokeOpacity: faint ? 0.7 : 1, strokeColor: p.color, strokeWeight: faint ? 3 : 4, scale: faint ? 2 : 3 },
-            offset: '0', repeat: faint ? '10px' : '13px',
+            icon: faint
+              ? { path: G.SymbolPath.CIRCLE, fillColor: p.color, fillOpacity: 0.8, strokeOpacity: 0, scale: 2 }
+              : { path: G.SymbolPath.CIRCLE, fillColor: p.color, fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 1.5, scale: 3.2 },
+            offset: '0', repeat: faint ? '9px' : '11px',
           }],
         }));
       }
@@ -794,8 +839,8 @@
         } else {
           const faint = p.style === 'faint';
           svg.append(mk('polyline', {
-            points: d, fill: 'none', stroke: p.color, 'stroke-width': faint ? 2.5 : 3.5, 'stroke-linecap': 'round',
-            'stroke-dasharray': faint ? '1 7' : '2 7', opacity: faint ? 0.8 : 1,
+            points: d, fill: 'none', stroke: p.color, 'stroke-width': faint ? 3.5 : 5.5, 'stroke-linecap': 'round',
+            'stroke-dasharray': faint ? '0 8' : '0 10', opacity: faint ? 0.8 : 1,
           }));
         }
       });

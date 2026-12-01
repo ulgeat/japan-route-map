@@ -97,7 +97,7 @@ window.JRMNames = (() => {
     // Osaka / Kobe
     '大阪': '오사카', '梅田': '우메다', '北新地': '기타신치', '難波': '난바', '心斎橋': '신사이바시',
     '本町': '혼마치', '淀屋橋': '요도야바시', '天王寺': '덴노지', '鶴橋': '쓰루하시', '道頓堀': '도톤보리',
-    '動物園': '도부쓰엔', '今宮': '이마미야', '恵美須町': '에비스초', '天満橋': '덴마바시', '天満': '덴마',
+    '動物園': '도부쓰엔', '動物公園': '도부쓰코엔', '業平橋': '나리히라바시', '曳舟': '히키후네', '北千住': '기타센주', '牛田': '우시다', '鐘ヶ淵': '가네가후치', '堀切': '호리키리', '今宮': '이마미야', '恵美須町': '에비스초', '天満橋': '덴마바시', '天満': '덴마',
     '北浜': '기타하마', '大阪城公園': '오사카조코엔', '森ノ宮': '모리노미야', '長堀橋': '나가호리바시',
     '四ツ橋': '요쓰바시', '大国町': '다이코쿠초', '桜川': '사쿠라가와', '九条': '쿠조', '弁天町': '벤텐초',
     '大阪港': '오사카코', '天神橋筋': '덴진바시스지', '森町': '모리마치', '関西空港': '간사이 공항',
@@ -243,5 +243,22 @@ window.JRMNames = (() => {
 
   const hasJapanese = (s) => /[぀-ヿ㐀-鿿]/.test(s || '');
 
-  return { ko, gateKo, kanaToHangul, hasJapanese };
+  // Split on brackets and separators so one unknown piece doesn't sink the whole name:
+  // "東武伊勢崎線(スカイツリーライン)" → [東武伊勢崎線] ( [スカイツリーライン] ).
+  // NAVITIME also uses 〔〕 (e.g. "東武伊勢崎線〔スカイツリーライン〕"), which NFKC leaves as is.
+  const SEP_RE = /([()[\]〈〉<>「」〔〕【】『』\-‐–〜~・･·/、,])/;
+  const SEP_OUT = { '(': ' (', '[': ' (', '〈': ' (', '<': ' (', '「': ' (', '〔': ' (', '【': ' (', '『': ' (',
+    ')': ')', ']': ')', '〉': ')', '>': ')', '」': ')', '〕': ')', '】': ')', '』': ')',
+    '-': '-', '‐': '-', '–': '-', '〜': '~', '~': '~', '・': '·', '･': '·', '·': '·', '/': '/', '、': ', ', ',': ', ' };
+  function koParts(ja, learned) {
+    const s = String(ja).normalize('NFKC');
+    return s.split(SEP_RE).filter((t) => t.trim() !== '').map((t) =>
+      SEP_RE.test(t) && t.length === 1 ? { sep: t } : { ja: t.trim(), ko: ko(t.trim(), learned) });
+  }
+  function joinParts(parts, pick) {
+    return parts.map((p) => (p.sep ? SEP_OUT[p.sep] ?? p.sep : pick(p))).join('')
+      .replace(/\s+/g, ' ').replace(/\(\s+/g, '(').trim();
+  }
+
+  return { ko, gateKo, kanaToHangul, hasJapanese, koParts, joinParts };
 })();

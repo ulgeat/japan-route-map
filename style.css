@@ -259,7 +259,7 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 }
 .seg.rail { width: 8px; top: 3px; bottom: 3px; border-radius: 4px; box-shadow: 0 0 0 2px var(--bg); }
 .seg.drive { width: 8px; top: 3px; bottom: 3px; border-radius: 4px; background: var(--drive); }
-.seg.walk { background: repeating-linear-gradient(to bottom, var(--walk) 0 4px, transparent 4px 8px); }
+.seg.walk { width: 6px; background: radial-gradient(circle, var(--walk) 2px, transparent 2.4px) center 2px / 6px 8px repeat-y; }
 .seg.fail { background: repeating-linear-gradient(to bottom, var(--fail) 0 2px, transparent 2px 6px); }
 .seg.loading { background: linear-gradient(to bottom, var(--surface-3), var(--border-strong), var(--surface-3)); background-size: 100% 200%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: 0 -200%; } }

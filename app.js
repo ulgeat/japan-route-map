@@ -1449,7 +1449,7 @@
   function renderItinerary(day, sched) {
     const rows = [];
     if (!day.stops.length) {
-      rows.push(h('li', { class: 'empty' }, h('b', null, '아직 장소가 없습니다'), '아래 검색창에서 첫 장소를 추가하세요.'));
+      rows.push(h('li', { class: 'empty' }, h('b', null, '아직 장소가 없습니다'), '지도 위 검색창에서 첫 장소를 추가하세요.'));
     }
     day.stops.forEach((s, i) => {
       if (i > 0) rows.push(legRow(day, sched.legs[i - 1], i));

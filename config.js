@@ -5,5 +5,5 @@
 // Leave a value empty to make visitors enter their own key in 설정.
 window.JRM_CONFIG = {
   googleKey: 'AIzaSyDYvpQ5mOi7iTbLCg4_1xLGUStn58dB9OY',
-  naviProxy: '',
+  naviProxy: 'https://jrm-navitime.0814eunsu.workers.dev',
 };

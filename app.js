@@ -1842,7 +1842,28 @@
     $('#transferOut').hidden = false;
   }
 
+  // ── stay on the latest deploy ────────────────────────────
+  // GitHub Pages serves index.html with max-age=600, so after a deploy a browser keeps running the old
+  // app for up to 10 minutes (or as long as a tab stays open). Fetch index.html bypassing the cache,
+  // compare its app.js?v= with ours, and reload once if it changed. 'reload' also refreshes the HTTP
+  // cache, so the reload itself gets the new page. A session flag prevents a reload loop.
+  const SELF_VERSION = (document.currentScript?.src.match(/[?&]v=(\d+)/) || [])[1] || null;
+  async function checkForUpdate() {
+    if (!SELF_VERSION) return;
+    try {
+      const html = await (await fetch(location.pathname, { cache: 'reload' })).text();
+      const latest = (html.match(/app\.js\?v=(\d+)/) || [])[1];
+      if (!latest || latest === SELF_VERSION) return;
+      const flag = `jrm:reloaded:${latest}`;
+      if (sessionStorage.getItem(flag)) return;
+      sessionStorage.setItem(flag, '1');
+      location.reload();
+    } catch { /* offline: keep running what we have */ }
+  }
+
   async function init() {
+    checkForUpdate();
+    setInterval(checkForUpdate, 5 * 60e3);
     bindUI();
     state = load(LS_STATE, null);
     if (!validState(state)) {

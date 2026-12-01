@@ -181,6 +181,12 @@
 
   // ── state ────────────────────────────────────────────────
   let S = { ...DEFAULT_SETTINGS, ...load(LS_SETTINGS, {}) };
+  // Site-wide shared settings (config.js): a Google key restricted to this site, and a relay that adds
+  // the RapidAPI key server-side. A visitor's own keys win; the shared Google key is never written to
+  // the visitor's storage, so changing config.js reaches everyone.
+  const CFG = window.JRM_CONFIG || {};
+  if (!S.googleKey && CFG.googleKey) S.googleKey = CFG.googleKey;
+  const naviViaRelay = () => !S.rapidKey && !!CFG.naviProxy;
   let state = null;
   let cache = unpackCache(load(LS_CACHE, {}));
   const failures = new Map(); // cacheKey → message (session only, so a retry is always possible)
@@ -189,7 +195,7 @@
 
   const activeDay = () => state.days.find((d) => d.id === state.activeDayId) || state.days[0];
   const saveState = () => store(LS_STATE, state);
-  const saveSettings = () => store(LS_SETTINGS, S);
+  const saveSettings = () => store(LS_SETTINGS, { ...S, googleKey: S.googleKey === CFG.googleKey ? '' : S.googleKey });
 
   function newDay(n, date) {
     return { id: uid('d'), title: `${n}일차`, date, startTime: '09:00', stops: [] };
@@ -329,9 +335,10 @@
   }
 
   function naviGet(path, qs) {
-    const base = (S.naviBase || `https://${S.rapidHost || NAVI_HOST}`).replace(/\/+$/, '');
+    const relay = naviViaRelay();
+    const base = (S.naviBase || (relay ? CFG.naviProxy : `https://${S.rapidHost || NAVI_HOST}`)).replace(/\/+$/, '');
     return fetchJson(`${base}${path}?${qs}`, {
-      headers: { 'x-rapidapi-key': S.rapidKey, 'x-rapidapi-host': S.rapidHost || NAVI_HOST },
+      headers: relay ? {} : { 'x-rapidapi-key': S.rapidKey, 'x-rapidapi-host': S.rapidHost || NAVI_HOST },
     }, 'NAVITIME', recordQuota);
   }
 
@@ -567,7 +574,7 @@
   async function addNavitime(leg) {
     const entry = cache[leg.key];
     if (!entry) return;
-    if (!MOCK && !S.rapidKey) { alert('RapidAPI 키가 없습니다. 설정에서 넣어 주세요.'); render(); return; }
+    if (!MOCK && !S.rapidKey && !naviViaRelay()) { alert('RapidAPI 키가 없습니다. 설정에서 넣어 주세요.'); render(); return; }
     try {
       const navi = await fetchNavitime(leg.a, leg.b, leg.depMs ?? parseIsoJst(entry.requestedDep));
       entry.options.push(...navi.options);
@@ -1029,7 +1036,7 @@
 
   function canFetch(mode) {
     if (MOCK) return '';
-    if (mode === 'transit') return S.rapidKey ? '' : 'RapidAPI 키가 없습니다. 설정에서 NAVITIME 키를 넣으세요.';
+    if (mode === 'transit') return S.rapidKey || naviViaRelay() ? '' : 'RapidAPI 키가 없습니다. 설정에서 NAVITIME 키를 넣으세요.';
     return S.googleKey ? '' : 'Google 키가 없습니다. 설정에서 키를 넣으세요.';
   }
 
@@ -1333,7 +1340,7 @@
 
   function renderWelcome() {
     const box = $('#welcome');
-    const need = !MOCK && (!S.googleKey || !S.rapidKey) && !S.welcomeDismissed;
+    const need = !MOCK && (!S.googleKey || !(S.rapidKey || naviViaRelay())) && !S.welcomeDismissed;
     if (!need) { box.replaceChildren(); return; }
     box.replaceChildren(h('div', { class: 'welcome' },
       h('h2', null, '시작하려면 키 두 개가 필요합니다'),
@@ -2041,6 +2048,11 @@
     for (const el of f.elements) {
       if (!el.name || !(el.name in S)) continue;
       if (el.type === 'checkbox') el.checked = !!S[el.name]; else el.value = S[el.name] ?? '';
+      if (el.name === 'googleKey' && CFG.googleKey) {
+        if (S.googleKey === CFG.googleKey) el.value = '';
+        el.placeholder = '비워 두면 사이트 공유 키 사용';
+      }
+      if (el.name === 'rapidKey' && CFG.naviProxy) el.placeholder = '비워 두면 사이트 공유 중계 서버 사용';
     }
     $('#quotaInfo').textContent = quotaText();
     $('#appVer').textContent = SELF_VERSION ? `버전 ${SELF_VERSION}` : '';
@@ -2055,6 +2067,7 @@
     for (const el of $('#settingsForm').elements) {
       if (!el.name || !(el.name in S)) continue;
       S[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim();
+      if (el.name === 'googleKey' && !S.googleKey && CFG.googleKey) S.googleKey = CFG.googleKey;
     }
     S.rapidHost = S.rapidHost || NAVI_HOST;
     S.autoWalkM = Number(S.autoWalkM) || 0;
@@ -2133,7 +2146,8 @@
   const unb64url = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
 
   function transferLink(withState) {
-    const settings = Object.fromEntries(SHARED_SETTINGS.filter((k) => S[k] !== '' && S[k] != null).map((k) => [k, S[k]]));
+    const settings = Object.fromEntries(SHARED_SETTINGS.filter((k) => S[k] !== '' && S[k] != null)
+      .filter((k) => !(k === 'googleKey' && S[k] === CFG.googleKey)).map((k) => [k, S[k]]));
     const payload = { v: 1, settings };
     if (withState) payload.state = state;
     const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);

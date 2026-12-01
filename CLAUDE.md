@@ -4,7 +4,7 @@
 
 만드는 이유: Google 내 지도(My Maps)에서 경로를 저장하면 도보·자동차·자전거만 고를 수 있어서, 일본 여행 일정을 대중교통 기준으로 한 장의 지도에 정리할 수가 없다.
 
-이 문서는 claude.ai 대화에서 조사·결정한 내용을 Claude Code로 넘기기 위해 정리한 것이다. 아직 코드는 없다.
+이 문서는 claude.ai 대화에서 조사·결정한 내용을 Claude Code로 넘기기 위해 정리한 것이다. 1~6단계는 구현했다(아래 6절 확인 결과 참고).
 
 ---
 
@@ -193,6 +193,16 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 6. Google 키: 카드 없이 받는 Maps Demo Key로 시작할 수 있다(개인 Gmail 계정 필요, 일일 한도 있음, 지원 기능은 Maps JS 지도·마커·선, Place 클래스, Places API (New), Geocoding, Compute Routes). 한국에서 발급되는지는 확인 못 함. 안 되면 일반 키(결제 계정 필요, SKU별 월 무료 사용량 있음).
 7. Google Cloud 콘솔에서 Maps JavaScript API, Places API (New), Routes API 사용 설정. 키는 HTTP 리퍼러를 `https://<github-username>.github.io/*`와 `http://localhost:*/*`로 제한.
 8. Places·Routes REST를 브라우저에서 바로 호출할 때 CORS 문제가 없는지. 문제가 있으면 장소 검색은 JS `Place.searchByText`로, 경로는 JS `Route` 클래스로 바꾼다.
+
+### 확인 결과 (2026-12-01, 실제 키)
+
+- 1: host `navitime-route-totalnavi.p.rapidapi.com`, `/route_transit` 그대로. 무료 플랜 월 500회 hard limit. 응답 헤더 `x-ratelimit-requests-remaining`으로 남은 횟수를 알 수 있다(앱이 `jrm:quota`에 저장해 설정 창에 표시).
+- 2: `shape=true`로 `shapes`(FeatureCollection)가 온다. `properties.ways`는 `walk`/`transport`. 도보 형상 색은 `#02FA47`, 출발·도착 연결선은 `line_style: "auxiliary"`.
+- 3: CORS 허용됨(preflight 포함). 프록시 불필요.
+- 4: `unit_0` = 승차권, `unit_48` = IC, `unit_1xx` = 정기권. `summary.move.reference_fare.lowest_total_ic / lowest_total_ticket`도 온다. 앱은 IC 운임을 표시.
+- `transport.destination`은 없고 방면은 `transport.links[0].way`("銀座,渋谷")에 있다.
+- 8: Places `places:searchText`, Routes `computeRoutes` 모두 브라우저 REST 호출 정상. 한국어 검색 정상.
+- 5(사철 커버리지)는 아직 확인 안 함.
 
 ---
 

@@ -38,7 +38,7 @@ python -m http.server 8000
 
 ### 2. RapidAPI 키 (NAVITIME)
 
-1. [NAVITIME Route(totalnavi)](https://rapidapi.com/navitimejapan-navitimejapan/api/navitime-route-totalnavi)에서 요금제를 골라 구독합니다.
+1. [NAVITIME Route(totalnavi)](https://rapidapi.com/navitimejapan-navitimejapan/api/navitime-route-totalnavi)에서 요금제를 골라 구독합니다. 무료(Basic) 요금제는 **월 500회, 넘으면 차단**(과금 없음)입니다. 남은 호출 수는 사이트 설정 창에 표시됩니다.
 2. 엔드포인트 화면의 코드 스니펫에서 `x-rapidapi-key`와 `x-rapidapi-host`를 확인합니다. host 기본값은 `navitime-route-totalnavi.p.rapidapi.com`입니다.
 
 ### 3. 사이트에 입력
@@ -60,12 +60,12 @@ python -m http.server 8000
 - **버스는 나오지 않습니다.** RapidAPI 버전은 버스 검색을 제공하지 않습니다.
 - Google API(Directions, Routes)는 일본 대중교통 경로를 돌려주지 않습니다. 그래서 대중교통은 NAVITIME만 씁니다.
 - 대중교통 경로는 출발 시각이 바뀌어도 같은 결과를 재사용하고 시각만 평행이동합니다(무료 쿼터 절약). 다시 조회하려면 캐시를 비웁니다.
-- 운임은 응답의 `unit_0` 값을 표시합니다. `unit_*` 각각이 IC 운임인지 승차권 운임인지는 아직 확인하지 못했습니다.
+- 운임은 IC 카드(Suica 등) 기준입니다. 응답의 `unit_48`이 IC 운임, `unit_0`이 승차권 운임이고, 승차권 운임은 금액에 마우스를 올리면 보입니다.
 - 조회에 실패하거나 키가 없는 구간은 옅은 점선 직선으로 잇고, 그 뒤 시각은 `?`로 표시합니다.
 
 ## 브라우저에서 NAVITIME이 막힐 때 (CORS)
 
-RapidAPI가 브라우저 직접 호출을 막으면 구간 카드에 "요청이 브라우저에서 차단되었습니다"가 뜹니다. 이때는 작은 프록시를 두고 **설정 → 프록시 주소**에 넣습니다. 예: Cloudflare Workers
+2026년 12월 확인 결과 RapidAPI는 브라우저 직접 호출을 허용하므로 보통은 필요 없습니다. 나중에 막히면 구간 카드에 "요청이 브라우저에서 차단되었습니다"가 뜹니다. 이때는 작은 프록시를 두고 **설정 → 프록시 주소**에 넣습니다. 예: Cloudflare Workers
 
 ```js
 export default {

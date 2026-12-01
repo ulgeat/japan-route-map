@@ -8,6 +8,7 @@
   const LS_STATE = 'jrm:v1' + SUFFIX;
   const LS_CACHE = 'jrm:cache' + SUFFIX;
   const LS_SETTINGS = 'jrm:settings';
+  const LS_QUOTA = 'jrm:quota';
   const NAVI_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
   const MIN = 60e3;
   const JST = 9 * 3600e3;
@@ -136,6 +137,11 @@
     }
     return null;
   }
+  // Confirmed against the live API: unit_0 = ticket fare, unit_48 = IC fare, unit_1xx = commuter passes.
+  function pickIcFare(f) {
+    if (f && typeof f === 'object' && typeof f.unit_48 === 'number') return f.unit_48;
+    return pickFare(f);
+  }
 
   // ── state ────────────────────────────────────────────────
   let S = { ...DEFAULT_SETTINGS, ...load(LS_SETTINGS, {}) };
@@ -248,11 +254,12 @@
   }
 
   // ── providers ────────────────────────────────────────────
-  async function fetchJson(url, opts, label) {
+  async function fetchJson(url, opts, label, onResponse) {
     let res;
     try { res = await fetch(url, opts); } catch {
       throw new Error(`${label} 요청이 브라우저에서 차단되었습니다 (CORS 또는 네트워크). 설정의 프록시 항목을 확인하세요.`);
     }
+    onResponse?.(res);
     const text = await res.text();
     let body = null;
     try { body = JSON.parse(text); } catch { /* not JSON */ }
@@ -268,7 +275,22 @@
     const base = (S.naviBase || `https://${S.rapidHost || NAVI_HOST}`).replace(/\/+$/, '');
     return fetchJson(`${base}${path}?${qs}`, {
       headers: { 'x-rapidapi-key': S.rapidKey, 'x-rapidapi-host': S.rapidHost || NAVI_HOST },
-    }, 'NAVITIME');
+    }, 'NAVITIME', recordQuota);
+  }
+
+  // RapidAPI reports the plan's monthly allowance in response headers (free plan: 500, hard limit).
+  function recordQuota(res) {
+    const limit = Number(res.headers.get('x-ratelimit-requests-limit'));
+    const remaining = Number(res.headers.get('x-ratelimit-requests-remaining'));
+    const resetSec = Number(res.headers.get('x-ratelimit-requests-reset'));
+    if (!limit || !isFinite(remaining)) return;
+    store(LS_QUOTA, { limit, remaining, resetAt: isFinite(resetSec) ? Date.now() + resetSec * 1000 : null, at: Date.now() });
+  }
+  function quotaText() {
+    const q = load(LS_QUOTA, null);
+    if (!q) return '아직 호출 기록이 없습니다.';
+    const reset = q.resetAt ? ` · ${new Date(q.resetAt).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' })} 초기화` : '';
+    return `이번 달 남은 호출 ${q.remaining} / ${q.limit}${reset}`;
   }
 
   const hasFeatures = (fc) => fc && Array.isArray(fc.features) && fc.features.length > 0;
@@ -314,13 +336,16 @@
       const t = s.transport || {};
       const color = walk ? null : normColor(t.color) || COLORS.rail;
       const min = s.time ?? (s.from_time && s.to_time ? Math.round((parseIsoJst(s.to_time) - parseIsoJst(s.from_time)) / MIN) : null);
+      // The live API puts the direction in links[].way ("銀座,渋谷") rather than transport.destination.
+      const link = t.links?.[0];
+      const dest = t.destination?.name || (link?.way ? link.way.split(',').join('·') : link?.destination?.name || '');
       steps.push({
         kind: walk ? 'walk' : 'rail', move: s.move,
         line: walk ? '도보' : t.name || s.line_name || '',
-        company: t.company?.name || '', color, dest: t.destination?.name || '',
+        company: t.company?.name || '', color, dest,
         from: ptName(p), to: ptName(n), gateway: n?.gateway || '',
         dep: s.from_time || null, arr: s.to_time || null, min, distanceM: s.distance ?? null,
-        fare: pickFare(t.fare),
+        fare: pickIcFare(t.fare),
       });
       fallbackPaths.push({ coords: [ptCoord(p, a), ptCoord(n, b)], color: color || COLORS.walk, style: walk ? 'dashed' : 'solid' });
     });
@@ -347,8 +372,8 @@
       distanceM: sum.distance ?? null,
       walkM: sum.walk_distance ?? null,
       transfers: sum.transit_count ?? Math.max(0, railCount - 1),
-      fare: pickFare(sum.fare),
-      fareRaw: sum.fare || null,
+      fare: sum.reference_fare?.lowest_total_ic ?? pickIcFare(sum.fare),
+      fareTicket: sum.reference_fare?.lowest_total_ticket ?? pickFare(sum.fare),
       requestedDep: fmtLocalIso(depMs),
       dep: sum.from_time || null,
       arr: sum.to_time || null,
@@ -688,7 +713,8 @@
   function scheduleRender() {
     if (renderQueued) return;
     renderQueued = true;
-    requestAnimationFrame(() => { renderQueued = false; render(); });
+    // setTimeout rather than rAF: rAF pauses in background tabs, which would hold back route results.
+    setTimeout(() => { renderQueued = false; render(); }, 16);
   }
 
   function render() {
@@ -767,7 +793,7 @@
       day.stops.length > 1 && h('div', { class: 'day-stats' },
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
-        stat('운임', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
+        stat('운임 (IC)', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
         stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.dep != null ? fmtHM(last.dep) : '?', failed ? '구간' : '')),
     ].filter(Boolean));
   }
@@ -854,7 +880,10 @@
       const navi = r.provider === 'navitime';
       const sum = [h('span', null, h('b', null, fmtDuration(r.durationMin)), navi && h('span', { class: 'est' }, '추정'))];
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
-      if (r.fare != null) sum.push(h('span', null, fmtYen(r.fare)));
+      if (r.fare != null) {
+        sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
+          navi ? `IC ${fmtYen(r.fare)}` : fmtYen(r.fare)));
+      }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       body.push(h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum)));
 
@@ -1017,6 +1046,7 @@
   function openSettings() {
     const f = $('#settingsForm');
     for (const el of f.elements) if (el.name && el.name in S) el.value = S[el.name] ?? '';
+    $('#quotaInfo').textContent = quotaText();
     $('#settingsDlg').showModal();
   }
   function onSettingsClose() {

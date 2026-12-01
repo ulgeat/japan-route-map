@@ -1158,6 +1158,20 @@
       this.map.fitBounds(b, 56);
     }
     focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }
+    showTemp(p) {
+      this.temp?.();
+      this.temp = null;
+      if (!p) return;
+      const position = { lat: p.lat, lng: p.lng };
+      if (this.Adv) {
+        const mk = new this.Adv({ map: this.map, position, content: h('div', { class: 'pin temp' }, '+'), title: p.name, zIndex: 999 });
+        this.temp = () => { mk.map = null; };
+      } else {
+        const mk = new google.maps.Marker({ map: this.map, position, title: p.name });
+        this.temp = () => mk.setMap(null);
+      }
+      this.focus(p);
+    }
   }
 
   // Lightweight SVG preview used until (or unless) Google Maps loads.
@@ -1170,6 +1184,7 @@
     destroy() { this.ro.disconnect(); this.el.replaceChildren(); }
     center() { return null; }
     focus(s) { this.view = { pts: [[s.lat, s.lng]], zoomM: 1200 }; this.draw(this.model, true); }
+    showTemp(p) { if (p) this.focus(p); }
     draw(model, keepView = false) {
       this.model = model;
       if (!keepView && model.fitKey !== this.lastFit) { this.lastFit = model.fitKey; this.view = null; }
@@ -1298,7 +1313,6 @@
       title: `${d.title} ${d.date || ''}`,
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
-    tabs.push(h('button', { type: 'button', class: 'tab add', title: '날짜 추가', 'aria-label': '날짜 추가', onclick: addDay }, '+ 날짜'));
     $('#tabs').replaceChildren(...tabs);
   }
 
@@ -1356,7 +1370,6 @@
       el.value = pad((((n + d) % (max + 1)) + (max + 1)) % (max + 1));
     };
     for (const el of [hh, mm]) {
-      el.addEventListener('focus', () => el.select());
       el.addEventListener('blur', onBlur);
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
@@ -1866,7 +1879,7 @@
       const ul = $('#searchResults');
       if (!results.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
       setSearchMsg(MOCK ? '목업 장소 목록입니다.' : '');
-      const pick = (p) => { addStop(p); input.value = ''; hideResults(); setSearchMsg(''); input.focus(); };
+      const pick = (p) => { hideResults(); setSearchMsg(''); showPlace(p); };
       ul.replaceChildren(...results.map((p) => h('li', {
         tabindex: 0, role: 'option',
         onclick: () => pick(p),
@@ -1883,6 +1896,86 @@
       setSearchMsg(err.message || String(err), true);
       hideResults();
     }
+  }
+
+  // ── place card ───────────────────────────────────────────
+  // Details come from Places API (New) Place Details; photos only when the key allows them (the Maps
+  // Demo Key returns none). The card can be collapsed to its header; the choice is remembered.
+  const PLACE_FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,'
+    + 'regularOpeningHours.weekdayDescriptions,currentOpeningHours.openNow,nationalPhoneNumber,websiteUri,'
+    + 'googleMapsUri,editorialSummary,photos';
+  let placeShown = null;
+
+  async function placeDetails(p) {
+    if (MOCK || !S.googleKey || !p.placeId || p.placeId.startsWith('mock-')) return null;
+    return fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(p.placeId)}?languageCode=ko&regionCode=JP`, {
+      headers: { 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': PLACE_FIELDS },
+    }, 'Place Details');
+  }
+
+  async function showPlace(p) {
+    placeShown = { p, d: null, loading: true };
+    renderPlaceCard();
+    mapView?.showTemp?.(p);
+    try { placeShown.d = await placeDetails(p); } catch (e) { console.warn(e); placeShown.error = e.message; }
+    if (placeShown?.p === p) { placeShown.loading = false; renderPlaceCard(); }
+  }
+  function closePlace() {
+    placeShown = null;
+    renderPlaceCard();
+    mapView?.showTemp?.(null);
+  }
+
+  function renderPlaceCard() {
+    const card = $('#placeCard');
+    if (!placeShown) { card.hidden = true; card.replaceChildren(); return; }
+    const { p, d, loading } = placeShown;
+    let collapsed = false;
+    try { collapsed = localStorage.getItem('jrm:placeCardCollapsed') === '1'; } catch { /* storage blocked */ }
+    const toggle = () => {
+      try { localStorage.setItem('jrm:placeCardCollapsed', collapsed ? '0' : '1'); } catch { /* storage blocked */ }
+      renderPlaceCard();
+    };
+    const add = () => {
+      addStop({ name: d?.displayName?.text || p.name, address: d?.formattedAddress || p.address, lat: p.lat, lng: p.lng, placeId: p.placeId });
+      $('#searchInput').value = '';
+      closePlace();
+    };
+    const today = (new Date(Date.now() + JST).getUTCDay() + 6) % 7; // Google lists Monday first
+    const hours = d?.regularOpeningHours?.weekdayDescriptions || [];
+    const photo = d?.photos?.[0]?.name
+      ? `https://places.googleapis.com/v1/${d.photos[0].name}/media?maxWidthPx=640&key=${encodeURIComponent(S.googleKey)}` : null;
+    const body = collapsed ? null : h('div', { class: 'pc-body' },
+      photo && h('img', { class: 'pc-photo', src: photo, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.remove() }),
+      loading && h('div', { class: 'pc-loading' }, '정보 불러오는 중…'),
+      d?.editorialSummary?.text && h('p', { class: 'pc-summary' }, d.editorialSummary.text),
+      h('ul', { class: 'pc-facts' },
+        (d?.formattedAddress || p.address) && h('li', null, h('span', { class: 'pc-k' }, '주소'), h('span', null, d?.formattedAddress || p.address)),
+        hours.length > 0 && h('li', null, h('span', { class: 'pc-k' }, '영업'),
+          h('details', { class: 'pc-hours' },
+            h('summary', null,
+              d?.currentOpeningHours?.openNow != null && h('b', { class: d.currentOpeningHours.openNow ? 'open' : 'closed' }, d.currentOpeningHours.openNow ? '영업 중' : '영업 종료'),
+              ' ', hours[today] ? hours[today].replace(/^[^:]+:\s*/, '오늘 ') : ''),
+            h('ol', null, hours.map((line, i) => h('li', { class: i === today ? 'today' : '' }, line))))),
+        d?.nationalPhoneNumber && h('li', null, h('span', { class: 'pc-k' }, '전화'), h('a', { href: `tel:${d.nationalPhoneNumber}` }, d.nationalPhoneNumber)),
+        d?.websiteUri && h('li', null, h('span', { class: 'pc-k' }, '웹'), h('a', { href: d.websiteUri, target: '_blank', rel: 'noopener' }, d.websiteUri.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')))),
+      h('div', { class: 'pc-links' },
+        h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext'))),
+      placeShown.error && h('p', { class: 'pc-err' }, `상세 정보를 불러오지 못했습니다: ${placeShown.error}`));
+    card.replaceChildren(
+      h('div', { class: 'pc-head' },
+        h('div', { class: 'pc-title' },
+          h('div', { class: 'pc-name' }, d?.displayName?.text || p.name),
+          (d?.primaryTypeDisplayName?.text || d?.rating) && h('div', { class: 'pc-sub' },
+            d?.rating != null && h('span', { class: 'pc-rating' }, `★ ${d.rating.toFixed(1)}`, d.userRatingCount != null && h('span', { class: 'pc-count' }, ` (${d.userRatingCount.toLocaleString('ko-KR')})`)),
+            d?.rating != null && d?.primaryTypeDisplayName?.text && ' · ',
+            d?.primaryTypeDisplayName?.text)),
+        h('button', { type: 'button', class: 'icon-btn', title: collapsed ? '펼치기' : '접기', 'aria-label': collapsed ? '펼치기' : '접기', 'aria-expanded': String(!collapsed), onclick: toggle },
+          icon(collapsed ? 'down' : 'up')),
+        h('button', { type: 'button', class: 'icon-btn', title: '닫기', 'aria-label': '닫기', onclick: closePlace }, icon('x'))),
+      body,
+      h('div', { class: 'pc-actions' }, h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가')));
+    card.hidden = false;
   }
 
   function exportJson() {
@@ -1971,6 +2064,7 @@
   function bindUI() {
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
+    $('#addDayBtn').addEventListener('click', addDay);
     $('#btnTransferKeys').addEventListener('click', () => copyTransferLink(false));
     $('#btnTransferAll').addEventListener('click', () => copyTransferLink(true));
     $('#panelToggle').addEventListener('click', () => { S.panelCollapsed = !S.panelCollapsed; saveSettings(); applyPanel(); });
@@ -1985,7 +2079,7 @@
       if (e.key === 'ArrowDown' && !$('#searchResults').hidden) { e.preventDefault(); $('#searchResults li')?.focus(); }
       if (e.key === 'Escape') hideResults();
     });
-    document.addEventListener('click', (e) => { if (!e.target.closest('#searchForm')) hideResults(); });
+    document.addEventListener('click', (e) => { if (!e.target.closest('#mapSearch')) hideResults(); });
   }
 
   // ── move keys / itinerary to another browser by link ─────

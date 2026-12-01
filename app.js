@@ -2180,24 +2180,59 @@
     return JSON.parse(text);
   }
 
+  // Routes already fetched for the shared days, packed like the local cache, so the recipient doesn't
+  // spend API calls on them.
+  function routesFor(days) {
+    const out = {};
+    for (const d of days) {
+      for (let i = 1; i < d.stops.length; i++) {
+        const a = d.stops[i - 1], b = d.stops[i];
+        const key = cacheKey(effectiveMode(a, b), a, b);
+        if (cache[key]) out[key] = mapRoutes(cache[key], packRoute);
+      }
+    }
+    return out;
+  }
+  async function storeShare(days) {
+    if (!CFG.naviProxy) return null;
+    const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/share`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ v: 2, days, routes: routesFor(days) }),
+    });
+    if (!res.ok) throw new Error(`share store ${res.status}`);
+    return (await res.json()).id;
+  }
+
   async function makeShareLink(onlyActive) {
     const days = onlyActive ? [activeDay()] : state.days;
+    $('#shareMsg').textContent = '링크 만드는 중…';
+    let id = null;
+    try { id = await storeShare(clone(days)); } catch (e) { console.warn('share store unavailable, using a self-contained link', e); }
     // route picks and notes are part of the plan, so they travel with it
     const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
     const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
-    const link = `${base}#share=${await packShare(clone(days))}`;
+    const link = id ? `${base}#s=${id}` : `${base}#share=${await packShare(clone(days))}`;
     const msg = $('#shareMsg'), out = $('#shareOut');
     out.value = link; out.hidden = false; out.select();
-    try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 일정 링크를 복사했습니다. 메신저 등에 붙여 넣어 보내세요.`; }
+    const what = id ? '일정과 조회한 경로' : '일정';
+    try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 ${what} 링크를 복사했습니다. 메신저 등에 붙여 넣어 보내세요.`; }
     catch { msg.textContent = '아래 링크를 직접 복사하세요.'; }
   }
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);
-    if (!m) return;
+    const k = /^#s=([A-Za-z0-9]{6,20})$/.exec(location.hash);
+    if (!m && !k) return;
     history.replaceState(null, '', location.pathname + location.search);
     let data;
-    try { data = await unpackShare(m[1]); } catch { alert('공유 링크가 올바르지 않습니다.'); return; }
+    try {
+      if (k) {
+        if (!CFG.naviProxy) throw new Error('no store');
+        const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/share/${k[1]}`);
+        if (!res.ok) throw new Error(`${res.status}`);
+        data = await res.json();
+      } else data = await unpackShare(m[1]);
+    } catch { alert('공유 링크를 열 수 없습니다. 링크가 잘못됐거나 만료됐을 수 있습니다.'); return; }
     const probe = { version: 1, days: data.days };
     if (!validState(probe)) { alert('공유 링크에 일정이 없습니다.'); return; }
     const names = data.days.map((d) => d.title).join(', ');
@@ -2209,6 +2244,11 @@
     state.days = onlyEmpty ? added : [...state.days, ...added];
     state.activeDayId = added[0].id;
     saveState();
+    // routes that came with the link: keep the recipient's own copy if they already have one
+    for (const [key, packed] of Object.entries(data.routes || {})) {
+      if (cache[key]) continue;
+      try { cachePut(key, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }
+    }
   }
 
   function importFromLink() {

@@ -1441,7 +1441,7 @@
       day.stops.length > 1 && h('div', { class: 'day-stats' },
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
-        stat('운임 (IC)', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
+        stat('운임', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
         stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.arr != null ? fmtHM(last.arr) : '?', failed ? '구간' : '')),
     ].filter(Boolean));
   }
@@ -1613,7 +1613,7 @@
     if (s.kind === 'rail') {
       const meta = [`${s.min ?? '?'}분`];
       // 0 means the fare is counted on a later segment of the same operator (through fare)
-      if (s.fare) meta.push(`IC ${fmtYen(s.fare)}`);
+      if (s.fare) meta.push(`운임 ${fmtYen(s.fare)}`);
       if (s.surcharge) meta.push(`특급권 ${fmtYen(s.surcharge)}`);
       // The line mark sits in the time column, just left of the coloured rail (as Google Maps does),
       // so the title, stations and details all start at the same x on the right.
@@ -1727,7 +1727,7 @@
       const boardJa = rails[0]?.from ? cleanName(rails[0].from, 'station') : null;
       const board = boardJa ? `${koOf(boardJa, 'station', rails[0].fromCoord) || boardJa} 승차` : null;
       const meta = [span, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
-        walkMin ? `도보 ${walkMin}분` : null, o.fare ? `IC ${fmtYen(o.fare)}` : null].filter(Boolean);
+        walkMin ? `도보 ${walkMin}분` : null, o.fare ? `운임 ${fmtYen(o.fare)}` : null].filter(Boolean);
       const on = i === leg.pick.idx;
       const choose = () => {
         b.routePick = routeSig(o);
@@ -1796,7 +1796,7 @@
       }
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
-          navi || r.provider === 'odpt' ? `IC ${fmtYen(r.fare)}` : fmtYen(r.fare)));
+          `운임 ${fmtYen(r.fare)}`));
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
@@ -2110,6 +2110,9 @@
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
     $('#addDayBtn').addEventListener('click', addDay);
+    $('#btnShare').addEventListener('click', () => { $('#shareMsg').textContent = ''; $('#shareOut').hidden = true; $('#shareDlg').showModal(); });
+    $('#shareDay').addEventListener('click', () => makeShareLink(true));
+    $('#shareAll').addEventListener('click', () => makeShareLink(false));
     // a vertical wheel over the day tabs scrolls them sideways (mice have no horizontal wheel)
     for (const sel of ['#tabs', '#mapDays']) {
       $(sel).addEventListener('wheel', (e) => {
@@ -2153,6 +2156,59 @@
     const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
     const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
     return `${base}#import=${b64url(JSON.stringify(payload))}`;
+  }
+
+  // ── sharing an itinerary ─────────────────────────────────
+  // #share=<z|j><base64url>: the days only (no keys or settings), deflate-compressed when the browser
+  // can (z) so the link stays short, plain JSON otherwise (j). Opening it adds the days to the
+  // recipient's itinerary instead of replacing it.
+  async function packShare(days) {
+    const json = JSON.stringify({ v: 1, days });
+    if (window.CompressionStream) {
+      const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+      let bin = '';
+      new Uint8Array(buf).forEach((b) => { bin += String.fromCharCode(b); });
+      return 'z' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    return 'j' + b64url(json);
+  }
+  async function unpackShare(code) {
+    const kind = code[0], body = code.slice(1);
+    if (kind === 'j') return JSON.parse(unb64url(body));
+    const bytes = Uint8Array.from(atob(body.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    return JSON.parse(text);
+  }
+
+  async function makeShareLink(onlyActive) {
+    const days = onlyActive ? [activeDay()] : state.days;
+    // route picks and notes are part of the plan, so they travel with it
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
+    const link = `${base}#share=${await packShare(clone(days))}`;
+    const msg = $('#shareMsg'), out = $('#shareOut');
+    out.value = link; out.hidden = false; out.select();
+    try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 일정 링크를 복사했습니다. 메신저 등에 붙여 넣어 보내세요.`; }
+    catch { msg.textContent = '아래 링크를 직접 복사하세요.'; }
+  }
+
+  async function importShared() {
+    const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    let data;
+    try { data = await unpackShare(m[1]); } catch { alert('공유 링크가 올바르지 않습니다.'); return; }
+    const probe = { version: 1, days: data.days };
+    if (!validState(probe)) { alert('공유 링크에 일정이 없습니다.'); return; }
+    const names = data.days.map((d) => d.title).join(', ');
+    if (!confirm(`공유받은 일정 ${data.days.length}일치(${names})를 내 일정에 추가할까요?
+지금 있는 일정은 그대로 둡니다.`)) return;
+    // fresh ids so they never collide with the recipient's own days and stops
+    const added = data.days.map((d) => ({ ...d, id: uid('d'), stops: d.stops.map((p) => ({ ...p, id: uid('s') })) }));
+    const onlyEmpty = state.days.length === 1 && !state.days[0].stops.length;
+    state.days = onlyEmpty ? added : [...state.days, ...added];
+    state.activeDayId = added[0].id;
+    saveState();
   }
 
   function importFromLink() {
@@ -2215,6 +2271,7 @@
       saveState();
     }
     importFromLink();
+    await importShared();
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));
     if (S.googleKey) startGoogleMap();

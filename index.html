@@ -9,11 +9,11 @@
   <meta name="theme-color" content="#141518" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8102e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=57">
-  <script src="config.js?v=57" defer></script>
-  <script src="names.js?v=57" defer></script>
-  <script src="odpt.js?v=57" defer></script>
-  <script src="app.js?v=57" defer></script>
+  <link rel="stylesheet" href="style.css?v=58">
+  <script src="config.js?v=58" defer></script>
+  <script src="names.js?v=58" defer></script>
+  <script src="odpt.js?v=58" defer></script>
+  <script src="app.js?v=58" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -24,6 +24,7 @@
       <a id="mockBadge" class="badge-mock" href="./" hidden title="목업 모드 끝내기">목업 데이터</a>
     </div>
     <div class="topbar-actions">
+      <button type="button" class="btn" id="btnShare" title="다른 사람에게 일정 링크 보내기">공유</button>
       <button type="button" class="btn ghost" id="btnExport" title="일정을 JSON 파일로 저장">내보내기</button>
       <button type="button" class="btn ghost" id="btnImport" title="JSON 파일에서 일정 불러오기">가져오기</button>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -64,6 +65,22 @@
       </div>
     </section>
   </main>
+
+  <dialog id="shareDlg">
+    <form method="dialog" class="settings share">
+      <div class="settings-head">
+        <h2>일정 공유</h2>
+        <p>링크를 받은 사람은 이 사이트에서 일정과 경로를 그대로 볼 수 있습니다. 링크에는 일정만 담기고 키나 설정은 들어가지 않습니다. 받는 사람의 기존 일정은 지워지지 않고 날짜 탭으로 추가됩니다.</p>
+      </div>
+      <div class="field-row">
+        <button type="button" class="btn" id="shareDay">이 날짜만 링크 만들기</button>
+        <button type="button" class="btn primary" id="shareAll">전체 일정 링크 만들기</button>
+      </div>
+      <p class="transfer-msg" id="shareMsg" role="status"></p>
+      <input id="shareOut" readonly hidden spellcheck="false" aria-label="공유 링크">
+      <div class="dlg-actions"><button value="close" class="btn ghost">닫기</button></div>
+    </form>
+  </dialog>
 
   <dialog id="settingsDlg">
     <form method="dialog" id="settingsForm" class="settings">

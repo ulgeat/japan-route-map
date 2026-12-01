@@ -1158,6 +1158,11 @@
       this.map.fitBounds(b, 56);
     }
     focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }
+    // the place card covers the left of the map: shift the view so the place shows to its right
+    clearCard() {
+      const w = this.el.clientWidth;
+      if (w >= 700) this.map.panBy(-Math.min(220, Math.round(w / 4)), 0);
+    }
     showTemp(p) {
       this.temp?.();
       this.temp = null;
@@ -1465,7 +1470,7 @@
       h('div', { class: 'rail' }, h('span', { class: 'num' }, i + 1)),
       h('div', { class: 'card stop' },
         h('div', { class: 'card-top' },
-          h('div', { class: 'stop-name', title: '지도에서 보기', onclick: () => mapView?.focus(s) }, s.name),
+          h('div', { class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
           h('div', { class: 'stop-actions' },
             h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
@@ -1826,7 +1831,7 @@
       onStop: (i) => {
         const rows = document.querySelectorAll('#itinerary .stop-row');
         rows[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        mapView.focus?.(day.stops[i]);
+        showPlace(day.stops[i], i + 1);
       },
     });
   }
@@ -1912,16 +1917,31 @@
   let placeShown = null;
 
   async function placeDetails(p) {
-    if (MOCK || !S.googleKey || !p.placeId || p.placeId.startsWith('mock-')) return null;
-    return fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(p.placeId)}?languageCode=ko&regionCode=JP`, {
+    if (MOCK || !S.googleKey) return null;
+    let id = p.placeId && !p.placeId.startsWith('mock-') ? p.placeId : null;
+    if (!id) {
+      // stops added by coordinates (or before place IDs were kept): find the place by name right there
+      const j = await fetchJson('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': 'places.id' },
+        body: JSON.stringify({ textQuery: p.name, languageCode: 'ko', maxResultCount: 1,
+          locationBias: { circle: { center: { latitude: p.lat, longitude: p.lng }, radius: 200 } } }),
+      }, 'Places API');
+      id = j.places?.[0]?.id;
+      if (!id) return null;
+    }
+    p.placeId = p.placeId || id;
+    return fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}?languageCode=ko&regionCode=JP`, {
       headers: { 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': PLACE_FIELDS },
     }, 'Place Details');
   }
 
-  async function showPlace(p) {
-    placeShown = { p, d: null, loading: true };
+  // stopNo: set when the place is already in the itinerary (opened from a stop card or its pin)
+  async function showPlace(p, stopNo = null) {
+    placeShown = { p, d: null, loading: true, stopNo };
     renderPlaceCard();
-    mapView?.showTemp?.(p);
+    if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
+    mapView?.clearCard?.();
     try { placeShown.d = await placeDetails(p); } catch (e) { console.warn(e); placeShown.error = e.message; }
     if (placeShown?.p === p) { placeShown.loading = false; renderPlaceCard(); }
   }
@@ -1979,7 +1999,9 @@
           icon(collapsed ? 'down' : 'up')),
         h('button', { type: 'button', class: 'icon-btn', title: '닫기', 'aria-label': '닫기', onclick: closePlace }, icon('x'))),
       body,
-      h('div', { class: 'pc-actions' }, h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가')));
+      h('div', { class: 'pc-actions' }, placeShown.stopNo
+        ? h('div', { class: 'pc-instop' }, `일정 ${placeShown.stopNo}번 장소`)
+        : h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가')));
     card.hidden = false;
   }
 

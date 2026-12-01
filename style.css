@@ -615,3 +615,8 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .tabs { flex-wrap: wrap; overflow: visible; }
 .map-days { flex-wrap: wrap; overflow: visible; justify-content: flex-end; max-width: min(560px, calc(100% - 470px)); }
 @media (max-width: 1000px) { .map-days { justify-content: flex-start; max-width: calc(100% - 52px); } }
+.pc-instop { text-align: center; font-size: 13px; font-weight: 600; color: var(--text-2); padding: 8px 0; background: var(--surface-2); border-radius: 8px; }
+
+/* day tabs on a grid: equal-width cells so wrapped rows line up left and right */
+.tabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 3px; }
+.tab { max-width: none; width: 100%; text-align: center; padding: 0 8px; }

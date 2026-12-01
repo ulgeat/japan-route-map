@@ -9,9 +9,9 @@
   <meta name="theme-color" content="#141518" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8102e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=17">
-  <script src="names.js?v=17" defer></script>
-  <script src="app.js?v=17" defer></script>
+  <link rel="stylesheet" href="style.css?v=18">
+  <script src="names.js?v=18" defer></script>
+  <script src="app.js?v=18" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -88,6 +88,16 @@
       <fieldset>
         <legend>자동 모드</legend>
         <label><span>이 직선거리(m) 미만이면 도보, 이상이면 대중교통</span><input name="autoWalkM" type="number" min="0" step="50"></label>
+      </fieldset>
+      <fieldset>
+        <legend>다른 기기로 옮기기</legend>
+        <p class="transfer-help">키와 설정을 담은 링크를 만듭니다. 휴대폰이나 다른 브라우저에서 열면 그대로 저장됩니다. localhost에서 만들면 배포 사이트 주소로 만들어집니다.</p>
+        <div class="field-row">
+          <button type="button" class="btn small" id="btnTransferKeys">키만 링크 복사</button>
+          <button type="button" class="btn small" id="btnTransferAll">키 + 일정 링크 복사</button>
+        </div>
+        <p class="transfer-msg" id="transferMsg" role="status"></p>
+        <input id="transferOut" readonly hidden spellcheck="false" aria-label="옮기기 링크">
       </fieldset>
       <div class="dlg-actions">
         <button value="cancel" class="btn ghost" formnovalidate>취소</button>

@@ -1416,6 +1416,8 @@
       if (el.type === 'checkbox') el.checked = !!S[el.name]; else el.value = S[el.name] ?? '';
     }
     $('#quotaInfo').textContent = quotaText();
+    $('#transferMsg').textContent = '';
+    $('#transferOut').hidden = true;
     $('#settingsDlg').showModal();
   }
   function onSettingsClose() {
@@ -1465,6 +1467,8 @@
   function bindUI() {
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
+    $('#btnTransferKeys').addEventListener('click', () => copyTransferLink(false));
+    $('#btnTransferAll').addEventListener('click', () => copyTransferLink(true));
     $('#panelToggle').addEventListener('click', () => { S.panelCollapsed = !S.panelCollapsed; saveSettings(); applyPanel(); });
     applyPanel();
     $('#settingsDlg').addEventListener('close', onSettingsClose);
@@ -1480,6 +1484,53 @@
     document.addEventListener('click', (e) => { if (!e.target.closest('#searchForm')) hideResults(); });
   }
 
+  // ── move keys / itinerary to another browser by link ─────
+  // The payload rides in the URL fragment (#import=…), which browsers never send to the server,
+  // and is removed from the address bar as soon as it is read. Keys still sit in the link itself,
+  // so the dialog says to send it only to yourself.
+  const PUBLIC_URL = 'https://ulgeat.github.io/japan-route-map/'; // where links made on localhost point
+  const SHARED_SETTINGS = ['googleKey', 'mapId', 'rapidKey', 'rapidHost', 'naviBase', 'order', 'walkSpeed', 'unuse', 'autoWalkM', 'subwayPref'];
+  const b64url = (str) => btoa(String.fromCharCode(...new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64url = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
+
+  function transferLink(withState) {
+    const settings = Object.fromEntries(SHARED_SETTINGS.filter((k) => S[k] !== '' && S[k] != null).map((k) => [k, S[k]]));
+    const payload = { v: 1, settings };
+    if (withState) payload.state = state;
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
+    return `${base}#import=${b64url(JSON.stringify(payload))}`;
+  }
+
+  function importFromLink() {
+    const m = /^#import=([A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    let data;
+    try { data = JSON.parse(unb64url(m[1])); } catch { alert('옮기기 링크가 올바르지 않습니다.'); return; }
+    const what = [];
+    if (data.settings && typeof data.settings === 'object') what.push('키와 설정');
+    if (validState(data.state)) what.push(`일정 ${data.state.days.length}일치`);
+    if (!what.length) return;
+    const note = validState(data.state) ? '\n이 브라우저에 있던 일정은 덮어씁니다.' : '';
+    if (!confirm(`링크에 담긴 ${what.join('과 ')}를 이 브라우저에 저장할까요?${note}`)) return;
+    if (data.settings) {
+      for (const k of SHARED_SETTINGS) if (k in data.settings) S[k] = data.settings[k];
+      S.welcomeDismissed = false;
+      saveSettings();
+    }
+    if (validState(data.state)) { state = data.state; saveState(); }
+  }
+
+  async function copyTransferLink(withState) {
+    const link = transferLink(withState);
+    const msg = $('#transferMsg');
+    try { await navigator.clipboard.writeText(link); msg.textContent = '복사했습니다. 옮길 기기의 브라우저 주소창에 붙여 넣으세요. 키가 들어 있으니 본인에게만 보내세요.'; }
+    catch { msg.textContent = '복사하지 못했습니다. 아래 링크를 직접 복사하세요.'; }
+    $('#transferOut').value = link;
+    $('#transferOut').hidden = false;
+  }
+
   async function init() {
     bindUI();
     state = load(LS_STATE, null);
@@ -1488,6 +1539,7 @@
       state = state || { version: 1, activeDayId: null, days: [newDay(1, todayStr())] };
       saveState();
     }
+    importFromLink();
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));
     if (S.googleKey) startGoogleMap();

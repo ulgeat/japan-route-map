@@ -437,3 +437,8 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .settings label.check input { height: 16px; width: 16px; margin: 2px 0 0; flex: none; }
 .settings label.check span { color: var(--text); }
 .settings label.check em { display: block; margin: 2px 0 0; }
+
+.transfer-help { margin: 0; font-size: 12px; color: var(--muted); }
+.transfer-msg { margin: 0; font-size: 12px; color: var(--text-2); }
+.transfer-msg:empty { display: none; }
+#transferOut { font-size: 11px; font-family: ui-monospace, Consolas, monospace; }

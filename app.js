@@ -1163,8 +1163,11 @@
       if (pts.length === 1) { this.map.setCenter({ lat: pts[0][0], lng: pts[0][1] }); this.map.setZoom(15); return; }
       const b = new google.maps.LatLngBounds();
       pts.forEach(([lat, lng]) => b.extend({ lat, lng }));
+      // on phones the map is drawn at 125% and zoomed to 0.8 (smaller labels, see style.css), so screen
+      // distances are divided by that zoom to get map pixels
+      const z = isPhone() ? parseFloat(getComputedStyle(this.el).zoom) || 1 : 1;
       this.map.fitBounds(b, isPhone()
-        ? { top: 130, left: 24, right: 24, bottom: $('#panel').getBoundingClientRect().height + 24 }
+        ? { top: 130 / z, left: 30 / z, right: 30 / z, bottom: ($('#panel').getBoundingClientRect().height + 24) / z }
         : 56);
     }
     focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }

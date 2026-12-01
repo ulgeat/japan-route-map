@@ -1168,6 +1168,13 @@
     [/都営大江戸線/, 'E'], [/山手線/, 'JY'], [/中央線快速/, 'JC'], [/中央・?総武線|総武線各駅/, 'JB'], [/京浜東北線/, 'JK'],
     [/埼京線/, 'JA'], [/湘南新宿ライン/, 'JS'], [/京葉線/, 'JE'], [/常磐線/, 'JJ'], [/東海道線/, 'JT'], [/横須賀線|総武快速線/, 'JO'],
     [/ゆりかもめ/, 'U'], [/りんかい線/, 'R'], [/つくばエクスプレス/, 'TX'], [/東京モノレール/, 'MO'],
+    // private railways (station-number prefixes)
+    [/京成|成田スカイアクセス/, 'KS'], [/京急|京浜急行/, 'KK'], [/京王井の頭線/, 'IN'], [/京王/, 'KO'],
+    [/東武スカイツリーライン|東武伊勢崎線.*スカイツリー/, 'TS'], [/東武伊勢崎線/, 'TI'], [/東武日光線/, 'TN'],
+    [/東武東上線/, 'TJ'], [/東武(野田線|アーバンパークライン)/, 'TD'], [/小田急江ノ島線/, 'OE'], [/小田急多摩線/, 'OT'], [/小田急/, 'OH'],
+    [/東急東横線/, 'TY'], [/東急田園都市線/, 'DT'], [/東急目黒線/, 'MG'], [/東急大井町線/, 'OM'], [/東急池上線/, 'IK'],
+    [/東急多摩川線/, 'TM'], [/西武池袋線/, 'SI'], [/西武新宿線/, 'SS'], [/北総/, 'HS'], [/相鉄/, 'SO'],
+    [/都電荒川線|東京さくらトラム/, 'SA'], [/日暮里・舎人ライナー/, 'NT'],
   ];
   function lineSymbol(s) {
     const fromData = s.fromNo?.s || s.toNo?.s;
@@ -1182,12 +1189,20 @@
   // operator has to match too.
   const LINE_ICON_SETS = [
     { re: /東京メトロ|東京地下鉄/, prefix: 'metro', syms: ['G', 'M', 'H', 'T', 'C', 'Y', 'Z', 'N', 'F'] },
-    { re: /都営|東京都交通局/, prefix: 'toei', syms: ['A', 'I', 'S', 'E'] },
+    { re: /都営|東京都交通局|日暮里・舎人|都電|さくらトラム/, prefix: 'toei', syms: ['A', 'I', 'S', 'E', 'NT', 'SA'] },
     { re: /^JR|JR東日本/, prefix: 'jr', syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'] },
-    { re: /京成/, prefix: 'keisei', syms: ['KS'] },
+    { re: /京成|成田スカイアクセス/, prefix: 'keisei', syms: ['KS'] },
     { re: /京急|京浜急行/, prefix: 'keikyu', syms: ['KK'] },
-    { re: /京王/, prefix: 'keio', syms: ['KO'] },
+    { re: /京王/, prefix: 'keio', syms: ['KO', 'IN'] },
     { re: /東武/, prefix: 'tobu', syms: ['TS', 'TI', 'TN', 'TJ', 'TD'] },
+    { re: /東急/, prefix: 'tokyu', syms: ['TY', 'DT', 'MG', 'OM', 'IK', 'TM'] },
+    { re: /小田急/, prefix: 'odakyu', syms: ['OH', 'OE', 'OT'] },
+    { re: /東京モノレール/, prefix: 'monorail', syms: ['MO'] },
+    { re: /りんかい|東京臨海/, prefix: 'rinkai', syms: ['R'] },
+    { re: /ゆりかもめ/, prefix: 'yurikamome', syms: ['U'] },
+    { re: /相鉄|相模鉄道/, prefix: 'sotetsu', syms: ['SO'] },
+    { re: /つくばエクスプレス|首都圏新都市/, prefix: 'tx', syms: ['TX'] },
+    { re: /北総/, prefix: 'hokuso', syms: ['HS'] },
   ];
   function lineIcon(s) {
     const sym = lineSymbol(s);

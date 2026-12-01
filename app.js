@@ -384,14 +384,18 @@
       try { options.push(...(await terminalRuns(options, a, b, depMs, qs))); } catch (e) { console.warn('terminal runs failed', e); }
     }
     try { options.push(...(await walkVariants(options, b))); } catch (e) { console.warn('walk variants failed', e); }
+    // added candidates are ranked with the rest instead of trailing at the bottom
+    options.sort((x, y) => (rideMin(x) ?? 1e9) - (rideMin(y) ?? 1e9));
     return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
   }
 
   // The Skyliner runs on to Keisei-Ueno, but for many Tokyo goals NAVITIME only offers getting off at
   // Nippori and changing to JR. When some candidate rides one of these lines but none rides it to the
   // terminal, ask NAVITIME once more with the terminal as the goal and walk the rest (Google walking route).
+  // One entry per train service: "a Keisei local reaches Ueno" must not stand in for "the Skyliner does".
   const TERMINALS = [
-    { re: /スカイライナー|京成本線|京成成田スカイアクセス線/, name: '京成上野', lat: 35.71137, lng: 139.77357 },
+    { re: /スカイライナー/, name: '京成上野', lat: 35.71137, lng: 139.77357 },
+    { re: /京成本線/, name: '京成上野', lat: 35.71137, lng: 139.77357 },
   ];
   async function terminalRuns(options, a, goal, depMs, qs) {
     const out = [];
@@ -1958,6 +1962,7 @@
   }
 
   async function init() {
+    $('#verBadge').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     checkForUpdate();
     setInterval(checkForUpdate, 5 * 60e3);
     bindUI();

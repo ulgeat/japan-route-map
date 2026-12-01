@@ -406,16 +406,39 @@
   // and the total time, so candidates that share lines but differ in timing stay separately selectable.
   const routeSig = (route) => (route.steps.filter((s) => s.kind === 'rail')
     .map((s) => `${s.line}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk') + `#${route.durationMin ?? ''}`;
+  // NAVITIME counts from the requested departure, so a route whose first train leaves 10 minutes after
+  // you reach the platform reads 10 minutes longer than Google, which shifts the departure instead.
+  // startWait = minutes spent waiting for the first train; rideMin = travel time without it.
+  function startWait(r) {
+    const i = r.steps.findIndex((x) => x.kind === 'rail');
+    if (i < 0 || !r.steps[i].dep) return 0;
+    const ready = i > 0 ? r.steps[i - 1].arr : r.dep;
+    if (!ready) return 0;
+    return Math.max(0, Math.round((parseIsoJst(r.steps[i].dep) - parseIsoJst(ready)) / MIN));
+  }
+  const rideMin = (r) => (r.durationMin == null ? null : r.durationMin - startWait(r));
+  // when to leave so the first train is caught without waiting
+  function leaveMs(r, shiftMs) {
+    if (!r.dep) return null;
+    return parseIsoJst(r.dep) + shiftMs + startWait(r) * MIN;
+  }
+
+  // Like Google Maps, a direct ride beats a transfer that saves a minute or two: among candidates no
+  // more than SUBWAY_SLACK_MIN slower than the fastest, prefer fewer transfers, then (if on) more
+  // Toei/Metro riding, then the shorter ride.
   function defaultOption(options) {
-    if (!S.subwayPref || options.length < 2) return 0;
-    const fastest = Math.min(...options.map((o) => o.durationMin ?? Infinity));
-    let best = 0, bestShare = -1;
-    options.forEach((o, i) => {
-      if ((o.durationMin ?? Infinity) > fastest + SUBWAY_SLACK_MIN) return;
-      const share = subwayShare(o);
-      if (share > bestShare + 1e-9) { best = i; bestShare = share; } // ties keep NAVITIME's order
-    });
-    return best;
+    if (options.length < 2) return 0;
+    const fastest = Math.min(...options.map((o) => rideMin(o) ?? Infinity));
+    const hasRail = (o) => o.steps.some((x) => x.kind === 'rail');
+    const near = options.map((o, i) => i).filter((i) => (rideMin(options[i]) ?? Infinity) <= fastest + SUBWAY_SLACK_MIN);
+    const key = (o) => [
+      hasRail(o) ? 0 : 1,                          // a walk-only candidate only if nothing else is close
+      o.transfers ?? 9,
+      S.subwayPref ? -subwayShare(o) : 0,
+      rideMin(o) ?? Infinity,
+    ];
+    const better = (a, b) => { for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k]; return false; };
+    return near.reduce((best, i) => (better(key(options[i]), key(options[best])) ? i : best), near[0] ?? 0);
   }
   function pickOption(options, pickedSig) {
     if (pickedSig) {
@@ -1081,7 +1104,7 @@
   function renderDayHeader(day, sched) {
     const set = (field, rerender) => (e) => { day[field] = e.target.value; saveState(); if (rerender) render(); else renderTabs(); };
     const okLegs = sched.legs.filter((l) => l.route);
-    const moveMin = okLegs.reduce((s, l) => s + (l.route.durationMin || 0), 0);
+    const moveMin = okLegs.reduce((s, l) => s + (rideMin(l.route) || 0), 0);
     const fare = okLegs.reduce((s, l) => s + (l.route.fare || 0), 0);
     const failed = sched.legs.filter((l) => l.status === 'fail').length;
     const pending = sched.legs.filter((l) => l.status === 'loading' || l.status === 'pending').length;
@@ -1340,12 +1363,12 @@
       return xs.filter((v) => v === lo).length > Math.max(1, Math.floor(options.length / 2)) ? null : lo;
     };
     const hasRail = (o) => o.steps.some((s) => s.kind === 'rail');
-    const fast = best(options.map((o) => o.durationMin));
+    const fast = best(options.map((o) => rideMin(o)));
     const xfer = best(options.map((o) => (hasRail(o) ? o.transfers : null)));
     const cheap = best(options.map((o) => o.fare || null));
     return options.map((o) => {
       const tags = [];
-      if (fast != null && o.durationMin === fast) tags.push('가장 빠름');
+      if (fast != null && rideMin(o) === fast) tags.push('가장 빠름');
       if (xfer != null && hasRail(o) && o.transfers === xfer) tags.push('환승 최소');
       if (cheap != null && o.fare === cheap) tags.push('가장 저렴');
       if (hasRail(o) && subwayShare(o) === 1) tags.push('지하철만');
@@ -1372,7 +1395,7 @@
       const rails = o.steps.filter((s) => s.kind === 'rail');
       const walkMin = o.steps.filter((s) => s.kind === 'walk').reduce((t, s) => t + (s.min || 0), 0);
       const shift = leg.depMs != null && o.requestedDep ? leg.depMs - parseIsoJst(o.requestedDep) : null;
-      const span = shift != null && o.dep && o.arr ? `${fmtHM(parseIsoJst(o.dep) + shift)}–${fmtHM(parseIsoJst(o.arr) + shift)}` : null;
+      const span = shift != null && o.dep && o.arr ? `${fmtHM(leaveMs(o, shift))}–${fmtHM(parseIsoJst(o.arr) + shift)}` : null;
       // boarding station tells apart candidates on the same line ("아사쿠사 승차" vs "혼조아즈마바시 승차")
       const boardJa = rails[0]?.from ? cleanName(rails[0].from, 'station') : null;
       const board = boardJa ? `${koOf(boardJa, 'station', rails[0].fromCoord) || boardJa} 승차` : null;
@@ -1401,7 +1424,7 @@
         h('div', { class: 'opt-meta' }, meta.join(' · ')),
         badges[i].length > 0 && h('div', { class: 'opt-tags' },
           badges[i].map((t) => h('span', { class: `tag${t === '가장 빠름' ? ' fast' : t === '지하철만' ? ' subway' : ''}` }, t)))),
-      h('div', { class: 'opt-dur' }, String(Math.round(o.durationMin ?? 0)), h('small', null, '분')));
+      h('div', { class: 'opt-dur' }, String(Math.round(rideMin(o) ?? 0)), h('small', null, '분')));
     });
     return h('div', { class: 'alts open' }, toggle,
       h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' }, rows),
@@ -1432,15 +1455,17 @@
 
     if (leg.status === 'ok') {
       const navi = r.provider === 'navitime';
-      const sum = [h('span', null, h('b', null, fmtDuration(r.durationMin)), navi && h('span', { class: 'est' }, '추정'))];
+      const wait = startWait(r);
+      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && h('span', { class: 'est' }, '추정'))];
+      if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
-      const fastest = Math.min(...leg.options.map((o) => o.durationMin ?? Infinity));
-      if (isFinite(fastest) && r.durationMin != null && r.durationMin > fastest) {
+      const fastest = Math.min(...leg.options.map((o) => rideMin(o) ?? Infinity));
+      if (isFinite(fastest) && rideMin(r) != null && rideMin(r) > fastest + SUBWAY_SLACK_MIN) {
         sum.push(h('button', {
           type: 'button', class: 'slower', title: '경로 후보 보기',
           onclick: () => { openAlts.add(leg.key); render(); },
-        }, `가장 빠른 경로보다 ${Math.round(r.durationMin - fastest)}분 느림`));
+        }, `가장 빠른 경로보다 ${Math.round(rideMin(r) - fastest)}분 느림`));
       }
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },

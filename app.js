@@ -189,12 +189,14 @@
   const naviViaRelay = () => !S.rapidKey && !!CFG.naviProxy;
   let state = null;
   let cache = unpackCache(load(LS_CACHE, {}));
+  // set when the page was opened from a view-only link: nothing is saved, fetched or editable
+  let VIEW = false;
   const failures = new Map(); // cacheKey → message (session only, so a retry is always possible)
   const inflight = new Set();
   let mapView = null;
 
   const activeDay = () => state.days.find((d) => d.id === state.activeDayId) || state.days[0];
-  const saveState = () => store(LS_STATE, state);
+  const saveState = () => { if (!VIEW) store(LS_STATE, state); };
   const saveSettings = () => store(LS_SETTINGS, { ...S, googleKey: S.googleKey === CFG.googleKey ? '' : S.googleKey });
 
   function newDay(n, date) {
@@ -946,7 +948,7 @@
       if (!ko) {
         try { ko = await wikiSearchKo(ja, kind); } catch (e) { console.warn('Wikipedia search failed', e); }
       }
-      if (!ko && kind === 'station' && S.googleKey && !MOCK) {
+      if (!ko && kind === 'station' && S.googleKey && !MOCK && !VIEW) {
         try { ko = await placesStationKo(ja, coord); } catch (e) { console.warn('Places name lookup failed', e); }
       }
       learned[ja] = ko || '';
@@ -1101,6 +1103,10 @@
   }
 
   function ensureRoutes(day, sched) {
+    if (VIEW) {
+      for (const leg of sched.legs) if (leg.status === 'pending') { failures.set(leg.key, '공유된 일정에 이 구간의 경로 정보가 없습니다.'); scheduleRender(); }
+      return;
+    }
     for (const leg of sched.legs) {
       const entry = cache[leg.key];
       if (entry?.provider === 'odpt' && leg.depMs != null && !inflight.has(leg.key)
@@ -1382,6 +1388,7 @@
       for (const [k, v] of typing) { const box = document.querySelector(`[data-fk="${CSS.escape(k)}"]`); if (box) box.value = v; }
       if (el) { el.focus(); if (sel) try { el.setSelectionRange(...sel); } catch { /* number inputs */ } }
     }
+    if (VIEW) for (const el of document.querySelectorAll('#dayHeader input, #itinerary input')) { el.readOnly = true; el.tabIndex = -1; }
     ensureRoutes(day, sched);
   }
 
@@ -1844,11 +1851,12 @@
     const b = day.stops[i];
     const r = leg.route;
     const autoLabel = `자동 · ${MODE_LABEL[effectiveMode(leg.a, { ...b, legMode: 'auto' })]}`;
-    const select = h('select', {
+    const modeSelect = h('select', {
       class: 'mode-select', 'aria-label': '이동 수단', 'data-fk': `mode-${b.id}`,
       onchange: (e) => { b.legMode = e.target.value; saveState(); render(); },
     }, ['auto', 'transit', 'walk', 'drive'].map((m) => h('option', { value: m, selected: (b.legMode || 'auto') === m }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
 
+    const select = VIEW ? h('span', { class: 'mode-label' }, MODE_LABEL[leg.mode]) : modeSelect;
     const link = h('a', { href: gmapsLink(leg.a, b, leg.mode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
     const transitLink = leg.mode !== 'transit' &&
       h('a', { href: gmapsLink(leg.a, b, 'transit'), target: '_blank', rel: 'noopener' }, '대중교통으로 보기', icon('ext'));
@@ -1876,13 +1884,13 @@
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
       const entry = cache[leg.key];
-      if (entry?.provider === 'odpt' && !entry.naviAdded) {
+      if (entry?.provider === 'odpt' && !entry.naviAdded && !VIEW) {
         lines.push(legLine('alts-line', null, railPiece('link'), h('button', {
           type: 'button', class: 'alts-toggle', title: '도에이 시간표 경로와 함께 NAVITIME 경로도 받아 후보에 추가합니다',
           onclick: (e) => { e.currentTarget.disabled = true; addNavitime(leg); },
         }, 'NAVITIME 경로도 찾기', h('span', { class: 'alts-mode' }, '호출 1회'))));
       }
-      const alts = routeOptions(leg, b);
+      const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));
       lines.push(legLine('foot', null, railPiece('link'), h('div', { class: 'leg-links' }, link, transitLink)));
@@ -2140,7 +2148,7 @@
   let placeShown = null;
 
   async function placeDetails(p) {
-    if (MOCK || !S.googleKey) return null;
+    if (MOCK || !S.googleKey || VIEW) return null;
     let id = p.placeId && !p.placeId.startsWith('mock-') ? p.placeId : null;
     if (!id) {
       // stops added by coordinates (or before place IDs were kept): find the place by name right there
@@ -2253,7 +2261,7 @@
       body,
       h('div', { class: 'pc-actions' }, placeShown.stopNo
         ? h('div', { class: 'pc-instop' }, `일정 ${placeShown.stopNo}번 장소`)
-        : h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가')));
+        : !VIEW && h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가')));
     card.hidden = false;
   }
 
@@ -2561,8 +2569,45 @@
     return (await res.json()).id;
   }
 
+  // View-only payload: each leg's mode fixed and only its chosen route, plus the Korean names learned
+  // for them, so the viewer needs no API at all.
+  function viewPayload(srcDays) {
+    const days = clone(srcDays), routes = {};
+    for (const d of days) {
+      for (let i = 1; i < d.stops.length; i++) {
+        const a = d.stops[i - 1], b = d.stops[i];
+        const mode = effectiveMode(a, b);
+        b.legMode = mode;
+        const key = cacheKey(mode, a, b), e = cache[key];
+        if (!e) continue;
+        const entry = e.options ? { ...e, naviAdded: true, options: [e.options[pickOption(e.options, b.routePick).idx]] } : e;
+        delete b.routePick;
+        routes[key] = mapRoutes(entry, packRoute);
+      }
+    }
+    const blob = JSON.stringify(routes), names = {};
+    for (const [ja, ko] of Object.entries(learned)) if (ko && blob.includes(ja)) names[ja] = ko;
+    return { v: 2, view: true, days, routes, names };
+  }
+  async function packJson(obj) {
+    const json = JSON.stringify(obj);
+    const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+    let bin = '';
+    new Uint8Array(buf).forEach((b) => { bin += String.fromCharCode(b); });
+    return 'z' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  async function storeJson(obj) {
+    if (!CFG.naviProxy) return null;
+    const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/share`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj),
+    });
+    if (!res.ok) throw new Error(`share store ${res.status}`);
+    return (await res.json()).id;
+  }
+
   async function makeShareLink(onlyActive) {
     const days = onlyActive ? [activeDay()] : state.days;
+    if ($('#shareViewOnly').checked) { await makeViewLink(days); return; }
     $('#shareMsg').textContent = '링크 만드는 중…';
     let id = null;
     try { id = await storeShare(clone(days)); } catch (e) { console.warn('share store unavailable, using a self-contained link', e); }
@@ -2575,6 +2620,54 @@
     const what = id ? '일정과 조회한 경로' : '일정';
     try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 ${what} 링크를 복사했습니다. 메신저 등에 붙여 넣어 보내세요.`; }
     catch { msg.textContent = '아래 링크를 직접 복사하세요.'; }
+  }
+
+  async function makeViewLink(days) {
+    const msg = $('#shareMsg'), out = $('#shareOut');
+    msg.textContent = '링크 만드는 중…';
+    const payload = viewPayload(days);
+    let id = null;
+    try { id = await storeJson(payload); } catch (e) { console.warn('share store unavailable, packing the view into the link', e); }
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
+    const link = id ? `${base}#v=${id}` : `${base}#view=${await packJson(payload)}`;
+    out.value = link; out.hidden = false; out.select();
+    const missing = days.reduce((n, d) => n + Math.max(0, d.stops.length - 1), 0) - Object.keys(payload.routes).length;
+    const note = missing > 0 ? ` 경로를 아직 못 찾은 구간 ${missing}개는 받는 쪽에서도 비어 보입니다.` : '';
+    try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 보기 전용 링크를 복사했습니다.${note}`; }
+    catch { msg.textContent = `아래 링크를 직접 복사하세요.${note}`; }
+  }
+
+  // #v=<id> (stored on the worker) or #view=<packed>: show that itinerary read-only. The hash stays,
+  // so reloading shows it again; the visitor's own itinerary and cache in storage are left alone.
+  async function openViewLink() {
+    const k = /^#v=([A-Za-z0-9]{6,20})$/.exec(location.hash);
+    const m = /^#view=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (!k && !m) return false;
+    let data;
+    try {
+      if (k) {
+        if (!CFG.naviProxy) throw new Error('no store');
+        const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/share/${k[1]}`);
+        if (!res.ok) throw new Error(`${res.status}`);
+        data = await res.json();
+      } else data = await unpackShare(m[1]);
+    } catch { data = null; }
+    if (!data || !validState({ version: 1, days: data.days })) {
+      alert('보기 링크를 열 수 없습니다. 링크가 잘못됐거나 만료됐을 수 있습니다.');
+      history.replaceState(null, '', location.pathname + location.search);
+      return false;
+    }
+    VIEW = true;
+    document.body.classList.add('view-only');
+    $('#viewBanner').hidden = false;
+    state = { version: 1, activeDayId: data.days[0].id, days: data.days };
+    cache = {};
+    for (const [key, packed] of Object.entries(data.routes || {})) {
+      try { cache[key] = mapRoutes(packed, unpackRoute); } catch { /* skip a damaged entry */ }
+    }
+    for (const [ja, ko] of Object.entries(data.names || {})) if (!learned[ja]) learned[ja] = ko;
+    return true;
   }
 
   async function importShared() {
@@ -2669,8 +2762,10 @@
       state = state || { version: 1, activeDayId: null, days: [newDay(1, todayStr())] };
       saveState();
     }
-    importFromLink();
-    await importShared();
+    if (!(await openViewLink())) {
+      importFromLink();
+      await importShared();
+    }
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));
     if (S.googleKey) startGoogleMap();

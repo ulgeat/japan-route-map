@@ -1917,7 +1917,7 @@
       fitKey: day.id + (day.stops.length ? '' : ':empty'),
       onStop: (i) => {
         const rows = document.querySelectorAll('#itinerary .stop-row');
-        rows[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        revealInPanel(rows[i], true);
         showPlace(day.stops[i], i + 1);
       },
     });
@@ -1942,11 +1942,29 @@
     saveState(); render();
   }
 
+  // Scroll the itinerary panel (only) so el shows. scrollIntoView would also scroll the page, which on
+  // iPhone shifts the whole fixed layout. On a phone sheet that isn't full, the list doesn't scroll.
+  function revealInPanel(el, center = false) {
+    const panel = $('#panel');
+    if (!el || (isPhone() && sheetState !== 'full')) return;
+    const r = el.getBoundingClientRect(), pr = panel.getBoundingClientRect();
+    let dy = 0;
+    if (center) dy = r.top + r.height / 2 - (pr.top + pr.height / 2);
+    else if (r.bottom > pr.bottom) dy = r.bottom - pr.bottom + 12;
+    else if (r.top < pr.top) dy = r.top - pr.top - 12;
+    if (dy) panel.scrollBy({ top: dy, behavior: 'smooth' });
+  }
+  // undo any page scroll iOS leaves behind (keyboard, focus); the layout is fixed and never scrolls
+  function resetPageScroll() {
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+    document.scrollingElement && (document.scrollingElement.scrollTop = 0);
+  }
+
   function addStop(p) {
     rememberRecent(p);
     activeDay().stops.push(newStop(p));
     saveState(); render();
-    requestAnimationFrame(() => document.querySelector('#itinerary .stop-row:last-child')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    requestAnimationFrame(() => { revealInPanel(document.querySelector('#itinerary .stop-row:last-child')); resetPageScroll(); });
   }
 
   function setSearchMsg(text, err) {
@@ -2428,6 +2446,10 @@
     $('#importFile').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importJson(f); });
     $('#btnClearCache').addEventListener('click', clearCache);
     $('#searchForm').addEventListener('submit', onSearch);
+    // the keyboard closing (any text box) can leave the page scrolled on iPhone
+    document.addEventListener('focusout', () => setTimeout(() => { if (isPhone()) resetPageScroll(); }, 50));
+    window.visualViewport?.addEventListener('resize', () => { if (isPhone() && !document.activeElement?.matches('input, textarea')) resetPageScroll(); });
+    window.addEventListener('scroll', () => { if (isPhone() && !document.activeElement?.matches('input, textarea')) resetPageScroll(); });
     $('#searchInput').addEventListener('input', onSearchInput);
     $('#searchInput').addEventListener('focus', () => {
       if (!$('#searchInput').value.trim()) showRecent(); else if ($('#searchResults').hidden) onSearchInput();

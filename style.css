@@ -707,6 +707,8 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
    (labels and icons come out about the size of the Google Maps app) */
 @media (max-width: 599px) {
   #map { inset: auto; top: 0; left: 0; width: calc(100% / 0.9); height: calc(100% / 0.9); zoom: 0.9; }
+  .mapwrap { overflow: hidden; } /* the enlarged map must never show outside its box */
+  html, body { overscroll-behavior: none; }
 }
 
 /* ── search suggestions / recent places ── */

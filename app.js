@@ -1087,7 +1087,7 @@
     });
     return groups.map((g) => ({
       ...g,
-      label: g.nums.join('·'),
+      label: g.nums.join(', '), // a comma, not '·', which reads like a range (1-3) at pin size
       title: g.nums.map((n, k) => `${n}. ${g.names[k]}`).join('\n'),
       name: [...new Set(g.names)].join(' / '),
     }));
@@ -1221,7 +1221,7 @@
       pinGroups(model.stops).forEach((m) => {
         const g = mk('g', { class: 'pin-g', tabindex: 0 });
         const x = X(m.lng), y = Y(m.lat);
-        const half = Math.max(13, 4 + m.label.length * 3.6); // pill grows with "1·5·9"
+        const half = Math.max(13, 4 + m.label.length * 3.4); // pill grows with "1, 5, 9"
         const lbl = mk('text', { class: 'lbl', x: x + half + 5, y: y + 4 }); lbl.textContent = m.name;
         const c = mk('rect', { class: 'pin-c', x: x - half, y: y - 13, width: half * 2, height: 26, rx: 13 });
         const t = mk('text', { class: 'pin-t', x, y }); t.textContent = m.label;

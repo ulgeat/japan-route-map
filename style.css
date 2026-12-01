@@ -109,12 +109,32 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 .icon-btn:disabled { opacity: .25; cursor: default; }
 
 /* ── layout ────────────────────────────── */
-.layout { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--panel-w) 1fr; }
+.layout { flex: 1; min-height: 0; display: flex; overflow: hidden; }
 .panel {
-  overflow-y: auto; padding: 16px 20px 48px; background: var(--bg);
+  width: var(--panel-w); flex: none; overflow-y: auto; padding: 16px 20px 48px; background: var(--bg);
   border-right: 1px solid var(--border); scrollbar-gutter: stable;
+  transition: margin-left .38s cubic-bezier(.32, .72, 0, 1), visibility 0s;
 }
-.mapwrap { position: relative; min-height: 0; }
+/* Collapsed: the panel slides out to the left and the map takes the room. visibility flips only
+   after the slide so the panel's inputs drop out of the tab order without cutting the motion. */
+.layout.collapsed .panel {
+  margin-left: calc(-1 * var(--panel-w));
+  visibility: hidden;
+  transition: margin-left .38s cubic-bezier(.32, .72, 0, 1), visibility 0s .38s;
+}
+.mapwrap { position: relative; min-height: 0; flex: 1; min-width: 0; }
+.panel-toggle {
+  position: absolute; left: 0; top: 16px; z-index: 4; width: 24px; height: 52px; padding: 0;
+  display: grid; place-items: center; cursor: pointer; color: var(--text-2);
+  background: var(--surface); border: 1px solid var(--border); border-left: 0; border-radius: 0 10px 10px 0;
+  box-shadow: var(--shadow); transition: width .15s, color .15s;
+}
+.panel-toggle:hover { width: 28px; color: var(--text); }
+.panel-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .38s cubic-bezier(.32, .72, 0, 1); }
+.layout.collapsed .panel-toggle svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .panel, .layout.collapsed .panel, .panel-toggle svg { transition: none; }
+}
 #map { position: absolute; inset: 0; background: var(--map-bg); }
 .map-note {
   position: absolute; left: 12px; bottom: 12px; max-width: min(420px, calc(100% - 24px));
@@ -125,7 +145,9 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
   body { display: block; height: auto; }
   .topbar { padding: 10px 16px; }
   .topbar-actions { margin-left: -8px; width: calc(100% + 8px); }
-  .layout { display: flex; flex-direction: column; }
+  .layout { display: flex; flex-direction: column; overflow: visible; }
+  .panel-toggle { display: none; }
+  .layout.collapsed .panel { margin-left: 0; visibility: visible; }
   .layout > * { min-width: 0; width: 100%; }
   .stop-row .tcol, .leg-row .tcol { min-width: 0; }
   .row { grid-template-columns: 44px 28px minmax(0, 1fr); column-gap: 6px; }
@@ -363,3 +385,25 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .map-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; text-align: center; padding: 16px; }
 .leg-line.is-walk .tcol, .leg-line.is-drive .tcol { padding-top: 6px; }
 .leg-line.is-rail .tcol { padding-top: 11px; }
+
+/* candidate routes */
+.alts { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.alt {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px 0 7px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-2);
+  font-size: 12px; font-variant-numeric: tabular-nums; transition: border-color .12s, background .12s;
+}
+.alt:hover { border-color: var(--border-strong); color: var(--text); }
+.alt.on { border-color: var(--text); color: var(--text); box-shadow: inset 0 0 0 1px var(--text); }
+.alt-bars { display: inline-flex; gap: 2px; }
+.alt-bar { width: 4px; height: 14px; border-radius: 2px; }
+.alt-bar.walk { background: radial-gradient(circle, var(--walk) 1.5px, transparent 1.8px) center / 4px 5px repeat-y; }
+.alt-t { font-weight: 650; }
+.alt-x { color: var(--muted); }
+.alt-tag { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); }
+.alt-note { font-size: 11px; color: var(--muted); margin-left: 2px; }
+.leg-line.alts-line .leg-body { padding: 0 0 6px; }
+.settings label.check { flex-direction: row; align-items: flex-start; gap: 8px; }
+.settings label.check input { height: 16px; width: 16px; margin: 2px 0 0; flex: none; }
+.settings label.check span { color: var(--text); }
+.settings label.check em { display: block; margin: 2px 0 0; }

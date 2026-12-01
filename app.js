@@ -10,6 +10,7 @@
   const LS_SETTINGS = 'jrm:settings';
   const LS_QUOTA = 'jrm:quota';
   const NAVI_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
+  const NAVI_CANDIDATES = 5;
   const MIN = 60e3;
   const JST = 9 * 3600e3;
   const COLORS = { walk: '#6b7280', drive: '#2f3a4a', fail: '#a4a8b0', rail: '#5b7db1' };
@@ -17,7 +18,8 @@
   const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
   const DEFAULT_SETTINGS = {
     googleKey: '', mapId: '', rapidKey: '', rapidHost: NAVI_HOST, naviBase: '',
-    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, welcomeDismissed: false,
+    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true,
+    welcomeDismissed: false, panelCollapsed: false,
   };
 
   // ── small utils ──────────────────────────────────────────
@@ -171,7 +173,7 @@
   }
 
   // cache
-  const cacheKey = (mode, a, b) => `${mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 't5' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -235,6 +237,21 @@
     for (const f of it.shapes.features) {
       f.geometry.coordinates = f.geometry.coordinates.map(([lo, la]) => { const [y, x] = tf([la, lo]); return [x, y]; });
     }
+    // Second candidate: JR replaced by a Tokyo Metro line, 4 minutes slower, so the
+    // subway preference and the candidate picker can be tried without a key.
+    const alt = clone(it);
+    const late = (iso) => fmtIsoJst(parseIsoJst(iso) + 4 * MIN);
+    let after = false;
+    for (const s of alt.sections) {
+      if (s.transport?.color === '#9ACD32') {
+        Object.assign(s, { line_name: '東京メトロ日比谷線' });
+        Object.assign(s.transport, { name: '東京メトロ日比谷線', color: '#B5B5AC', company: { id: '00000075', name: '東京地下鉄' }, destination: { name: '中目黒' } });
+        s.to_time = late(s.to_time); s.time += 4; after = true;
+      } else if (after && s.from_time) { s.from_time = late(s.from_time); s.to_time = late(s.to_time); }
+    }
+    alt.summary.move.to_time = late(alt.summary.move.to_time); alt.summary.move.time += 4;
+    alt.shapes.features.forEach((f) => { if (f.properties.inline?.color === '#9ACD32') f.properties.inline.color = '#B5B5AC'; });
+    fx.items.push(alt);
     await sleep(350);
     return fx;
   }
@@ -298,28 +315,70 @@
   async function fetchNavitime(a, b, depMs) {
     const qs = new URLSearchParams({
       start: `${a.lat},${a.lng}`, goal: `${b.lat},${b.lng}`, start_time: fmtLocalIso(depMs),
-      limit: '1', shape: 'true', shape_color: 'railway_line', datum: 'wgs84', coord_unit: 'degree',
+      // Up to 5 candidates in one call (same quota cost as 1); the client picks one, see pickOption().
+      limit: String(NAVI_CANDIDATES), shape: 'true', shape_color: 'railway_line', datum: 'wgs84', coord_unit: 'degree',
     });
     if (S.walkSpeed) qs.set('walk_speed', S.walkSpeed);
     if (S.unuse) qs.set('unuse', S.unuse.trim());
     if (S.order && S.order !== 'time_optimized') qs.set('order', S.order);
 
     const json = MOCK ? await mockNavitime(a, b, depMs) : await naviGet('/route_transit', qs);
-    const item = json.items?.[0];
-    if (!item) throw new Error('NAVITIME: 경로를 찾지 못했습니다');
+    const items = json.items || [];
+    if (!items.length) throw new Error('NAVITIME: 경로를 찾지 못했습니다');
 
-    let shapes = item.shapes;
-    if (!hasFeatures(shapes) && !MOCK) {
-      // Fallback documented in CLAUDE.md: shape=true may be ignored on the RapidAPI edition.
-      try {
-        const q2 = new URLSearchParams(qs);
-        q2.delete('limit'); q2.delete('shape');
-        q2.set('format', 'geojson'); q2.set('options', 'transport_shape');
-        const sj = await naviGet('/shape_transit', q2);
-        shapes = sj.type === 'FeatureCollection' ? sj : sj.shapes || sj.items?.[0]?.shapes;
-      } catch (e) { console.warn('shape_transit failed', e); }
+    const options = [];
+    for (const [idx, item] of items.entries()) {
+      let shapes = item.shapes;
+      if (!hasFeatures(shapes) && !MOCK && idx === 0) {
+        // Fallback documented in CLAUDE.md: shape=true may be ignored on the RapidAPI edition.
+        try {
+          const q2 = new URLSearchParams(qs);
+          q2.delete('limit'); q2.delete('shape');
+          q2.set('format', 'geojson'); q2.set('options', 'transport_shape');
+          const sj = await naviGet('/shape_transit', q2);
+          shapes = sj.type === 'FeatureCollection' ? sj : sj.shapes || sj.items?.[0]?.shapes;
+        } catch (e) { console.warn('shape_transit failed', e); }
+      }
+      options.push(normalizeNavitime(item, shapes, a, b, depMs));
     }
-    return normalizeNavitime(item, shapes, a, b, depMs);
+    return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
+  }
+
+  // ── candidate choice ────────────────────────────────────
+  // NAVITIME has no operator filter, so "prefer Toei + Tokyo Metro" is done here: among candidates
+  // no more than SUBWAY_SLACK_MIN slower than the fastest, take the one with the largest share of
+  // riding minutes on those subways (a Tokyo Subway Ticket covers exactly these lines).
+  const SUBWAY_SLACK_MIN = 30;
+  const isSubwayStep = (s) => {
+    const t = `${s.line || ''} ${s.company || ''}`.normalize('NFKC');
+    return /東京メトロ|東京地下鉄/.test(t) || /都営(浅草|三田|新宿|大江戸)線/.test(t);
+  };
+  function subwayShare(route) {
+    const rails = route.steps.filter((s) => s.kind === 'rail');
+    // A walk-only candidate rides no subway at all; counting it as 100% would let it beat real
+    // subway routes when the user asked for transit.
+    if (!rails.length) return 0;
+    const total = rails.reduce((n, s) => n + (s.min || 1), 0);
+    return rails.filter(isSubwayStep).reduce((n, s) => n + (s.min || 1), 0) / total;
+  }
+  const routeSig = (route) => route.steps.filter((s) => s.kind === 'rail').map((s) => s.line).join('>') || 'walk';
+  function defaultOption(options) {
+    if (!S.subwayPref || options.length < 2) return 0;
+    const fastest = Math.min(...options.map((o) => o.durationMin ?? Infinity));
+    let best = 0, bestShare = -1;
+    options.forEach((o, i) => {
+      if ((o.durationMin ?? Infinity) > fastest + SUBWAY_SLACK_MIN) return;
+      const share = subwayShare(o);
+      if (share > bestShare + 1e-9) { best = i; bestShare = share; } // ties keep NAVITIME's order
+    });
+    return best;
+  }
+  function pickOption(options, pickedSig) {
+    if (pickedSig) {
+      const i = options.findIndex((o) => routeSig(o) === pickedSig);
+      if (i >= 0) return { idx: i, manual: true };
+    }
+    return { idx: defaultOption(options), manual: false };
   }
 
   function normalizeNavitime(item, shapes, a, b, depMs) {
@@ -606,8 +665,8 @@
   }
   function wayJk(dest) {
     if (!dest) return null;
-    const parts = jaShow(dest).replace(/\s*方面$/, '').split(/[·・,、]/).map((x) => x.trim()).filter(Boolean);
-    const kos = parts.map((p) => koOf(cleanName(p, 'station'), 'station'));
+    const parts = jaShow(dest).replace(/\s*方面$/, '').split(/[·・,、]/).map((x) => cleanName(x.trim(), 'station')).filter(Boolean);
+    const kos = parts.map((p) => koOf(p, 'station'));
     return kos.every(Boolean)
       ? h('span', null, `${kos.join('·')} 방면`, h('span', { class: 'ja' }, ` (${parts.join('·')})`))
       : h('span', null, `${parts.join('·')} 방면`);
@@ -636,7 +695,11 @@
   function resolveLeg(a, b, depMs) {
     const mode = effectiveMode(a, b);
     const key = cacheKey(mode, a, b);
-    const route = cache[key] || null;
+    const entry = cache[key] || null;
+    // Transit entries hold several candidates; b.routePick remembers the one the user chose.
+    const options = entry?.options || (entry ? [entry] : []);
+    const pick = options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
+    const route = options[pick.idx] || null;
     const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
     if (route && depMs != null) {
@@ -648,7 +711,7 @@
         arrMs = depMs + route.durationMin * MIN;
       }
     }
-    return { a, b, mode, key, route, status, depMs, arrMs, shiftMs, error: failures.get(key) || '' };
+    return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error: failures.get(key) || '' };
   }
 
   function computeSchedule(day) {
@@ -1075,6 +1138,32 @@
       h('div', { class: 'step-meta' }, `${MODE_LABEL[s.kind]} ${fmtDuration(s.min)}`, s.distanceM != null && ` · ${fmtDist(s.distanceM)}`));
   }
 
+  // Candidate routes as compact chips: line colours, time, transfers, and a "지하철" tag when the
+  // ride is all Toei / Tokyo Metro. The highlighted chip is the one drawn on the map.
+  function altChips(leg, b) {
+    if (leg.options.length < 2) return null;
+    const lineKo = (s) => { const n = cleanName(s.line, 'line'); return koOf(n, 'line') || n; };
+    return h('div', { class: 'alts', role: 'radiogroup', 'aria-label': '후보 경로' },
+      leg.options.map((o, i) => {
+        const rails = o.steps.filter((s) => s.kind === 'rail');
+        const on = i === leg.pick.idx;
+        return h('button', {
+          type: 'button', class: `alt${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on),
+          title: rails.map(lineKo).join(' → ') || '도보',
+          onclick: () => { b.routePick = routeSig(o); saveState(); render(); },
+        },
+        h('span', { class: 'alt-bars' }, rails.length
+          ? rails.map((s) => h('span', { class: 'alt-bar', style: `background:${s.color}` }))
+          : h('span', { class: 'alt-bar walk' })),
+        h('span', { class: 'alt-t' }, fmtDuration(o.durationMin)),
+        h('span', { class: 'alt-x' }, o.transfers ? `환승 ${o.transfers}` : '환승 없음'),
+        rails.length > 0 && subwayShare(o) === 1 && h('span', { class: 'alt-tag' }, '지하철'));
+      }),
+      leg.pick.manual
+        ? h('button', { type: 'button', class: 'linklike', title: '자동 선택으로 되돌리기', onclick: () => { delete b.routePick; saveState(); render(); } }, '자동 선택')
+        : h('span', { class: 'alt-note' }, S.subwayPref ? '지하철 우선 자동 선택' : '자동 선택'));
+  }
+
   function legRow(day, leg, i) {
     const b = day.stops[i];
     const r = leg.route;
@@ -1100,6 +1189,8 @@
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
+      const alts = altChips(leg, b);
+      if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));
       lines.push(legLine('foot', null, railPiece('link'), h('div', { class: 'leg-links' }, link, transitLink)));
     } else if (leg.status === 'fail') {
@@ -1235,7 +1326,10 @@
   // settings
   function openSettings() {
     const f = $('#settingsForm');
-    for (const el of f.elements) if (el.name && el.name in S) el.value = S[el.name] ?? '';
+    for (const el of f.elements) {
+      if (!el.name || !(el.name in S)) continue;
+      if (el.type === 'checkbox') el.checked = !!S[el.name]; else el.value = S[el.name] ?? '';
+    }
     $('#quotaInfo').textContent = quotaText();
     $('#settingsDlg').showModal();
   }
@@ -1243,7 +1337,10 @@
     const dlg = $('#settingsDlg');
     if (dlg.returnValue !== 'save') return;
     const prevKey = S.googleKey, prevMapId = S.mapId;
-    for (const el of $('#settingsForm').elements) if (el.name && el.name in S) S[el.name] = el.value.trim();
+    for (const el of $('#settingsForm').elements) {
+      if (!el.name || !(el.name in S)) continue;
+      S[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim();
+    }
     S.rapidHost = S.rapidHost || NAVI_HOST;
     S.autoWalkM = Number(S.autoWalkM) || 0;
     saveSettings();
@@ -1271,9 +1368,20 @@
   }
 
   // ── init ─────────────────────────────────────────────────
+  function applyPanel() {
+    const collapsed = !!S.panelCollapsed;
+    $('.layout').classList.toggle('collapsed', collapsed);
+    const t = $('#panelToggle');
+    t.setAttribute('aria-expanded', String(!collapsed));
+    t.title = collapsed ? '일정 펼치기' : '일정 접기';
+    t.setAttribute('aria-label', t.title);
+  }
+
   function bindUI() {
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
+    $('#panelToggle').addEventListener('click', () => { S.panelCollapsed = !S.panelCollapsed; saveSettings(); applyPanel(); });
+    applyPanel();
     $('#settingsDlg').addEventListener('close', onSettingsClose);
     $('#btnExport').addEventListener('click', exportJson);
     $('#btnImport').addEventListener('click', () => $('#importFile').click());

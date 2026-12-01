@@ -206,6 +206,8 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - `lang=ko`, `lang=en`은 RapidAPI 계약에서 막혀 있다(`400 bad usage on this contract : Multilingual`). 그래서 한국어 이름은 `names.js`(사전 + 가나 표기 규칙) → 일본어 위키백과 langlinks(`lllang=ko`, 키 불필요, CORS `origin=*`) → Places `searchText`(`languageCode: ko`, 역만) 순서로 만들고 `jrm:names`에 저장한다. Google Cloud Translation은 Demo Key에서 403이고, 번역기는 고유명사를 뜻으로 옮겨서 쓰지 않는다.
 - 같은 이름의 역은 위키백과 제목이 `神田駅 (東京都)` 형식이고 NAVITIME은 `神田(東京都)`로 준다.
 - 구간 운임이 0이면 같은 회사 다음 구간에 합산된 것(통과 운임)이다.
+- `limit`은 1–10, 한 번 호출로 후보 여러 개를 받는다(쿼터 1회). 회사·노선 지정 파라미터는 없어서 도에이·메트로 우선은 클라이언트에서 고른다(app.js `defaultOption`). 도보만 하는 후보도 섞여 온다.
+- 도에이 회사명은 `東京都交通局`, 방면 표기에 `押上〔スカイツリー前〕`처럼 〔〕 괄호를 쓴다.
 - headless Chrome에서 `--timeout` 모드는 외부 fetch 응답을 처리하지 않는 경우가 있다. 검증 스크린샷은 `--virtual-time-budget`을 쓴다.
 
 ---

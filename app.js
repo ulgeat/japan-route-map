@@ -1177,9 +1177,10 @@
   }
   // Two-letter symbols (JR "JY", private "KS") use a rounded square like JR East signs; one-letter
   // Metro / Toei symbols use the round mark.
+  // Always returns a mark (an empty ring when the symbol is unknown) so every ride's text starts
+  // at the same column.
   function lineMark(s) {
-    const sym = lineSymbol(s);
-    if (!sym) return null;
+    const sym = lineSymbol(s) || '';
     return h('span', { class: `lmark${sym.length > 1 ? ' sq' : ''}`, style: `--c:${s.color}`, 'aria-hidden': 'true' }, sym);
   }
   function stationBadge(no, color) {
@@ -1196,17 +1197,22 @@
       const meta = [`${s.min ?? '?'}분`];
       // 0 means the fare is counted on a later segment of the same operator (through fare)
       if (s.fare) meta.push(`IC ${fmtYen(s.fare)}`);
+      // [mark] | title / stations / details — the mark keeps its own column so wrapped lines
+      // line up under the title instead of under the mark.
       return legLine('step is-rail', time, railPiece('rail', s.color),
-        h('div', { class: 'step-title' }, lineMark(s), jk(s.line, 'line', null, 'line-name')),
-        // badge + station name stay together so a wrap never separates them
-        h('div', { class: 'step-stations' },
-          h('span', { class: 'st' }, stationBadge(s.fromNo, s.color), jk(s.from || leg.a.name, 'station', s.fromCoord)),
-          h('span', { class: 'st-arrow' }, '→'),
-          h('span', { class: 'st' }, stationBadge(s.toNo, s.color), jk(s.to || b.name, 'station', s.toCoord))),
-        h('div', { class: 'step-sub' },
-          meta.join(' · '),
-          s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
-          s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)));
+        h('div', { class: 'ride' },
+          lineMark(s),
+          h('div', { class: 'ride-text' },
+            h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name')),
+            // badge + station name stay together so a wrap never separates them
+            h('div', { class: 'step-stations' },
+              h('span', { class: 'st' }, stationBadge(s.fromNo, s.color), jk(s.from || leg.a.name, 'station', s.fromCoord)),
+              // the arrow travels with the arriving station when the line wraps
+              h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), stationBadge(s.toNo, s.color), jk(s.to || b.name, 'station', s.toCoord))),
+            h('div', { class: 'step-sub' },
+              meta.join(' · '),
+              s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
+              s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)))));
     }
     if (s.kind === 'walk') {
       return legLine('step is-walk', time, railPiece('walk'),

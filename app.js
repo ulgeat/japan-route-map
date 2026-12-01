@@ -2160,14 +2160,39 @@
   }
 
   // stopNo: set when the place is already in the itinerary (opened from a stop card or its pin)
+  const wikiPhotos = new Map(); // name → { src, page } | null
+  async function wikiPhoto(p) {
+    const name = String(p.name || '').trim();
+    if (!name || MOCK) return null;
+    if (wikiPhotos.has(name)) return wikiPhotos.get(name);
+    let out = null;
+    try {
+      const j = await fetchJson(`https://ko.wikipedia.org/w/api.php?${new URLSearchParams({
+        action: 'query', format: 'json', origin: '*', redirects: '1', prop: 'pageimages|coordinates',
+        piprop: 'thumbnail|name', pithumbsize: '800', titles: name,
+      })}`, {}, 'Wikipedia');
+      const pg = Object.values(j.query?.pages || {})[0];
+      const c = pg?.coordinates?.[0];
+      const near = c ? haversine({ lat: c.lat, lng: c.lon }, p) < 1500 : false;
+      // logos, maps and diagrams make poor photos
+      if (pg?.thumbnail?.source && near && !/logo|symbol|emblem|map|flag|\.svg/i.test(pg.pageimage || '')) {
+        out = { src: pg.thumbnail.source, page: `https://ko.wikipedia.org/wiki/${encodeURIComponent(pg.title)}` };
+      }
+    } catch (e) { console.warn('wiki photo failed', e); return null; }
+    wikiPhotos.set(name, out);
+    return out;
+  }
+
   async function showPlace(p, stopNo = null, prefetched = null) {
     if (isPhone()) setSheet('peek');
-    placeShown = { p, d: null, loading: true, stopNo };
+    const cur = placeShown = { p, d: null, loading: true, stopNo };
     renderPlaceCard();
     if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
     mapView?.clearCard?.();
-    try { placeShown.d = prefetched || await placeDetails(p); } catch (e) { console.warn(e); placeShown.error = e.message; }
-    if (placeShown?.p === p) { placeShown.loading = false; renderPlaceCard(); }
+    wikiPhoto(p).then((w) => { cur.wiki = w; if (placeShown === cur && w) renderPlaceCard(); });
+    try { cur.d = prefetched || await placeDetails(p); } catch (e) { console.warn(e); cur.error = e.message; }
+    cur.loading = false;
+    if (placeShown === cur) renderPlaceCard();
   }
   function closePlace() {
     placeShown = null;
@@ -2196,6 +2221,9 @@
       ? `https://places.googleapis.com/v1/${d.photos[0].name}/media?maxWidthPx=640&key=${encodeURIComponent(S.googleKey)}` : null;
     const body = collapsed ? null : h('div', { class: 'pc-body' },
       photo && h('img', { class: 'pc-photo', src: photo, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.remove() }),
+      !photo && placeShown.wiki && h('figure', { class: 'pc-fig' },
+        h('img', { class: 'pc-photo', src: placeShown.wiki.src, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.parentElement.remove() }),
+        h('figcaption', null, h('a', { href: placeShown.wiki.page, target: '_blank', rel: 'noopener' }, '사진: 위키백과'))),
       loading && h('div', { class: 'pc-loading' }, '정보 불러오는 중…'),
       d?.editorialSummary?.text && h('p', { class: 'pc-summary' }, d.editorialSummary.text),
       h('ul', { class: 'pc-facts' },

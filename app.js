@@ -668,14 +668,18 @@
   async function startGoogleMap() {
     try {
       await loadGoogleMaps();
+      // Tear down the SVG preview first: both views render into the same #map element.
+      mapView?.destroy();
+      mapView = null;
       const v = new GoogleMapView($('#map'));
       await v.init();
-      mapView?.destroy();
       mapView = v;
       showMapNote('');
       render();
     } catch (e) {
+      if (!mapView) mapView = new SvgMapView($('#map'));
       showMapNote(`${e.message} 아래는 간이 미리보기입니다.`);
+      render();
     }
   }
 
@@ -753,7 +757,7 @@
     const stat = (label, value, unit) => h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, label),
       h('div', { class: 'stat-value' }, value, unit && h('small', null, unit)));
 
-    $('#dayHeader').replaceChildren(
+    $('#dayHeader').replaceChildren(...[
       h('input', { class: 'day-title', value: day.title, 'data-fk': 'day-title', 'aria-label': '일정 이름', oninput: set('title') }),
       h('div', { class: 'day-fields' },
         h('label', { class: 'field' }, '날짜', h('input', { type: 'date', value: day.date || '', 'data-fk': 'day-date', onchange: set('date', true) })),
@@ -764,7 +768,8 @@
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
         stat('운임', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
-        stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.dep != null ? fmtHM(last.dep) : '?', failed ? '구간' : '')));
+        stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.dep != null ? fmtHM(last.dep) : '?', failed ? '구간' : '')),
+    ].filter(Boolean));
   }
 
   function renderItinerary(day, sched) {

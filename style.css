@@ -89,6 +89,7 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
   height: 32px; padding: 0 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
   border: 1px solid var(--border-strong); background: var(--surface); font-size: 13px; font-weight: 500;
   transition: background .12s, border-color .12s;
+  text-decoration: none; color: inherit;
 }
 .btn:hover { background: var(--surface-2); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }

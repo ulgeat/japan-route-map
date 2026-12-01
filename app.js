@@ -135,7 +135,7 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10)\|/.test(k)) continue; // superseded by 'tall' entries (all candidates kept)
+      if (/^(transit|t5|t10|tall)\|/.test(k)) continue; // superseded by 'tw' entries (all candidates + walk variants)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -206,7 +206,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tall' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -379,8 +379,72 @@
       }
       options.push(normalizeNavitime(item, shapes, a, b, depMs));
     }
-    // every candidate NAVITIME returns is kept and shown, none merged or hidden
+    // every candidate NAVITIME returns is kept and shown, none merged or hidden; walk variants are added
+    try { options.push(...(await walkVariants(options, b))); } catch (e) { console.warn('walk variants failed', e); }
     return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
+  }
+
+  // NAVITIME never offers "stay on the Skyliner to Keisei-Ueno and walk 10 minutes": it always adds a
+  // one-stop subway hop instead. Google Maps does offer it, so build those candidates here: for any
+  // candidate whose remaining rides after some station are short (≤ WALKVAR_REST_MIN) and whose goal is
+  // within WALKVAR_MAX_M of that station, make a copy that gets off there and walks (walking route
+  // from Google, or an estimate without a key). At most WALKVAR_MAX per leg.
+  const WALKVAR_REST_MIN = 12, WALKVAR_MAX_M = 1600, WALKVAR_MAX = 3;
+  async function walkVariants(options, goal) {
+    const out = [], seen = new Set();
+    for (const o of options) {
+      const rideIdx = o.steps.map((x, i) => (x.kind === 'rail' ? i : -1)).filter((i) => i >= 0);
+      for (let r = 0; r < rideIdx.length - 1 && out.length < WALKVAR_MAX; r++) {
+        const at = o.steps[rideIdx[r]];
+        const rest = rideIdx.slice(r + 1).reduce((n, i) => n + (o.steps[i].min || 0), 0);
+        if (rest > WALKVAR_REST_MIN || !at.toCoord || !at.arr) continue;
+        const from = { lat: at.toCoord[0], lng: at.toCoord[1] };
+        if (haversine(from, goal) > WALKVAR_MAX_M) continue;
+        const kept = o.steps.slice(0, rideIdx[r] + 1);
+        const sig = kept.filter((x) => x.kind === 'rail').map((x) => `${x.line}@${x.from}>${x.to}`).join('|');
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        const walk = await walkLeg(from, goal);
+        const arrMs = parseIsoJst(at.arr) + walk.min * MIN;
+        const rides = kept.filter((x) => x.kind === 'rail');
+        // a ride priced 0 is paid on a later segment we dropped, so the total is unknown then
+        const fare = rides.some((x) => x.fare === 0 || x.fare == null) ? null
+          : rides.reduce((n, x) => n + x.fare + (x.surcharge || 0), 0);
+        // shapes up to the station where we get off: the path whose end is nearest to it
+        let cut = 0, bestD = Infinity;
+        o.paths.forEach((p, i) => {
+          const end = p.coords.at(-1);
+          const d = haversine({ lat: end[0], lng: end[1] }, from);
+          if (d < bestD) { bestD = d; cut = i; }
+        });
+        out.push({
+          ...o,
+          viaWalk: true,
+          arr: fmtIsoJst(arrMs),
+          durationMin: Math.round((arrMs - parseIsoJst(o.dep)) / MIN),
+          transfers: Math.max(0, rides.length - 1),
+          fare, fareTicket: null,
+          distanceM: null,
+          steps: [...kept, {
+            kind: 'walk', line: '도보', from: at.to, to: null, gateway: '', dep: at.arr, arr: fmtIsoJst(arrMs),
+            min: walk.min, distanceM: walk.distanceM,
+          }],
+          paths: [...o.paths.slice(0, cut + 1), { coords: walk.coords, color: COLORS.walk, style: 'dashed' }],
+        });
+      }
+      if (out.length >= WALKVAR_MAX) break;
+    }
+    return out;
+  }
+  async function walkLeg(from, to) {
+    if (!MOCK && S.googleKey) {
+      try {
+        const r = await fetchGoogleRoute(from, to, 'walk');
+        return { min: r.durationMin, distanceM: r.distanceM, coords: r.paths[0].coords };
+      } catch (e) { console.warn('walk leg via Google failed, estimating', e); }
+    }
+    const m = haversine(from, to) * 1.3; // street detour over straight line, at 80 m/min
+    return { min: Math.max(1, Math.round(m / 80)), distanceM: Math.round(m), coords: [[from.lat, from.lng], [to.lat, to.lng]] };
   }
 
   // ── candidate choice ────────────────────────────────────
@@ -1373,6 +1437,7 @@
       if (cheap != null && o.fare === cheap) tags.push('가장 저렴');
       if (hasRail(o) && subwayShare(o) === 1) tags.push('지하철만');
       if (!hasRail(o)) tags.push('도보만');
+      if (o.viaWalk) tags.push('걸어서 연결');
       return tags;
     });
   }

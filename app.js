@@ -380,8 +380,54 @@
       options.push(normalizeNavitime(item, shapes, a, b, depMs));
     }
     // every candidate NAVITIME returns is kept and shown, none merged or hidden; walk variants are added
+    if (!MOCK) {
+      try { options.push(...(await terminalRuns(options, a, b, depMs, qs))); } catch (e) { console.warn('terminal runs failed', e); }
+    }
     try { options.push(...(await walkVariants(options, b))); } catch (e) { console.warn('walk variants failed', e); }
     return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
+  }
+
+  // The Skyliner runs on to Keisei-Ueno, but for many Tokyo goals NAVITIME only offers getting off at
+  // Nippori and changing to JR. When some candidate rides one of these lines but none rides it to the
+  // terminal, ask NAVITIME once more with the terminal as the goal and walk the rest (Google walking route).
+  const TERMINALS = [
+    { re: /スカイライナー|京成本線|京成成田スカイアクセス線/, name: '京成上野', lat: 35.71137, lng: 139.77357 },
+  ];
+  async function terminalRuns(options, a, goal, depMs, qs) {
+    const out = [];
+    const rides = options.flatMap((o) => o.steps.filter((x) => x.kind === 'rail'));
+    for (const t of TERMINALS) {
+      const onLine = rides.filter((x) => t.re.test(String(x.line).normalize('NFKC')));
+      if (!onLine.length) continue;
+      if (onLine.some((x) => String(x.to || '').normalize('NFKC').startsWith(t.name))) continue; // already there
+      if (haversine(t, goal) > WALKVAR_MAX_M) continue;
+      const q = new URLSearchParams(qs);
+      q.set('goal', `${t.lat},${t.lng}`);
+      q.set('limit', '3');
+      const json = await naviGet('/route_transit', q);
+      for (const item of json.items || []) {
+        const r = normalizeNavitime(item, item.shapes, a, t, depMs);
+        if (!r.steps.some((x) => x.kind === 'rail' && t.re.test(String(x.line).normalize('NFKC')))) continue;
+        const walk = await walkLeg(t, goal);
+        const arrMs = parseIsoJst(r.arr) + walk.min * MIN;
+        const last = r.steps.filter((x) => x.kind === 'rail').at(-1);
+        out.push({
+          ...r,
+          viaWalk: true,
+          arr: fmtIsoJst(arrMs),
+          durationMin: Math.round((arrMs - parseIsoJst(r.dep)) / MIN),
+          distanceM: null,
+          // the response's own last walk ends at the terminal point; replace it with the walk to the goal
+          steps: [...r.steps.filter((x, i, all) => !(i === all.length - 1 && x.kind === 'walk')), {
+            kind: 'walk', line: '도보', from: last?.to || t.name, to: null, gateway: '', dep: r.arr, arr: fmtIsoJst(arrMs),
+            min: walk.min, distanceM: walk.distanceM,
+          }],
+          paths: [...r.paths, { coords: walk.coords, color: COLORS.walk, style: 'dashed' }],
+        });
+        break; // one terminal run per line is enough
+      }
+    }
+    return out;
   }
 
   // NAVITIME never offers "stay on the Skyliner to Keisei-Ueno and walk": it always adds a subway hop

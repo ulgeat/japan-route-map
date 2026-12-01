@@ -609,3 +609,9 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .map-day[aria-pressed="true"] .tab-date { color: inherit; opacity: .75; }
 @media (max-width: 1000px) { .map-days { top: 64px; left: 40px; right: auto; max-width: calc(100% - 52px); } }
 .map-day .tab-date { margin-left: 5px; font-weight: 400; }
+
+/* day tabs wrap onto more lines instead of scrolling sideways (a hidden scrollbar left later days unreachable) */
+.tabs-row { align-items: flex-start; }
+.tabs { flex-wrap: wrap; overflow: visible; }
+.map-days { flex-wrap: wrap; overflow: visible; justify-content: flex-end; max-width: min(560px, calc(100% - 470px)); }
+@media (max-width: 1000px) { .map-days { justify-content: flex-start; max-width: calc(100% - 52px); } }

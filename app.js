@@ -195,7 +195,7 @@
   function newStop(p) {
     return {
       id: uid('s'), name: p.name, placeId: p.placeId || '', lat: round5(p.lat), lng: round5(p.lng),
-      address: p.address || '', stayMin: p.stayMin ?? 60, note: '', legMode: p.legMode || 'auto',
+      address: p.address || '', stayMin: p.stayMin ?? 60, note: '', legMode: p.legMode || 'walk', // new stops default to walking; change per leg in the card
     };
   }
   function validState(s) {

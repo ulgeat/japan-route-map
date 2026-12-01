@@ -703,8 +703,8 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   .map-search .search input { height: 44px; padding: 0 12px 0 34px; font-size: 16px; } /* 16px: no iOS zoom on focus */
 }
 
-/* phone: Google Maps JS has no label-size option, so draw the map larger and zoom it down to 80%
+/* phone: Google Maps JS has no label-size option, so draw the map larger and zoom it down to 90%
    (labels and icons come out about the size of the Google Maps app) */
 @media (max-width: 599px) {
-  #map { inset: auto; top: 0; left: 0; width: 125%; height: 125%; zoom: 0.8; }
+  #map { inset: auto; top: 0; left: 0; width: calc(100% / 0.9); height: calc(100% / 0.9); zoom: 0.9; }
 }

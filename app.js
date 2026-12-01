@@ -1275,6 +1275,8 @@
     const ae = document.activeElement;
     const fk = ae?.dataset?.fk;
     const sel = fk && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
+    // hour/minute boxes apply only when left, so keep what is being typed in them across the rebuild
+    const typing = ae?.closest?.('.hm-wrap') ? [...ae.closest('.hm-wrap').querySelectorAll('input.hm')].map((i) => [i.dataset.fk, i.value]) : [];
 
     renderTabs();
     renderWelcome();
@@ -1284,6 +1286,7 @@
 
     if (fk) {
       const el = document.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+      for (const [k, v] of typing) { const box = document.querySelector(`[data-fk="${CSS.escape(k)}"]`); if (box) box.value = v; }
       if (el) { el.focus(); if (sel) try { el.setSelectionRange(...sel); } catch { /* number inputs */ } }
     }
     ensureRoutes(day, sched);
@@ -1316,6 +1319,63 @@
         h('button', { type: 'button', class: 'btn ghost small', onclick: () => { S.welcomeDismissed = true; saveSettings(); render(); } }, '닫기'))));
   }
 
+  // Hour and minute typed in separate boxes: [10] 시 [30] 분. Two digits in the hour box move on to
+  // the minutes; ↑/↓ step by 1 hour or 5 minutes; Enter or leaving both boxes applies. An empty
+  // minute box means :00. With allowEmpty, clearing both boxes returns '' (automatic departure).
+  // Out-of-range values (25시, 70분) are rejected and the old value comes back.
+  function timeInput({ value, fk, label, allowEmpty = false, onValue }) {
+    const [h0, m0] = value ? value.split(':') : ['', ''];
+    const box = (part, init) => h('input', {
+      class: `hm hm-${part}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: 2, spellcheck: 'false',
+      value: init, placeholder: part === 'h' ? '시' : '분', 'data-fk': `${fk}-${part}`,
+      'aria-label': `${label} ${part === 'h' ? '시 (0–23)' : '분 (0–59)'}`,
+    });
+    const hh = box('h', h0), mm = box('m', m0);
+    const wrap = h('span', { class: 'hm-wrap', title: `${label}: 시와 분을 따로 입력 (↑↓로 조절)` },
+      hh, h('span', { class: 'hm-unit' }, '시'), mm, h('span', { class: 'hm-unit' }, '분'));
+
+    const reject = () => {
+      hh.value = h0; mm.value = m0;
+      wrap.classList.add('bad');
+      setTimeout(() => wrap.classList.remove('bad'), 1200);
+    };
+    const commit = () => {
+      const hs = hh.value.trim(), ms = mm.value.trim();
+      if (!hs && !ms) { if (allowEmpty) { if (value) onValue(''); } else reject(); return; }
+      const H = Number(hs), M = ms ? Number(ms) : 0;
+      if (!/^\d{1,2}$/.test(hs) || (ms && !/^\d{1,2}$/.test(ms)) || H > 23 || M > 59) { reject(); return; }
+      const v = `${pad(H)}:${pad(M)}`;
+      hh.value = pad(H); mm.value = pad(M);
+      if (v !== value) onValue(v);
+    };
+    // apply only when focus leaves the pair, not when moving from hour to minute
+    const onBlur = () => setTimeout(() => { if (!wrap.contains(document.activeElement)) commit(); }, 0);
+    const step = (el, d, max) => {
+      const n = el.value.trim() === '' ? 0 : Number(el.value);
+      if (Number.isNaN(n)) return;
+      el.value = pad((((n + d) % (max + 1)) + (max + 1)) % (max + 1));
+    };
+    for (const el of [hh, mm]) {
+      el.addEventListener('focus', () => el.select());
+      el.addEventListener('blur', onBlur);
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
+        else if (e.key === 'Escape') { hh.value = h0; mm.value = m0; el.blur(); }
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const up = e.key === 'ArrowUp' ? 1 : -1;
+          if (el === hh) step(hh, up, 23); else step(mm, up * 5, 59);
+        } else if (e.key === 'Backspace' && el === mm && mm.value === '') { hh.focus(); }
+      });
+    }
+    hh.addEventListener('input', () => {
+      hh.value = hh.value.replace(/\D/g, '');
+      if (hh.value.length === 2 || Number(hh.value) > 2) mm.focus(); // "3" can only be 3시
+    });
+    mm.addEventListener('input', () => { mm.value = mm.value.replace(/\D/g, ''); });
+    return wrap;
+  }
+
   function timeEl(ms, day, cls) {
     if (ms == null) return h('span', { class: `${cls} t-unknown` }, '?');
     const dayOff = day.date ? Math.floor((ms - jstMs(day.date, '00:00')) / 86400e3) : 0;
@@ -1337,7 +1397,10 @@
       h('input', { class: 'day-title', value: day.title, 'data-fk': 'day-title', 'aria-label': '일정 이름', oninput: set('title') }),
       h('div', { class: 'day-fields' },
         h('label', { class: 'field' }, '날짜', h('input', { type: 'date', value: day.date || '', 'data-fk': 'day-date', onchange: set('date', true) })),
-        h('label', { class: 'field' }, '시작', h('input', { type: 'time', value: day.startTime || '', 'data-fk': 'day-start', onchange: set('startTime', true) })),
+        h('label', { class: 'field' }, '시작', timeInput({
+          value: day.startTime || '', fk: 'day-start', label: '시작 시각',
+          onValue: (v) => { day.startTime = v; saveState(); render(); },
+        })),
         h('span', { class: 'spacer' }),
         state.days.length > 1 && h('button', { type: 'button', class: 'icon-btn del', title: '이 날짜 삭제', 'aria-label': '이 날짜 삭제', onclick: deleteDay }, icon('trash'))),
       day.stops.length > 1 && h('div', { class: 'day-stats' },
@@ -1372,9 +1435,9 @@
     const depField = !last && h('div', { class: 'stop-fields' },
       h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각. 지우면 자동 계산' : '자동 계산(도착 + 1시간). 시각을 고르면 고정, 지우면 다시 자동' },
         h('span', { class: 'dep-label' }, '출발'),
-        h('input', {
-          type: 'time', value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), 'data-fk': `dep-${s.id}`, 'aria-label': '출발 시각',
-          onchange: (e) => { s.depTime = e.target.value; saveState(); render(); },
+        timeInput({
+          value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), fk: `dep-${s.id}`, label: '출발 시각', allowEmpty: true,
+          onValue: (v) => { s.depTime = v; saveState(); render(); },
         })),
       t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`));
     return h('li', { class: 'row stop-row' },

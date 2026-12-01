@@ -512,3 +512,14 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .mode-ico svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 /* a place visited more than once: one pill-shaped pin with every visit number */
 .pin.wide { width: auto; min-width: 28px; padding: 0 8px; border-radius: 14px; white-space: nowrap; }
+/* hour / minute boxes */
+.hm-wrap { display: inline-flex; align-items: center; gap: 2px; border-radius: 5px; }
+.hm-wrap.bad { box-shadow: 0 0 0 2px var(--accent); }
+.hm-wrap input.hm {
+  width: 2.1em; padding: 0 2px; text-align: center; font-variant-numeric: tabular-nums;
+  border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: transparent; color: var(--text);
+}
+.hm-wrap input.hm:focus { outline: none; border-bottom-color: var(--text); }
+.hm-wrap input.hm::placeholder { color: var(--muted); }
+.hm-unit { font-size: 12px; color: var(--muted); margin-right: 3px; }
+.dep.auto .hm-wrap input.hm { color: var(--muted); }

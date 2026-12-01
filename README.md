@@ -65,6 +65,15 @@ python -m http.server 8000
 - 도쿄메트로 데이터는 ODPT 개발자 가입 후 키가 있어야 받을 수 있어 아직 들어 있지 않습니다.
 - 일본 공휴일은 구분하지 않습니다(평일 공휴일에도 평일 시간표).
 
+## 공유 키: 누가 열어도 사이트 주인의 API로 동작
+
+방문자가 키를 넣지 않아도 동작하도록 `config.js`에 사이트 공용 설정이 있습니다. 방문자가 설정에 자기 키를 넣으면 그쪽이 우선입니다.
+
+- `googleKey`: Google 지도·장소·경로용 키. 브라우저용 지도 키는 페이지에 공개되는 것을 전제로 합니다. 결제가 연결된 키라면 Google Cloud 콘솔에서 웹사이트 제한(`https://ulgeat.github.io/*`, `http://localhost:*/*`)과 API 제한을 꼭 거세요. 지금 쓰는 Maps Demo Key는 제한 설정이 없지만 하루 한도만 있고 결제가 없습니다.
+- `naviProxy`: NAVITIME 중계 서버(Cloudflare Worker) 주소. RapidAPI 키는 페이지에 넣지 않고 Worker 비밀값 `RAPIDAPI_KEY`(Production)에만 둡니다. 코드는 `worker/navitime-proxy.js`이며, 이 사이트와 localhost에서 온 `route_transit`·`shape_transit` 요청만 전달하고 다른 출처는 403으로 거부합니다.
+
+Worker를 다시 배포하려면: Cloudflare 대시보드 → Workers & Pages → jrm-navitime → Edit code에 `worker/navitime-proxy.js` 내용을 붙여 넣고 Deploy.
+
 ## 알아 둘 한계
 
 - **시각은 추정입니다.** RapidAPI 버전 NAVITIME은 실제 시간표가 아니라 NAVITIME이 산출한 추정 시간으로 검색합니다. 지연·운휴도 반영하지 않습니다. 실제 출발 시각은 구간마다 있는 **Google 지도에서 열기** 링크로 확인하세요.

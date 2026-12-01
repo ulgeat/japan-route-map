@@ -135,7 +135,7 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5)\|/.test(k)) continue; // superseded by 't10' entries
+      if (/^(transit|t5|t10)\|/.test(k)) continue; // superseded by 'tall' entries (all candidates kept)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -206,7 +206,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 't10' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tall' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -379,10 +379,7 @@
       }
       options.push(normalizeNavitime(item, shapes, a, b, depMs));
     }
-    const seen = new Set();
-    const unique = options.filter((o) => { const k = routeSig(o); if (seen.has(k)) return false; seen.add(k); return true; });
-    options.length = 0;
-    options.push(...unique);
+    // every candidate NAVITIME returns is kept and shown, none merged or hidden
     return { provider: 'navitime', requestedDep: fmtLocalIso(depMs), options };
   }
 
@@ -405,10 +402,10 @@
     const total = rails.reduce((n, s) => n + (s.min || 1), 0);
     return rails.filter(isSubwayStep).reduce((n, s) => n + (s.min || 1), 0) / total;
   }
-  // Identity of a candidate: each ride's line plus where it boards and alights. Two candidates on the
-  // same line from different stations are different routes; the same rides on a later train are not.
-  const routeSig = (route) => route.steps.filter((s) => s.kind === 'rail')
-    .map((s) => `${s.line}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk';
+  // Identity of a candidate (remembers the user's pick): each ride's line, where it boards and alights,
+  // and the total time, so candidates that share lines but differ in timing stay separately selectable.
+  const routeSig = (route) => (route.steps.filter((s) => s.kind === 'rail')
+    .map((s) => `${s.line}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk') + `#${route.durationMin ?? ''}`;
   function defaultOption(options) {
     if (!S.subwayPref || options.length < 2) return 0;
     const fastest = Math.min(...options.map((o) => o.durationMin ?? Infinity));
@@ -1128,20 +1125,14 @@
     };
     const del = () => { day.stops.splice(i, 1); saveState(); render(); };
     const last = i === n - 1;
-    const stayMin = t.arr != null && t.dep != null ? Math.round((t.dep - t.arr) / MIN) : null;
     const depField = !last && h('div', { class: 'stop-fields' },
-      h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각' : '자동: 도착 + 1시간. 시각을 고르면 고정됩니다' },
+      h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각. 지우면 자동 계산' : '자동 계산(도착 + 1시간). 시각을 고르면 고정, 지우면 다시 자동' },
         h('span', { class: 'dep-label' }, '출발'),
         h('input', {
           type: 'time', value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), 'data-fk': `dep-${s.id}`, 'aria-label': '출발 시각',
           onchange: (e) => { s.depTime = e.target.value; saveState(); render(); },
         })),
-      s.depTime
-        ? h('button', { type: 'button', class: 'linklike small', title: '자동 계산으로 되돌리기', onclick: () => { s.depTime = ''; saveState(); render(); } }, '자동으로')
-        : h('span', { class: 'dep-hint' }, '자동'),
-      t.late > 0
-        ? h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`)
-        : stayMin != null && h('span', { class: 'dep-hint' }, `${fmtDuration(stayMin)} 머묾`));
+      t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`));
     return h('li', { class: 'row stop-row' },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
@@ -1315,7 +1306,6 @@
   // results — line-colour pills, depart–arrive, transfers, walking, fare, and badges (가장 빠름 …).
   // Hovering or focusing a row previews that candidate on the map.
   const openAlts = new Set();   // leg keys whose candidate list is open (session only)
-  const openAllAlts = new Set(); // leg keys showing every candidate, not just the first five
   let preview = null;           // { key, idx } candidate drawn on the map while hovered
   let lastDrawn = null;         // { day, sched } so a hover can redraw the map without a full render
 
@@ -1378,8 +1368,6 @@
     if (!open) return h('div', { class: 'alts' }, toggle);
 
     const badges = optionBadges(leg.options);
-    const SHOW_FIRST = 5;
-    const showAll = openAllAlts.has(leg.key) || leg.pick.idx >= SHOW_FIRST;
     const rows = leg.options.map((o, i) => {
       const rails = o.steps.filter((s) => s.kind === 'rail');
       const walkMin = o.steps.filter((s) => s.kind === 'walk').reduce((t, s) => t + (s.min || 0), 0);
@@ -1416,11 +1404,7 @@
       h('div', { class: 'opt-dur' }, String(Math.round(o.durationMin ?? 0)), h('small', null, '분')));
     });
     return h('div', { class: 'alts open' }, toggle,
-      h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' },
-        showAll ? rows : rows.slice(0, SHOW_FIRST),
-        !showAll && rows.length > SHOW_FIRST && h('li', { class: 'opts-more' },
-          h('button', { type: 'button', class: 'linklike', onclick: () => { openAllAlts.add(leg.key); render(); } },
-            `후보 ${rows.length - SHOW_FIRST}개 더 보기`))),
+      h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' }, rows),
       leg.pick.manual && h('button', {
         type: 'button', class: 'linklike',
         onclick: () => { delete b.routePick; openAlts.delete(leg.key); saveState(); render(); },

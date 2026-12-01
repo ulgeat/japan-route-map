@@ -1822,6 +1822,7 @@
       if (el.type === 'checkbox') el.checked = !!S[el.name]; else el.value = S[el.name] ?? '';
     }
     $('#quotaInfo').textContent = quotaText();
+    $('#appVer').textContent = SELF_VERSION ? `버전 ${SELF_VERSION}` : '';
     $('#transferMsg').textContent = '';
     $('#transferOut').hidden = true;
     $('#settingsDlg').showModal();

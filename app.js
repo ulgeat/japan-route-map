@@ -1177,16 +1177,65 @@
   }
   // Two-letter symbols (JR "JY", private "KS") use a rounded square like JR East signs; one-letter
   // Metro / Toei symbols use the round mark.
+  // Official line symbols (public domain, from Wikimedia Commons) live in icons/lines/, see CREDITS.md
+  // there. A symbol letter alone is ambiguous across operators (Osaka Metro also uses "M"), so the
+  // operator has to match too.
+  const LINE_ICON_SETS = [
+    { re: /東京メトロ|東京地下鉄/, prefix: 'metro', syms: ['G', 'M', 'H', 'T', 'C', 'Y', 'Z', 'N', 'F'] },
+    { re: /都営|東京都交通局/, prefix: 'toei', syms: ['A', 'I', 'S', 'E'] },
+    { re: /^JR|JR東日本/, prefix: 'jr', syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'] },
+    { re: /京成/, prefix: 'keisei', syms: ['KS'] },
+    { re: /京急|京浜急行/, prefix: 'keikyu', syms: ['KK'] },
+    { re: /京王/, prefix: 'keio', syms: ['KO'] },
+    { re: /東武/, prefix: 'tobu', syms: ['TS', 'TI', 'TN', 'TJ', 'TD'] },
+  ];
+  function lineIcon(s) {
+    const sym = lineSymbol(s);
+    if (!sym) return null;
+    const who = `${s.line || ''} ${s.company || ''}`.normalize('NFKC');
+    const set = LINE_ICON_SETS.find((x) => x.re.test(who) && x.syms.includes(sym));
+    return set ? `icons/lines/${set.prefix}-${sym}.svg` : null;
+  }
+
+  // Station-number signs that exist on Commons as one file per station ("Tokyo Metro station G-19.svg").
+  // Toei, JR and Keisei have none there, so they keep the drawn badge.
+  const STATION_ICON_SETS = [
+    { re: /東京メトロ|東京地下鉄/, name: 'Tokyo Metro station' },
+    { re: /東武/, name: 'Tobu station' },
+    { re: /京王/, name: 'Keio station' },
+    { re: /小田急/, name: 'Odakyu station' },
+  ];
+  const commonsFile = (file, px) => `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file.replace(/ /g, '_'))}?width=${px}`;
+
+  // An <img> that swaps itself for the drawn fallback if the file can't be loaded.
+  function iconOr(src, alt, cls, fallback) {
+    return h('img', {
+      class: cls, src, alt, title: alt, loading: 'lazy', decoding: 'async',
+      onerror: (e) => e.currentTarget.replaceWith(fallback()),
+    });
+  }
+
   // Always returns a mark (an empty ring when the symbol is unknown) so every ride's text starts
   // at the same column.
-  function lineMark(s) {
+  function drawnMark(s) {
     const sym = lineSymbol(s) || '';
     return h('span', { class: `lmark${sym.length > 1 ? ' sq' : ''}`, style: `--c:${s.color}`, 'aria-hidden': 'true' }, sym);
   }
-  function stationBadge(no, color) {
-    if (!no) return null;
+  function lineMark(s) {
+    const src = lineIcon(s);
+    return src ? iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s)) : drawnMark(s);
+  }
+  function drawnBadge(no, color) {
     return h('span', { class: `stno${no.s.length > 1 ? ' sq' : ''}`, style: `--c:${color}`, title: `역 번호 ${no.s}${no.n}` },
       h('span', { class: 'stno-s' }, no.s), h('span', { class: 'stno-n' }, no.n));
+  }
+  function stationBadge(no, color, s) {
+    if (!no) return null;
+    const who = `${s?.line || ''} ${s?.company || ''}`.normalize('NFKC');
+    const set = STATION_ICON_SETS.find((x) => x.re.test(who));
+    return set
+      ? iconOr(commonsFile(`${set.name} ${no.s}-${no.n}.svg`, 48), `역 번호 ${no.s}${no.n}`, 'stno-img', () => drawnBadge(no, color))
+      : drawnBadge(no, color);
   }
 
   function stepLine(leg, s, b) {
@@ -1197,18 +1246,17 @@
       const meta = [`${s.min ?? '?'}분`];
       // 0 means the fare is counted on a later segment of the same operator (through fare)
       if (s.fare) meta.push(`IC ${fmtYen(s.fare)}`);
-      // [mark] | title / stations / details — the mark keeps its own column so wrapped lines
-      // line up under the title instead of under the mark.
-      return legLine('step is-rail', time, railPiece('rail', s.color),
+      // The line mark sits in the time column, just left of the coloured rail (as Google Maps does),
+      // so the title, stations and details all start at the same x on the right.
+      return legLine('step is-rail', h('div', { class: 't-ride' }, time, lineMark(s)), railPiece('rail', s.color),
         h('div', { class: 'ride' },
-          lineMark(s),
           h('div', { class: 'ride-text' },
             h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name')),
             // badge + station name stay together so a wrap never separates them
             h('div', { class: 'step-stations' },
-              h('span', { class: 'st' }, stationBadge(s.fromNo, s.color), jk(s.from || leg.a.name, 'station', s.fromCoord)),
+              h('span', { class: 'st' }, stationBadge(s.fromNo, s.color, s), jk(s.from || leg.a.name, 'station', s.fromCoord)),
               // the arrow travels with the arriving station when the line wraps
-              h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), stationBadge(s.toNo, s.color), jk(s.to || b.name, 'station', s.toCoord))),
+              h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), stationBadge(s.toNo, s.color, s), jk(s.to || b.name, 'station', s.toCoord))),
             h('div', { class: 'step-sub' },
               meta.join(' · '),
               s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
@@ -1253,7 +1301,7 @@
     const { short, full } = shortLine(s);
     const sym = lineSymbol(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
-      sym && h('span', { class: 'pill-mark', style: `color:${s.color}` }, sym), short);
+      sym && (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', () => h('span', { class: 'pill-mark', style: `color:${s.color}` }, sym)) : h('span', { class: 'pill-mark', style: `color:${s.color}` }, sym)), short);
   }
 
   function optionBadges(options) {

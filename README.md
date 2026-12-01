@@ -109,3 +109,8 @@ fixtures/    ?mock=1 에서 쓰는 목업 응답
 ```
 
 저장 위치(localStorage): 일정 `jrm:v1`, 경로 캐시 `jrm:cache`, 설정과 키 `jrm:settings`. 목업 모드는 `:mock`이 붙은 별도 키를 씁니다.
+
+## 아이콘 출처
+
+- 노선 마크(`icons/lines/`): Wikimedia Commons의 퍼블릭 도메인 파일을 그대로 내려받았습니다. 파일별 원본 링크는 [`icons/lines/CREDITS.md`](icons/lines/CREDITS.md)에 있습니다. 파일이 없는 노선은 노선 색 원에 기호를 그려 대신합니다.
+- 역 번호 아이콘(도쿄메트로·도부·게이오·오다큐): 화면에 표시할 때 Wikimedia Commons에서 불러옵니다(`Special:FilePath`). 불러오지 못하거나 파일이 없는 회사(도에이·JR·게이세이 등)는 직접 그린 배지로 표시합니다.

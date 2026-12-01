@@ -235,3 +235,9 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - Maps Demo Key: https://mapsplatform.google.com/maps-demo-key/ , https://developers.google.com/maps/demo-key
 - 駅すぱあと API 무료 플랜 신청: https://qiita.com/chocode/items/01e3d9762112dcdc598c
 - ODPT(공공교통 오픈데이터): https://www.odpt.org/
+
+## 아이콘
+
+- 노선 마크는 Wikimedia Commons PD 파일을 `icons/lines/<회사>-<기호>.svg`로 저장해 쓴다(`app.js` `LINE_ICON_SETS`). 기호만으로는 회사가 겹치므로(오사카메트로 M 등) 노선·회사 이름이 맞을 때만 쓴다.
+- 역 번호 아이콘은 Commons에 역마다 파일이 있는 회사만 `Special:FilePath`로 불러온다: `Tokyo Metro station G-19.svg`, `Tobu station TS-01.svg`, `Keio station KO-01.svg`, `Odakyu station OH-01.svg`. 도에이·JR·게이세이는 같은 규칙의 파일이 없다.
+- Commons 다운로드는 연락처가 든 User-Agent가 없으면 429로 막힌다.

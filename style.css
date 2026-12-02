@@ -822,3 +822,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 /* a bit stronger than the quiet version; it is a link to the timetable page */
 .ride-text .tt-btn { color: var(--text-2); border-color: var(--border); text-decoration: none; display: inline-block; line-height: 1.5; }
 .ride-text .tt-btn:hover { color: var(--text); border-color: var(--text-2); }
+
+/* timetable window over the page (Naver Map style): the timetable page in a dialog */
+.tt-dlg { padding: 0; width: min(560px, calc(100vw - 32px)); height: min(78vh, 760px); border-radius: 16px; overflow: hidden; }
+.tt-dlg[open] { display: flex; flex-direction: column; }
+.tt-dlg-head { display: flex; align-items: center; gap: 8px; padding: 10px 8px 10px 16px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.tt-dlg-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tt-dlg iframe { flex: 1; width: 100%; border: 0; background: var(--bg); }
+@media (max-width: 599px) {
+  /* phones: a sheet from the bottom */
+  .tt-dlg { width: 100vw; max-width: 100vw; height: 82dvh; margin: auto 0 0; border-radius: 16px 16px 0 0; }
+}
+.tt-dlg:focus { outline: none; }

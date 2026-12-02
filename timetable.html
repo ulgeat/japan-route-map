@@ -43,10 +43,18 @@
     .msg { color: var(--muted); padding: 24px 0; text-align: center; }
     .foot { margin-top: 14px; color: var(--muted); font-size: 11.5px; }
     .foot a { color: inherit; }
+    /* inside the app's timetable window */
+    body.embed main { padding: 0 14px 20px; }
+    /* station, direction buttons and legend stay in view while the hours scroll */
+    body.embed .top { position: sticky; top: 0; z-index: 2; background: var(--bg); padding-top: 12px; border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+    body.embed .top .legend { margin-bottom: 8px; }
+    body.embed .mark { width: 34px; height: 34px; font-size: 13px; }
+    body.embed h1 { font-size: 17px; }
   </style>
 </head>
 <body>
   <main>
+    <div class="top">
     <header>
       <div class="mark" id="mark"></div>
       <div>
@@ -59,10 +67,11 @@
       <div class="dirs" id="dirs"></div>
     </div>
     <div class="legend" id="legend"></div>
+    </div>
     <div id="table"><p class="msg">시간표 불러오는 중…</p></div>
     <p class="foot">실제 시간표 기준 (Transitous, 공개 GTFS 데이터). 지연·운휴는 반영되지 않습니다. 진하게 표시된 열차가 일정에서 타는 편입니다.</p>
   </main>
-  <script src="names.js?v=103"></script>
-  <script src="timetable.js?v=103"></script>
+  <script src="names.js?v=104"></script>
+  <script src="timetable.js?v=104"></script>
 </body>
 </html>

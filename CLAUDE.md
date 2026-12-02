@@ -285,7 +285,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 ## 역 시간표 페이지 (timetable.html)
 
-- 구간의 [시간표] 버튼 → 새 탭 `timetable.html?stop=&route=&dir=&date=&at=&name=&line=&color=`. Transitous `/api/v6/stoptimes?stopId=…&time=…&n=500`을 `pageCursor`로 이어 받아 하루(03:00~다음 날 03:00) 출발을 모으고 routeId·directionId로 거른다. 한 역(부모 역)의 모든 노선이 섞여 오므로 routeId 필터가 필요하다.
+- 구간의 [시간표] 버튼 → 화면 안 작은 창(#ttDlg, 폰은 아래에서 올라오는 시트)에 iframe으로 `timetable.html?stop=&route=&dir=&date=&at=&name=&line=&color=`. Transitous `/api/v6/stoptimes?stopId=…&time=…&n=500`을 `pageCursor`로 이어 받아 하루(03:00~다음 날 03:00) 출발을 모으고 routeId·directionId로 거른다. 한 역(부모 역)의 모든 노선이 섞여 오므로 routeId 필터가 필요하다.
 - Transitous 구간 step에 `stopId`, `routeId`, `dirId`를 저장한다(이때 대중교통 캐시 키를 `tw4`로 올림).
 - 이름은 "光が丘 Hikarigaoka"처럼 로마자가 같이 오므로, 한국어 사전에 없으면 `N.romajiKo`(헵번 로마자 → 가나 → 한글)로 만든다. 앱은 `learnFromRomaji`로 learned 이름 사전에 저장해 다른 화면과 시간표 페이지가 같이 쓴다.
 - 캐시: 묶인 경로의 다른 편(`times[].paths`)도 polyline으로 압축해야 한다. 압축 안 하면 localStorage가 넘쳐 다른 일차 경로가 지워지고 다시 조회됐다.

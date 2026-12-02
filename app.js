@@ -2399,7 +2399,9 @@
       const q = new URLSearchParams({ stop: s.stopId, route: s.routeId, date: shifted != null ? fmtIsoJst(shifted).slice(0, 10) : '',
         at: shifted != null ? fmtHM(shifted) : '', name: s.from || '', line: s.bus ? `${busCompanyKo(s)} ${busRouteKo(s.route)}` : s.line || '', color: s.color || '' });
       if (s.dirId != null) q.set('dir', s.dirId);
-      return h('a', { class: 'tt-btn', href: `timetable.html?${q}`, target: '_blank', rel: 'noopener', title: '이 역의 이 노선 하루 시간표 (새 탭)' }, '시간표');
+      q.set('embed', '1');
+      return h('button', { type: 'button', class: 'tt-btn', title: '이 역의 이 노선 하루 시간표',
+        onclick: () => openTimetable(`timetable.html?${q}`, `${koPlace(s.from) || s.from || ''} · ${s.bus ? busRouteKo(s.route) : (koOf(cleanName(s.line, 'line'), 'line') || s.line)}`) }, '시간표');
     }
     return null;
     // (the earlier inline list of departures, kept unused below)
@@ -3343,7 +3345,24 @@
     t.setAttribute('aria-label', t.title);
   }
 
+  // timetable in a small window over the page (a dialog with the timetable page inside)
+  function openTimetable(url, title) {
+    const dlg = $('#ttDlg');
+    $('#ttDlgTitle').textContent = `${title} 시간표`;
+    $('#ttFrame').src = url;
+    dlg.showModal();
+    dlg.focus(); // not the close button: its focus ring looked like an error
+  }
+  function bindTimetable() {
+    const dlg = $('#ttDlg');
+    const close = () => dlg.close();
+    $('#ttDlgClose').addEventListener('click', close);
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); }); // the backdrop
+    dlg.addEventListener('close', () => { $('#ttFrame').src = 'about:blank'; });
+  }
+
   function bindUI() {
+    bindTimetable();
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
     $('#addDayBtn').addEventListener('click', addDay);

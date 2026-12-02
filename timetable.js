@@ -7,6 +7,7 @@
   const API = 'https://api.transitous.org/api/v6/stoptimes';
   const $ = (s) => document.querySelector(s);
   const P = new URLSearchParams(location.search);
+  if (P.get('embed') === '1') document.body.classList.add('embed');
   const N = window.JRMNames;
   let learned = {};
   try { learned = JSON.parse(localStorage.getItem('jrm:names:v2') || '{}'); } catch { /* storage blocked */ }

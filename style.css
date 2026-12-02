@@ -737,3 +737,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .view-only #itinerary input.note[value=""], .view-only #itinerary input.note:placeholder-shown { display: none; }
 .view-only .day-title { border-color: transparent; }
 .mode-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); padding: 4px 8px; background: var(--surface-2); border-radius: 6px; }
+
+/* ── flights ── */
+.mode-ico.plane { background: #2f6fd6; color: #fff; }
+.mode-ico.plane svg { transform: rotate(90deg); }
+.pill.flight { display: inline-flex; align-items: center; gap: 3px; }
+.pill.flight svg { width: 13px; height: 13px; fill: currentColor; transform: rotate(90deg); }
+.is-flight .step-sub a { white-space: nowrap; }

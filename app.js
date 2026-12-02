@@ -55,6 +55,7 @@
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    plane: '<path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>', // Material Icons flight (Apache 2.0)
     walk: '<path d="M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9L7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7"/>', // Material Icons directions_walk (Apache 2.0)
     car: '<path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/>', // Material Icons directions_car (Apache 2.0)
   };
@@ -698,13 +699,14 @@
       const p = secs[i - 1], n = secs[i + 1];
       const walk = s.move === 'walk';
       const t = s.transport || {};
-      const color = walk ? null : normColor(t.color) || COLORS.rail;
+      const color = walk ? null : s.move === 'domestic_flight' ? FLIGHT_COLOR : normColor(t.color) || COLORS.rail;
       const min = s.time ?? (s.from_time && s.to_time ? Math.round((parseIsoJst(s.to_time) - parseIsoJst(s.from_time)) / MIN) : null);
       // The live API puts the direction in links[].way ("銀座,渋谷") rather than transport.destination.
       const link = t.links?.[0];
       const dest = t.destination?.name || (link?.way ? link.way.split(',').join('·') : link?.destination?.name || '');
+      const flight = s.move === 'domestic_flight';
       steps.push({
-        kind: walk ? 'walk' : 'rail', move: s.move,
+        kind: walk ? 'walk' : 'rail', move: s.move, flight,
         line: walk ? '도보' : t.name || s.line_name || '',
         company: t.company?.name || '', color, dest,
         from: ptName(p), to: ptName(n), gateway: n?.gateway || '',
@@ -1671,7 +1673,45 @@
     const sym = lineSymbol(s) || '';
     return h('span', { class: `lmark${sym.length > 1 ? ' sq' : ''}`, style: `--c:${s.color}`, 'aria-hidden': 'true' }, sym);
   }
+  // ── flights ──
+  // NAVITIME's domestic flights carry no airline or flight number ("航空各社"), estimated times and
+  // the full list fare, so the step says so and links to Google Flights for that day's real flights.
+  const FLIGHT_COLOR = '#2f6fd6';
+  const AIRPORTS = [
+    [/羽田/, 'HND', '하네다 공항'], [/成田/, 'NRT', '나리타 공항'], [/伊丹|大阪国際/, 'ITM', '이타미 공항'], [/関西/, 'KIX', '간사이 공항'],
+    [/中部/, 'NGO', '주부 공항'], [/県営名古屋|小牧/, 'NKM', '나고야 고마키 공항'], [/神戸/, 'UKB', '고베 공항'], [/福岡/, 'FUK', '후쿠오카 공항'],
+    [/北九州/, 'KKJ', '기타큐슈 공항'], [/新千歳/, 'CTS', '신치토세 공항'], [/丘珠/, 'OKD', '오카다마 공항'], [/那覇/, 'OKA', '나하 공항'],
+    [/鹿児島/, 'KOJ', '가고시마 공항'], [/宮崎/, 'KMI', '미야자키 공항'], [/熊本/, 'KMJ', '구마모토 공항'], [/長崎/, 'NGS', '나가사키 공항'],
+    [/大分/, 'OIT', '오이타 공항'], [/佐賀/, 'HSG', '사가 공항'], [/広島/, 'HIJ', '히로시마 공항'], [/岡山/, 'OKJ', '오카야마 공항'],
+    [/山口宇部/, 'UBJ', '야마구치우베 공항'], [/出雲/, 'IZO', '이즈모 공항'], [/米子/, 'YGJ', '요나고 공항'], [/松山/, 'MYJ', '마쓰야마 공항'],
+    [/高松/, 'TAK', '다카마쓰 공항'], [/高知/, 'KCZ', '고치 공항'], [/徳島/, 'TKS', '도쿠시마 공항'], [/仙台/, 'SDJ', '센다이 공항'],
+    [/新潟/, 'KIJ', '니가타 공항'], [/小松/, 'KMQ', '고마쓰 공항'], [/富山/, 'TOY', '도야마 공항'], [/静岡/, 'FSZ', '시즈오카 공항'],
+    [/秋田/, 'AXT', '아키타 공항'], [/青森/, 'AOJ', '아오모리 공항'], [/花巻/, 'HNA', '하나마키 공항'], [/山形/, 'GAJ', '야마가타 공항'],
+    [/函館/, 'HKD', '하코다테 공항'], [/旭川/, 'AKJ', '아사히카와 공항'], [/釧路/, 'KUH', '구시로 공항'], [/帯広/, 'OBO', '오비히로 공항'],
+    [/女満別/, 'MMB', '메만베쓰 공항'], [/稚内/, 'WKJ', '왓카나이 공항'], [/石垣/, 'ISG', '이시가키 공항'], [/宮古/, 'MMY', '미야코 공항'],
+    [/奄美/, 'ASJ', '아마미 공항'], [/南紀白浜/, 'SHM', '난키시라하마 공항'], [/庄内/, 'SYO', '쇼나이 공항'], [/能登/, 'NTQ', '노토 공항'],
+  ];
+  const airportOf = (ja) => {
+    const n = String(ja || '').normalize('NFKC').replace(/\(空路\)/, '');
+    const hit = AIRPORTS.find(([re]) => re.test(n));
+    return hit ? { code: hit[1], ko: hit[2], ja: n.replace(/^\[[^\]]*\]/, '').trim() } : null;
+  };
+  const airportLabel = (ja) => {
+    const a = airportOf(ja);
+    return a ? h('span', null, a.ko, ' ', h('span', { class: 'ja' }, `(${a.ja})`)) : jk(ja, 'station');
+  };
+  function flightsLink(s, depMs) {
+    const a = airportOf(s.from), b = airportOf(s.to);
+    if (!a || !b) return null;
+    const date = depMs != null ? fmtIsoJst(depMs).slice(0, 10) : '';
+    const q = `Flights from ${a.code} to ${b.code}${date ? ` on ${date}` : ''}`;
+    return h('a', { href: `https://www.google.com/travel/flights?hl=ko&q=${encodeURIComponent(q)}`, target: '_blank', rel: 'noopener' },
+      '실제 항공편·가격 보기', icon('ext'));
+  }
+  const planeMark = () => h('span', { class: 'mode-ico plane', 'aria-hidden': 'true' }, icon('plane'));
+
   function lineMark(s) {
+    if (s.flight) return planeMark();
     const src = lineIcon(s);
     return src ? iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s)) : drawnMark(s);
   }
@@ -1692,6 +1732,19 @@
     const shifted = (iso) => (iso && leg.depMs != null ? parseIsoJst(iso) + leg.shiftMs : null);
     const tdep = shifted(s.dep);
     const time = tdep != null ? h('span', { class: 't-step' }, fmtHM(tdep)) : null;
+    if (s.flight) {
+      const meta = [`비행 약 ${fmtDuration(s.min ?? 0)}`, '시각은 추정'];
+      if (s.fare) meta.push(`정가 ${fmtYen(s.fare)} (할인 운임은 더 쌈)`);
+      return legLine('step is-rail is-flight', h('div', { class: 't-ride' }, time, planeMark()), railPiece('rail', FLIGHT_COLOR),
+        h('div', { class: 'ride' },
+          h('div', { class: 'ride-text' },
+            h('div', { class: 'step-title' }, '항공편'),
+            h('div', { class: 'step-stations' },
+              h('span', { class: 'st' }, airportLabel(s.from)),
+              h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), airportLabel(s.to))),
+            h('div', { class: 'step-sub' }, meta.join(' · ')),
+            h('div', { class: 'step-sub' }, '탑승 수속·보안 검색 시간은 따로 잡으세요 · ', flightsLink(s, tdep)))));
+    }
     if (s.kind === 'rail') {
       const meta = [`${s.min ?? '?'}분`];
       // 0 means the fare is counted on a later segment of the same operator (through fare)
@@ -1755,6 +1808,11 @@
     return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 165 ? '#1c1d21' : '#fff';
   }
   function linePill(s) {
+    if (s.flight) {
+      const a = airportOf(s.from), b = airportOf(s.to);
+      return h('span', { class: 'pill flight', title: '항공편', style: `background:${FLIGHT_COLOR};color:#fff` },
+        icon('plane'), a && b ? `${a.code}→${b.code}` : '항공편');
+    }
     const { short, full } = shortLine(s);
     const sym = lineSymbol(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },

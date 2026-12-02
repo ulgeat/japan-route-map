@@ -11,6 +11,59 @@ const N = self.JRMNames;
 let learned = {};
 
 // ── Korean for one name ──
+// Generic words at the end are translated, the name before them is read:
+// "吉原公園" → 요시와라 공원, "東武浅草駅前" → 도부아사쿠사역 앞, "浅草六丁目" → 아사쿠사 6초메.
+// [suffix, its kana (to cut from the hiragana reading), Korean, joiner]
+const SUFFIXES = [
+  ['児童遊園', 'じどうゆうえん', '어린이 놀이터', ' '], ['駐車場', 'ちゅうしゃじょう', '주차장', ' '], ['駐輪場', 'ちゅうりんじょう', '자전거 주차장', ' '],
+  ['公園', 'こうえん', '공원', ' '], ['庭園', 'ていえん', '정원', ' '], ['広場', 'ひろば', '광장', ' '], ['緑地', 'りょくち', '녹지', ' '],
+  ['駅前', 'えきまえ', '역 앞', ''], ['駅', 'えき', '역', ''], ['停留場', 'ていりゅうじょう', '정류장', ' '], ['交差点', 'こうさてん', '교차로', ' '],
+  ['神社', 'じんじゃ', '신사', ' '], ['教会', 'きょうかい', '교회', ' '],
+  ['病院', 'びょういん', '병원', ' '], ['診療所', 'しんりょうじょ', '진료소', ' '], ['医院', 'いいん', '의원', ' '],
+  ['小学校', 'しょうがっこう', '초등학교', ' '], ['中学校', 'ちゅうがっこう', '중학교', ' '], ['高等学校', 'こうとうがっこう', '고등학교', ' '],
+  ['高校', 'こうこう', '고등학교', ' '], ['大学', 'だいがく', '대학교', ' '], ['幼稚園', 'ようちえん', '유치원', ' '], ['保育園', 'ほいくえん', '어린이집', ' '],
+  ['図書館', 'としょかん', '도서관', ' '], ['美術館', 'びじゅつかん', '미술관', ' '], ['博物館', 'はくぶつかん', '박물관', ' '], ['会館', 'かいかん', '회관', ' '],
+  ['郵便局', 'ゆうびんきょく', '우체국', ' '], ['交番', 'こうばん', '파출소', ' '], ['警察署', 'けいさつしょ', '경찰서', ' '], ['消防署', 'しょうぼうしょ', '소방서', ' '],
+  ['区役所', 'くやくしょ', '구청', ' '], ['銀行', 'ぎんこう', '은행', ' '], ['商店街', 'しょうてんがい', '상점가', ' '],
+  ['通り', 'どおり', '도리', ''], ['川', 'がわ', '강', ''], ['運河', 'うんが', '운하', ' '], ['池', 'いけ', '연못', ' '],
+  ['入口', 'いりぐち', '입구', ' '], ['出口', 'でぐち', '출구', ' '], ['ホテル', 'ほてる', '호텔', ' '], ['ビル', 'びる', '빌딩', ' '],
+];
+const KANJI_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+function kanjiNumber(s) {
+  if (/^\d+$/.test(s)) return Number(s);
+  let n = 0, cur = 0;
+  for (const c of s) {
+    if (c === '十') { n += (cur || 1) * 10; cur = 0; } else if (KANJI_NUM[c]) cur = KANJI_NUM[c]; else return null;
+  }
+  return n + cur;
+}
+const toHira = (s) => s.replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+// Korean for the name part (no generic word left): its own Korean / names.js / the reading
+function headKo(head, hiraHead) {
+  const k = plain(head);
+  if (k) return k;
+  if (hiraHead) { const h = N.kanaToHangul(hiraHead); if (h && !isJa(h)) return h; }
+  return null;
+}
+function structured(name, hira) {
+  // 浅草六丁目 → 아사쿠사 6초메 (the reading has the number in kana, so the head is read from names.js)
+  const m = /^(.+?)([一二三四五六七八九十]+|\d+)丁目$/.exec(name);
+  if (m) {
+    const n = kanjiNumber(m[2]);
+    const head = headKo(m[1], null);
+    if (head && n) return `${head} ${n}초메`;
+  }
+  const hr = hira ? toHira(hira) : null;
+  for (const [ja, kana, kor, join] of SUFFIXES) {
+    if (!name.endsWith(ja) || name.length === ja.length) continue;
+    const head = name.slice(0, -ja.length);
+    const hiraHead = hr && hr.endsWith(kana) ? hr.slice(0, -kana.length) : (hr && ja === '川' && hr.endsWith('かわ') ? hr.slice(0, -2) : null);
+    const k = headKo(head, hiraHead);
+    if (k) return `${k}${join}${kor}`;
+  }
+  return null;
+}
+
 const ENDINGS = [
   ['駐車場', '주차장'], ['駐輪場', '자전거 주차장'], ['病院', '병원'], ['クリニック', '클리닉'], ['診療所', '진료소'],
   ['整形外科', '정형외과'], ['耳鼻咽喉科', '이비인후과'], ['眼科', '안과'], ['歯科', '치과'], ['内科', '내과'], ['皮膚科', '피부과'],
@@ -25,6 +78,8 @@ const plain = (s) => { const k = N.ko(s, learned); return k && !isJa(k) ? k : nu
 function koFor(name, ko, hira) {
   if (ko && !isJa(ko)) return ko;
   if (WHOLE[name]) return WHOLE[name];
+  const st = structured(name, hira);
+  if (st) return st;
   const k = plain(name);
   if (k) return /駅$/.test(name) && !/역$/.test(k) ? `${k}역` : k;
   if (hira) { const h = N.kanaToHangul(hira); if (h && !isJa(h)) return h; }

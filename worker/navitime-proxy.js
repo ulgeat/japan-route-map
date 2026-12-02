@@ -13,7 +13,7 @@
 
 const UPSTREAM_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
 const RELAY_PATHS = new Set(['/route_transit', '/shape_transit']);
-const ALLOWED_ORIGINS = [/^https:\/\/ulgeat\.github\.io$/, /^http:\/\/localhost(:\d+)?$/, /^http:\/\/127\.0\.0\.1(:\d+)?$/];
+const ALLOWED_ORIGINS = [/^https:\/\/ulgeat\.github\.io$/, /^https:\/\/([a-z0-9-]+\.)?japan-route-map\.pages\.dev$/,/^http:\/\/localhost(:\d+)?$/, /^http:\/\/127\.0\.0\.1(:\d+)?$/];
 // RapidAPI's quota headers, passed through so the app can show the remaining calls
 const PASS_HEADERS = ['content-type', 'x-ratelimit-requests-limit', 'x-ratelimit-requests-remaining', 'x-ratelimit-requests-reset'];
 const SHARE_MAX_BYTES = 1024 * 1024;            // one shared itinerary, routes included

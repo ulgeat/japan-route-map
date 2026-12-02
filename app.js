@@ -1348,9 +1348,53 @@
     });
     return mlPromise;
   }
-  const KO_LABEL = ['case', ['has', 'name:ko'],
-    ['format', ['get', 'name:ko'], {}, '\n', {}, ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']], { 'font-scale': 0.8 }],
+  // name:jrm = Korean name added by ko-tiles.js (or the tile's own name:ko)
+  const KO_LABEL = ['case', ['has', 'name:jrm'],
+    ['format', ['get', 'name:jrm'], {}, '\n', {}, ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']], { 'font-scale': 0.78 }],
+    ['has', 'name:ko'],
+    ['format', ['get', 'name:ko'], {}, '\n', {}, ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']], { 'font-scale': 0.78 }],
     ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']]];
+  const OFM_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+
+  // tiles fetched as jrmko://host/path go through the worker, which adds the Korean names
+  let koWorker = null, koSeq = 0;
+  const koWait = new Map();
+  function koTiles(ml) {
+    if (koWorker) return true;
+    try {
+      koWorker = new Worker(`ko-tiles.js?v=${SELF_VERSION || 0}`);
+    } catch (e) { console.warn('Korean tile worker unavailable', e); return false; }
+    koWorker.onmessage = ({ data }) => {
+      const w = koWait.get(data.id);
+      if (!w) return;
+      koWait.delete(data.id);
+      if (data.error) w.reject(new Error(data.error)); else w.resolve({ data: data.data });
+    };
+    koWorker.postMessage({ names: learned });
+    ml.addProtocol('jrmko', (params, abort) => new Promise((resolve, reject) => {
+      const id = ++koSeq;
+      koWait.set(id, { resolve, reject });
+      abort?.signal?.addEventListener('abort', () => { koWait.delete(id); reject(new Error('aborted')); });
+      koWorker.postMessage({ id, url: params.url.replace(/^jrmko:\/\//, 'https://') });
+    }));
+    return true;
+  }
+  // OpenFreeMap's style with its vector source pointed at jrmko:// and Korean label fields
+  async function koStyle(ml) {
+    const style = await (await fetch(OFM_STYLE)).json();
+    for (const l of style.layers) {
+      if (l.type === 'symbol' && l.layout?.['text-field'] && !/shield|one_way|housenumber/.test(l.id)) l.layout['text-field'] = KO_LABEL;
+    }
+    if (!koTiles(ml)) return style;
+    const [id, src] = Object.entries(style.sources).find(([, v]) => v.type === 'vector') || [];
+    if (!src?.url) return style;
+    const tj = await (await fetch(src.url)).json();
+    style.sources[id] = {
+      type: 'vector', tiles: tj.tiles.map((u) => u.replace(/^https?:\/\//, 'jrmko://')),
+      minzoom: tj.minzoom ?? 0, maxzoom: tj.maxzoom ?? 14, attribution: tj.attribution || src.attribution,
+    };
+    return style;
+  }
 
   class MapLibreView {
     constructor(el) { this.el = el; this.markers = []; this.fitKey = ''; this.model = null; }
@@ -1358,8 +1402,10 @@
       const ml = await loadMapLibre();
       this.el.replaceChildren();
       this.el.classList.add('ml');
+      let style = OFM_STYLE;
+      try { style = await koStyle(ml); } catch (e) { console.warn('Korean labels unavailable, plain OpenFreeMap', e); }
       this.map = new ml.Map({
-        container: this.el, style: 'https://tiles.openfreemap.org/styles/liberty',
+        container: this.el, style,
         center: [139.76, 35.68], zoom: 12, attributionControl: { compact: true },
       });
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
@@ -1368,9 +1414,6 @@
         this.map.once('load', resolve);
         this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });
       });
-      for (const l of this.map.getStyle().layers) {
-        if (l.type === 'symbol' && l.layout?.['text-field'] && !/shield|one_way|housenumber/.test(l.id)) this.map.setLayoutProperty(l.id, 'text-field', KO_LABEL);
-      }
       this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],

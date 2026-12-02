@@ -2276,6 +2276,14 @@
     return out;
   }
 
+  // a website shown by its domain only ("senso-ji.jp"); Google redirects and long hosts as "웹사이트"
+  function siteLabel(url) {
+    try {
+      const host = new URL(url).hostname.replace(/^www\./, '');
+      return /(^|\.)google\./.test(host) || host.length > 28 ? '웹사이트' : host;
+    } catch { return '웹사이트'; }
+  }
+
   function renderPlaceCard() {
     const card = $('#placeCard');
     if (!placeShown) { card.hidden = true; card.replaceChildren(); return; }
@@ -2311,7 +2319,7 @@
               ' ', hours[today] ? hours[today].replace(/^[^:]+:\s*/, '오늘 ') : ''),
             h('ol', null, hours.map((line, i) => h('li', { class: i === today ? 'today' : '' }, line))))),
         d?.nationalPhoneNumber && h('li', null, h('span', { class: 'pc-k' }, '전화'), h('a', { href: `tel:${d.nationalPhoneNumber}` }, d.nationalPhoneNumber)),
-        d?.websiteUri && h('li', null, h('span', { class: 'pc-k' }, '웹'), h('a', { href: d.websiteUri, target: '_blank', rel: 'noopener' }, d.websiteUri.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')))),
+        d?.websiteUri && h('li', null, h('span', { class: 'pc-k' }, '웹'), h('a', { href: d.websiteUri, target: '_blank', rel: 'noopener', class: 'pc-web', title: d.websiteUri }, siteLabel(d.websiteUri), icon('ext')))),
       h('div', { class: 'pc-links' },
         h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext')),
         h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(d?.displayName?.text || p.name)}`, target: '_blank', rel: 'noopener' }, icon('search'), 'Google 검색')),

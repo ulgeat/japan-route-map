@@ -746,3 +746,5 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .is-flight .step-sub a { white-space: nowrap; }
 .pc-links { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .pc-actions { display: flex; flex-direction: column; gap: 8px; }
+.pc-web { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow: hidden; white-space: nowrap; }
+.pc-web svg { flex: none; width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; }

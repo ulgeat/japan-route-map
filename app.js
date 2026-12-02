@@ -527,7 +527,7 @@
   const TRANSITOUS = 'https://api.transitous.org/api/v6/plan';
   const jaPart = (x) => {
     const t = String(x || '').normalize('NFKC').trim();
-    const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
+    const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z\u00c0-\u024f(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
     return (m ? m[1] : t).trim();
   };
   const stopNo = (code) => { const m = /^([A-Z]{1,3})-?(\d+)$/.exec(String(code || '').normalize('NFKC')); return m ? { s: m[1], n: m[2] } : null; };
@@ -2400,6 +2400,19 @@
         at: shifted != null ? fmtHM(shifted) : '', name: s.from || '', line: s.bus ? `${busCompanyKo(s)} ${busRouteKo(s.route)}` : s.line || '', color: s.color || '' });
       if (s.dirId != null) q.set('dir', s.dirId);
       q.set('embed', '1');
+      // the same marks as the route card: official line mark, station number (S 09)
+      if (s.bus) q.set('bus', '1');
+      else {
+        const icon = lineIcon(s), sym = lineSymbol(s);
+        if (icon) q.set('icon', icon);
+        if (sym) q.set('sym', sym);
+        if (s.fromNo) {
+          q.set('no', `${s.fromNo.s}-${s.fromNo.n}`);
+          const who = `${s.line || ''} ${s.company || ''}`.normalize('NFKC');
+          const set = STATION_ICON_SETS.find((x) => x.re.test(who));
+          if (set) q.set('noimg', commonsFile(`${set.name} ${s.fromNo.s}-${s.fromNo.n}.svg`, 96));
+        }
+      }
       return h('button', { type: 'button', class: 'tt-btn', title: '이 역의 이 노선 하루 시간표',
         onclick: () => openTimetable(`timetable.html?${q}`, `${koPlace(s.from) || s.from || ''} · ${s.bus ? busRouteKo(s.route) : (koOf(cleanName(s.line, 'line'), 'line') || s.line)}`) }, '시간표');
     }
@@ -2443,7 +2456,7 @@
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
             h('div', { class: 'step-title' }, `${busCompanyKo(s)} `, h('b', { class: 'bus-no', style: `background:${s.color}` }, busRouteKo(s.route)),
-              busRouteKo(s.route) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`), rideTimes(leg, s, b, 'button')),
+              busRouteKo(s.route) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`), h('span', { class: 'ride-tags' }, rideTimes(leg, s, b, 'button'))),
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, busStopLabel(s.from, s.fromKana)),
               h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), busStopLabel(s.to, s.toKana))),
@@ -2474,8 +2487,10 @@
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
             h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name'),
-              s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType)),
-              rideTimes(leg, s, b, 'button')),
+              // train type and the timetable button side by side at the right end of the title row
+              h('span', { class: 'ride-tags' },
+                s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType)),
+                rideTimes(leg, s, b, 'button'))),
             // badge + station name stay together so a wrap never separates them
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, stationBadge(s.fromNo, s.color, s), jk(s.from || leg.a.name, 'station', s.fromCoord)),

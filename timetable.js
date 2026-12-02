@@ -17,7 +17,7 @@
   const todayJst = () => jstNow().toISOString().slice(0, 10);
   const jaPart = (x) => {
     const t = String(x || '').normalize('NFKC').trim();
-    const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
+    const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z\u00c0-\u024f(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
     return (m ? m[1] : t).trim();
   };
   // Korean as the app does it: whole name, else piece by piece; Japanese left where nothing is known
@@ -31,6 +31,25 @@
   }
   const TYPES = { 普通: '보통', 各駅停車: '각역정차', 各停: '각역정차', 快速: '쾌속', 急行: '급행', 準急: '준급', 特急: '특급', 区間準急: '구간준급',
     区間急行: '구간급행', 通勤快速: '통근쾌속', 特別快速: '특별쾌속', 快速急行: '쾌속급행', 快特: '쾌특', 通勤急行: '통근급행', 通勤準急: '통근준급' };
+  const TYPE_WORDS = [['有料', '유료'], ['特急', '특급'], ['急行', '급행'], ['快速', '쾌속'], ['快特', '쾌특'], ['準急', '준급'], ['普通', '보통'],
+    ['各駅停車', '각역정차'], ['区間', '구간'], ['通勤', '통근'], ['特別', '특별'], ['直通', '직통'], ['臨時', '임시'], ['新', '신'],
+    ['スカイライナー', '스카이라이너'], ['ライナー', '라이너'], ['アクセス', '액세스'], ['エアポート', '에어포트'], ['エクスプレス', '익스프레스']];
+  function typeKo(t) {
+    if (!t) return '';
+    if (TYPES[t]) return TYPES[t];
+    const parts = [];
+    let rest = t;
+    while (rest) {
+      const w = TYPE_WORDS.find(([k]) => rest.startsWith(k));
+      if (w) { parts.push(w[1]); rest = rest.slice(w[0].length); continue; }
+      const kana = /^[゠-ヿー]+/.exec(rest)?.[0];
+      if (kana) { parts.push(N.kanaToHangul(kana) || kana); rest = rest.slice(kana.length); continue; }
+      const k = ko(rest);
+      parts.push(k);
+      break;
+    }
+    return parts.join(' ');
+  }
   // "光が丘 Hikarigaoka": Korean from the Japanese, else from the romaji (→ 히카리가오카)
   function koWithRomaji(full) {
     const t = String(full || '').normalize('NFKC').trim();
@@ -44,7 +63,7 @@
     const m = /^\((.+?)\s+[A-Za-z][^)]*\)\s*/.exec(t);
     const type = m ? m[1] : '';
     const rest = m ? t.slice(m[0].length) : t;
-    return { type, typeKo: TYPES[type] || (type ? ko(type) : ''), dest: jaPart(rest), destKo: koWithRomaji(rest) };
+    return { type, typeKo: typeKo(type), dest: jaPart(rest), destKo: koWithRomaji(rest) };
   }
 
   const stop = P.get('stop'), route = P.get('route');
@@ -55,12 +74,48 @@
   $('#date').value = P.get('date') || todayJst();
   $('#date').addEventListener('change', (e) => { P.set('date', e.target.value); P.delete('at'); location.search = P.toString(); });
 
+  // marks as on the route card: official line mark image, else the symbol in a ring; bus: a bus mark
+  const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, text != null ? { textContent: text } : {});
+  const ring = (sym) => el('span', `lring${sym.length > 1 ? ' sq' : ''}`, sym);
+  function drawMark(sym) {
+    const box = $('#mark');
+    if (P.get('bus')) {
+      const b = el('span', 'lbus');
+      b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>';
+      box.replaceChildren(b);
+      return;
+    }
+    const icon = P.get('icon');
+    if (icon && /^icons\/lines\/[\w-]+\.svg$/.test(icon)) {
+      const img = el('img');
+      img.src = icon; img.alt = sym || '';
+      img.onerror = () => box.replaceChildren(sym ? ring(sym) : el('span', 'lring'));
+      box.replaceChildren(img);
+      return;
+    }
+    box.replaceChildren(sym ? ring(sym) : el('span', 'lring'));
+  }
+  drawMark(P.get('sym') || '');
+  // station number as on the signs: S 09 (Commons image for Metro / Tobu / Keio / Odakyu, else drawn)
+  const no = /^([A-Z]{1,3})-(\d+)$/.exec(P.get('no') || '');
+  if (no) {
+    const drawn = () => { const b = el('span', `stno${no[1].length > 1 ? ' sq' : ''}`); b.append(el('b', null, no[1]), el('i', null, no[2])); return b; };
+    const src = P.get('noimg') || '';
+    if (/^https:\/\/commons\.wikimedia\.org\//.test(src)) {
+      const img = el('img', 'stno-img');
+      img.src = src; img.alt = `${no[1]}${no[2]}`;
+      img.onerror = () => img.replaceWith(drawn());
+      $('#stno').replaceChildren(img);
+    } else $('#stno').replaceChildren(drawn());
+  }
+
   const stName = jaPart(P.get('name') || '');
   const stKo = ko(stName.replace(/〈.*〉$/, ''));
   const lineJa = jaPart(P.get('line') || '');
   const lineKo = /[가-힣]/.test(lineJa) ? lineJa : ko(lineJa, 'line');
-  $('#title').textContent = `${stKo || stName}${/역$|정류장$/.test(stKo) || /버스/.test(lineKo) ? '' : '역'}`;
-  if (stKo && stKo !== stName) $('#title').append(Object.assign(document.createElement('span'), { className: 'sub', textContent: ` (${stName})` }));
+  // Korean only: the station's own Korean, else filled in from the romaji once the data is in
+  const setTitle = (k) => { $('#title').textContent = `${k}${/역$|정류장$/.test(k) || /버스/.test(lineKo) ? '' : '역'}`; };
+  setTitle(stKo && !N.hasJapanese(stKo) ? stKo : '시간표');
   document.title = `${stKo || stName} 시간표 · ${lineKo}`;
 
   async function fetchDay(date) {
@@ -108,7 +163,8 @@
       return b;
     }));
     const first = mine[0];
-    $('#mark').textContent = (first.routeShortName || '').normalize('NFKC').slice(0, 4) || '🚆';
+    if (N.hasJapanese($('#title').textContent) || $('#title').textContent === '시간표') setTitle(koWithRomaji(first.place?.name || stName));
+    document.title = `${$('#title').textContent} 시간표`;
     const date = $('#date').value, dow = '일월화수목금토'[new Date(`${date}T00:00:00Z`).getUTCDay()];
     $('#sub').textContent = `${lineKo || ko(jaPart(first.routeLongName), 'line')} · ${top(dir)} 방면 · ${date.slice(5).replace('-', '/')}(${dow})`;
 

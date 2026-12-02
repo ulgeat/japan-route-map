@@ -834,3 +834,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   .tt-dlg { width: 100vw; max-width: 100vw; height: 82dvh; margin: auto 0 0; border-radius: 16px 16px 0 0; }
 }
 .tt-dlg:focus { outline: none; }
+/* train type + timetable button: one group at the right end of the ride's title row */
+.ride-text .ride-tags { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 6px; }
+.ride-text .ride-tags .tt-btn { position: static; }
+.ride-text .ride-tags .ttype { margin: 0; vertical-align: 0; padding: 1px 7px; line-height: 1.5; font-size: 10.5px; }
+.ride-tags:empty { display: none; }
+.step-title:has(.ride-tags .ttype) { padding-right: 112px; }
+.step-title:has(.ride-tags .tt-btn):not(:has(.ride-tags .ttype)) { padding-right: 52px; }

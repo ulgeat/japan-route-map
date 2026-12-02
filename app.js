@@ -146,7 +146,7 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw|tw2|tw3|tw4)\|/.test(k)) continue; // superseded by 'tw5' entries (Transitous, timetable ids from the named JR feed)
+      if (/^(transit|t5|t10|tall|tw|tw2|tw3|tw4|tw5)\|/.test(k)) continue; // superseded by 'tw5' entries (Transitous, timetable ids from the named JR feed)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -226,7 +226,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw5' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw6' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -607,6 +607,64 @@
     return (jr.length ? jr : shared).sort((x, y) => (y.ref ? 1 : 0) - (x.ref ? 1 : 0))[0];
   }
 
+  const SLACK_M = 80; // a stop this much farther on foot still counts as "about as near"
+  const walkMinFor = (m) => Math.max(1, Math.round((m * 1.3) / 80)); // street detour, 80 m/min
+  function trimBacktrack(it, a, b) {
+    const legs = it.legs || [];
+    const pt = (p) => ({ lat: p.lat, lng: p.lon });
+    // boarding: the first ride, reached by a walk from the origin
+    const i = legs.findIndex((l) => l.mode !== 'WALK');
+    if (i === 1 && legs[0].mode === 'WALK' && legs[i].intermediateStops?.length) {
+      const ride = legs[i], walk = legs[0];
+      const base = haversine(a, pt(ride.from));
+      let k = -1;
+      ride.intermediateStops.forEach((st, j) => { if (st.departure && haversine(a, pt(st)) <= base + SLACK_M) k = j; });
+      if (k >= 0) {
+        const st = ride.intermediateStops[k];
+        const dep = Date.parse(st.departure), w = walkMinFor(haversine(a, pt(st)));
+        const geo = ride.legGeometry?.points ? decodePolyline(ride.legGeometry.points, ride.legGeometry.precision || 6) : null;
+        const cut = geo && shapeAlong([geo], [st.lat, st.lon], [ride.to.lat, ride.to.lon]);
+        ride.from = { ...st, name: st.name };
+        ride.startTime = st.departure;
+        ride.intermediateStops = ride.intermediateStops.slice(k + 1);
+        ride.legGeometry = cut ? { points: encodePolyline(cut), precision: 5 } : null;
+        walk.to = { ...st };
+        walk.endTime = new Date(dep).toISOString();
+        walk.startTime = new Date(dep - w * MIN).toISOString();
+        walk.distance = Math.round(haversine(a, pt(st)) * 1.3);
+        walk.legGeometry = null;
+        walk.reshape = true;
+        it.startTime = walk.startTime;
+      }
+    }
+    // alighting: the last ride, followed by a walk to the goal
+    const r = legs.length - 2;
+    if (r >= 0 && legs.at(-1).mode === 'WALK' && legs[r].mode !== 'WALK' && legs[r].intermediateStops?.length) {
+      const ride = legs[r], walk = legs.at(-1);
+      const base = haversine(b, pt(ride.to));
+      const k = ride.intermediateStops.findIndex((st) => st.arrival && haversine(b, pt(st)) <= base + SLACK_M);
+      if (k >= 0) {
+        const st = ride.intermediateStops[k];
+        const arr = Date.parse(st.arrival), w = walkMinFor(haversine(b, pt(st)));
+        if (arr + w * MIN <= Date.parse(it.endTime)) {
+          const geo = ride.legGeometry?.points ? decodePolyline(ride.legGeometry.points, ride.legGeometry.precision || 6) : null;
+          const cut = geo && shapeAlong([geo], [ride.from.lat, ride.from.lon], [st.lat, st.lon]);
+          ride.to = { ...st };
+          ride.endTime = st.arrival;
+          ride.intermediateStops = ride.intermediateStops.slice(0, k);
+          ride.legGeometry = cut ? { points: encodePolyline(cut), precision: 5 } : null;
+          walk.from = { ...st };
+          walk.startTime = st.arrival;
+          walk.endTime = new Date(arr + w * MIN).toISOString();
+          walk.distance = Math.round(haversine(b, pt(st)) * 1.3);
+          walk.legGeometry = null;
+          walk.reshape = true;
+          it.endTime = walk.endTime;
+        }
+      }
+    }
+  }
+
   function normalizeTransitous(it, a, b, depMs) {
     const steps = [], paths = [];
     it.legs.forEach((l) => {
@@ -621,7 +679,7 @@
       if (l.mode === 'WALK') {
         if (min === 0 && !l.distance) return;
         steps.push({ kind: 'walk', line: '도보', from: fromName, to: toName, gateway: '', dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: l.distance ?? null });
-        paths.push({ coords: geo.length > 1 ? geo : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], color: COLORS.walk, style: 'dashed' });
+        paths.push({ coords: geo.length > 1 ? geo : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], color: COLORS.walk, style: 'dashed', ...(l.reshape ? { reshape: true } : {}) });
         return;
       }
       let color = l.routeColor ? `#${l.routeColor}` : (l.mode === 'BUS' ? '#1f9d55' : COLORS.rail);
@@ -737,6 +795,7 @@
     transitRefs = collectRefs(json);
     for (const it of json.itineraries || []) {
       if (!it.legs?.some((l) => l.mode !== 'WALK')) continue;
+      trimBacktrack(it, a, b);
       const o = normalizeTransitous(it, a, b, depMs);
       // the same trip can come twice from overlapping feeds
       const sig = o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}@${x.dep}`).join('>');
@@ -748,6 +807,9 @@
     const named = new Set(options.filter((o) => !o.steps.some((x) => x.inferred)).map(stationsKey));
     options = options.filter((o) => !o.steps.some((x) => x.inferred) || !named.has(stationsKey(o)));
     if (!options.length) return null;
+    // street shapes for the walks trimBacktrack changed (OSM, cached per pair of points)
+    await Promise.all(options.flatMap((o) => o.paths.filter((p) => p.reshape)
+      .map(async (p) => { p.coords = await walkShape(p.coords[0], p.coords.at(-1)); delete p.reshape; })));
     return { provider: 'transitous', requestedDep: fmtLocalIso(depMs), options: groupByRoute(options), busChecked: true };
   }
 
@@ -3767,7 +3829,7 @@
   }
 
   // links made before the 'tw4' transit key carry their routes under 'tw2' / 'tw3'
-  const sharedKey = (k) => k.replace(/^tw[234]\|/, 'tw5|');
+  const sharedKey = (k) => k.replace(/^tw[2-5]\|/, 'tw6|');
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);

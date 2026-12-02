@@ -1,0 +1,162 @@
+'use strict';
+// Station timetable for one line (and direction) at one stop, opened in a new tab from a ride's
+// "시간표" button: timetable.html?stop=<stopId>&route=<routeId>&dir=<directionId>&date=YYYY-MM-DD&at=HH:MM
+// &name=<station, Japanese>&line=<line name>&color=#rrggbb
+// Data: Transitous stoptimes (MOTIS over public GTFS feeds), paged through the service day.
+(() => {
+  const API = 'https://api.transitous.org/api/v6/stoptimes';
+  const $ = (s) => document.querySelector(s);
+  const P = new URLSearchParams(location.search);
+  const N = window.JRMNames;
+  let learned = {};
+  try { learned = JSON.parse(localStorage.getItem('jrm:names:v2') || '{}'); } catch { /* storage blocked */ }
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const jstNow = () => new Date(Date.now() + 9 * 3600e3);
+  const todayJst = () => jstNow().toISOString().slice(0, 10);
+  const jaPart = (x) => {
+    const t = String(x || '').normalize('NFKC').trim();
+    const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
+    return (m ? m[1] : t).trim();
+  };
+  // Korean as the app does it: whole name, else piece by piece; Japanese left where nothing is known
+  function ko(ja, kind = 'station') {
+    if (!ja) return '';
+    const whole = N.ko(ja, learned);
+    if (whole && !N.hasJapanese(whole)) return whole;
+    const parts = N.koParts(ja, learned, { hanja: kind === 'line' });
+    const out = N.joinParts(parts, (p) => p.ko ?? p.ja);
+    return out || ja;
+  }
+  const TYPES = { 普通: '보통', 各駅停車: '각역정차', 各停: '각역정차', 快速: '쾌속', 急行: '급행', 準急: '준급', 特急: '특급', 区間準急: '구간준급',
+    区間急行: '구간급행', 通勤快速: '통근쾌속', 特別快速: '특별쾌속', 快速急行: '쾌속급행', 快特: '쾌특', 通勤急行: '통근급행', 通勤準急: '통근준급' };
+  // "光が丘 Hikarigaoka": Korean from the Japanese, else from the romaji (→ 히카리가오카)
+  function koWithRomaji(full) {
+    const t = String(full || '').normalize('NFKC').trim();
+    const ja = jaPart(t), en = t.slice(ja.length).replace(/\(.*?\)/g, '').trim();
+    const k = ko(ja.replace(/〈.*〉$/, ''));
+    if (k && !N.hasJapanese(k)) return k;
+    return (en && N.romajiKo(en)) || k || ja;
+  }
+  function parseHeadsign(hs) {
+    const t = String(hs || '').normalize('NFKC');
+    const m = /^\((.+?)\s+[A-Za-z][^)]*\)\s*/.exec(t);
+    const type = m ? m[1] : '';
+    const rest = m ? t.slice(m[0].length) : t;
+    return { type, typeKo: TYPES[type] || (type ? ko(type) : ''), dest: jaPart(rest), destKo: koWithRomaji(rest) };
+  }
+
+  const stop = P.get('stop'), route = P.get('route');
+  let dir = P.get('dir');
+  const at = P.get('at') || '';
+  const color = /^#[0-9a-f]{3,8}$/i.test(P.get('color') || '') ? P.get('color') : '#888888';
+  document.documentElement.style.setProperty('--line', color);
+  $('#date').value = P.get('date') || todayJst();
+  $('#date').addEventListener('change', (e) => { P.set('date', e.target.value); P.delete('at'); location.search = P.toString(); });
+
+  const stName = jaPart(P.get('name') || '');
+  const stKo = ko(stName.replace(/〈.*〉$/, ''));
+  const lineJa = jaPart(P.get('line') || '');
+  const lineKo = /[가-힣]/.test(lineJa) ? lineJa : ko(lineJa, 'line');
+  $('#title').textContent = `${stKo || stName}${/역$|정류장$/.test(stKo) || /버스/.test(lineKo) ? '' : '역'}`;
+  if (stKo && stKo !== stName) $('#title').append(Object.assign(document.createElement('span'), { className: 'sub', textContent: ` (${stName})` }));
+  document.title = `${stKo || stName} 시간표 · ${lineKo}`;
+
+  async function fetchDay(date) {
+    // a service day runs from 03:00 to 03:00: the last trains after midnight belong to it, and the
+    // ones just after midnight of this date belong to the day before
+    const start = new Date(`${date}T03:00:00+09:00`);
+    const end = new Date(start.getTime() + 24 * 3600e3);
+    const all = [];
+    let cursor = null;
+    for (let page = 0; page < 8; page++) {
+      const q = new URLSearchParams({ stopId: stop, n: '500' });
+      if (cursor) q.set('pageCursor', cursor); else q.set('time', start.toISOString());
+      const res = await fetch(`${API}?${q}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } });
+      if (!res.ok) throw new Error(`Transitous ${res.status}`);
+      const j = await res.json();
+      const list = j.stopTimes || [];
+      all.push(...list);
+      const last = list.at(-1)?.place?.departure;
+      if (!list.length || !j.nextPageCursor || (last && new Date(last) > end)) break;
+      cursor = j.nextPageCursor;
+    }
+    return all.filter((s) => {
+      const t = new Date(s.place?.departure || s.place?.scheduledDeparture || 0);
+      return t >= start && t < end && s.place?.departure;
+    });
+  }
+
+  function render(rows) {
+    const mine = rows.filter((s) => s.routeId === route);
+    if (!mine.length) { $('#table').innerHTML = '<p class="msg">이 날짜에 이 노선의 출발 정보가 없습니다.</p>'; return; }
+    // directions: named after their most common destination
+    const dirs = new Map();
+    for (const s of mine) {
+      const d = s.directionId ?? '0', h = parseHeadsign(s.headsign);
+      const e = dirs.get(d) || dirs.set(d, new Map()).get(d);
+      e.set(h.destKo, (e.get(h.destKo) || 0) + 1);
+    }
+    if (!dirs.has(dir)) dir = [...dirs.keys()][0];
+    const top = (d) => [...dirs.get(d)].sort((x, y) => y[1] - x[1])[0][0];
+    $('#dirs').replaceChildren(...[...dirs.keys()].map((d) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = d === dir ? 'on' : '';
+      b.textContent = `${top(d)} 방면`;
+      b.onclick = () => { dir = d; render(rows); };
+      return b;
+    }));
+    const first = mine[0];
+    $('#mark').textContent = (first.routeShortName || '').normalize('NFKC').slice(0, 4) || '🚆';
+    const date = $('#date').value, dow = '일월화수목금토'[new Date(`${date}T00:00:00Z`).getUTCDay()];
+    $('#sub').textContent = `${lineKo || ko(jaPart(first.routeLongName), 'line')} · ${top(dir)} 방면 · ${date.slice(5).replace('-', '/')}(${dow})`;
+
+    const list = mine.filter((s) => (s.directionId ?? '0') === dir).map((s) => {
+      const t = new Date(new Date(s.place.departure).getTime() + 9 * 3600e3);
+      let hh = t.getUTCHours();
+      if (t.toISOString().slice(0, 10) > date) hh += 24;
+      return { hh, mm: t.getUTCMinutes(), ...parseHeadsign(s.headsign) };
+    }).sort((a, b) => a.hh - b.hh || a.mm - b.mm);
+    const mainDest = top(dir);
+    const others = [...new Set(list.map((x) => x.destKo).filter((d) => d !== mainDest))];
+    $('#legend').replaceChildren(...[
+      Object.assign(document.createElement('span'), { textContent: `표시 없음: ${mainDest}행` }),
+      ...others.map((d) => { const s = document.createElement('span'); s.innerHTML = `<b></b>${d}행`; s.querySelector('b').textContent = d.slice(0, 2); return s; }),
+      list.some((x) => x.typeKo && !/보통|각역정차/.test(x.typeKo)) && Object.assign(document.createElement('span'), { textContent: '빨간 글자: 급행·쾌속 등 (아래 작은 글씨에 종류)' }),
+    ].filter(Boolean));
+
+    const now = todayJst() === date ? jstNow() : null;
+    const nowMin = now ? now.getUTCHours() * 60 + now.getUTCMinutes() : -1;
+    const atMin = /^\d\d:\d\d$/.test(at) ? Number(at.slice(0, 2)) * 60 + Number(at.slice(3)) : -1;
+    const byHour = new Map();
+    for (const x of list) (byHour.get(x.hh) || byHour.set(x.hh, []).get(x.hh)).push(x);
+    const table = document.createElement('table');
+    for (const [hh, xs] of byHour) {
+      const tr = table.insertRow();
+      if (now && Math.floor(nowMin / 60) === hh) tr.className = 'now';
+      const th = tr.insertCell(); th.className = 'h'; th.textContent = pad(hh % 24 === hh ? hh : hh - 24);
+      const td = tr.insertCell();
+      const box = document.createElement('div'); box.className = 'mins';
+      for (const x of xs) {
+        const m = document.createElement('div');
+        const t = hh * 60 + x.mm;
+        const fast = x.typeKo && !/보통|각역정차/.test(x.typeKo);
+        m.className = `m${fast ? ' fast' : ''}${t === atMin ? ' mine' : ''}${now && t < nowMin ? ' past' : ''}`;
+        m.textContent = pad(x.mm);
+        const notes = [x.destKo !== mainDest ? x.destKo.slice(0, 2) : '', fast ? x.typeKo : ''].filter(Boolean).join('·');
+        if (notes) m.append(Object.assign(document.createElement('small'), { textContent: notes }));
+        m.title = `${pad(hh)}:${pad(x.mm)} ${x.typeKo ? `${x.typeKo} ` : ''}${x.destKo}행`;
+        box.append(m);
+      }
+      td.append(box);
+    }
+    $('#table').replaceChildren(table);
+    table.querySelector('.m.mine')?.scrollIntoView({ block: 'center' });
+  }
+
+  if (!stop || !route) { $('#table').innerHTML = '<p class="msg">시간표 정보가 없습니다.</p>'; return; }
+  fetchDay($('#date').value).then(render).catch((e) => {
+    console.warn(e);
+    $('#table').innerHTML = '<p class="msg">시간표를 불러오지 못했습니다. 잠시 후 다시 열어 주세요.</p>';
+  });
+})();

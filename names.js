@@ -306,5 +306,39 @@ window.JRMNames = (() => {
       .replace(/\s+/g, ' ').replace(/\(\s+/g, '(').trim();
   }
 
-  return { ko, gateKo, kanaToHangul, hasJapanese, koParts, joinParts };
+  // Hepburn romaji → hiragana → Hangul, for names that only come with a romanised reading
+  // ("Hikarigaoka" → 히카리가오카, "Chūō-rinkan" → 주오린칸, "Shin-Okachimachi" → 신오카치마치).
+  const ROMA = (() => {
+    const t = {};
+    const rows = { '': 'あいうえお', k: 'かきくけこ', s: 'さしすせそ', t: 'たちつてと', n: 'なにぬねの', h: 'はひふへほ', m: 'まみむめも', r: 'らりるれろ', g: 'がぎぐげご', z: 'ざじずぜぞ', d: 'だぢづでど', b: 'ばびぶべぼ', p: 'ぱぴぷぺぽ' };
+    for (const [c, kana] of Object.entries(rows)) [...'aiueo'].forEach((v, i) => { t[c + v] = kana[i]; });
+    Object.assign(t, { ya: 'や', yu: 'ゆ', yo: 'よ', wa: 'わ', wo: 'を', shi: 'し', chi: 'ち', tsu: 'つ', fu: 'ふ', ji: 'じ', di: 'ぢ', du: 'づ', si: 'し', ti: 'ち', tu: 'つ', hu: 'ふ', zi: 'じ', je: 'じぇ', fa: 'ふぁ', fi: 'ふぃ', fe: 'ふぇ', fo: 'ふぉ', ti_: 'てぃ', di_: 'でぃ', ye: 'いぇ', wi: 'うぃ', we: 'うぇ', va: 'ゔぁ', vi: 'ゔぃ', vu: 'ゔ', ve: 'ゔぇ', vo: 'ゔぉ' });
+    const yoon = { ky: 'き', sh: 'し', ch: 'ち', ny: 'に', hy: 'ひ', my: 'み', ry: 'り', gy: 'ぎ', j: 'じ', by: 'び', py: 'ぴ', dy: 'ぢ' };
+    for (const [c, k] of Object.entries(yoon)) Object.assign(t, { [c + 'a']: k + 'ゃ', [c + 'u']: k + 'ゅ', [c + 'o']: k + 'ょ' });
+    return t;
+  })();
+  function romajiToKana(src) {
+    let s = String(src || '').toLowerCase().normalize('NFD').replace(/ō/g, 'ou').replace(/ē/g, 'ei').replace(/([aiu])̄/g, '$1$1').replace(/̂/g, '').replace(/[̀-ͯ]/g, '');
+    s = s.replace(/ā/g, 'aa').replace(/ī/g, 'ii').replace(/ū/g, 'uu').replace(/ē/g, 'ee').replace(/ō/g, 'ou');
+    let out = '', i = 0;
+    while (i < s.length) {
+      const c = s[i];
+      if (!/[a-z]/.test(c)) { i++; continue; } // spaces, hyphens, apostrophes
+      if (c === 'm' && /[bmp]/.test(s[i + 1] || '')) { out += 'ん'; i++; continue; } // Shimbashi
+      if (c === 'n' && (i + 1 === s.length || !/[aeiouy]/.test(s[i + 1]))) { out += 'ん'; i += 1 + (s[i + 1] === "'" ? 1 : 0); continue; }
+      if (c !== 'n' && s[i + 1] === c && /[bcdfghjkmpqrstvwxz]/.test(c)) { out += 'っ'; i++; continue; }
+      if (c === 't' && s[i + 1] === 'c' && s[i + 2] === 'h') { out += 'っ'; i++; continue; }
+      let hit = null;
+      for (const len of [3, 2, 1]) { const k = s.slice(i, i + len); if (ROMA[k]) { hit = [k, ROMA[k]]; break; } }
+      if (!hit) return null; // not romaji
+      out += hit[1]; i += hit[0].length;
+    }
+    return out;
+  }
+  function romajiKo(src) {
+    const kana = romajiToKana(src);
+    return kana ? kanaToHangul(kana) : null;
+  }
+
+  return { ko, gateKo, kanaToHangul, hasJapanese, koParts, joinParts, romajiKo };
 })();

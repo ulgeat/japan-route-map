@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>역 시간표 · 일본 여행 경로 지도</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <style>
+    :root {
+      --bg: #f6f5f2; --surface: #ffffff; --surface-2: #f1f1ee; --border: #e3e1dc; --text: #1c1d21; --text-2: #4a4d52; --muted: #8a8d91;
+      --accent: #c8102e; --line: #888;
+      --font: "Pretendard", system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #141518; --surface: #1c1d21; --surface-2: #24262b; --border: #33353b; --text: #ececee; --text-2: #c2c4c9; --muted: #8b8e94; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); }
+    main { max-width: 720px; margin: 0 auto; padding: 20px 16px 48px; }
+    header { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+    .mark { flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--line); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 15px; }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+    .sub { color: var(--text-2); font-size: 13px; }
+    .bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 12px 0; }
+    .bar input[type=date] { font: inherit; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+    .dirs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .dirs button { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; }
+    .dirs button.on { background: var(--text); color: var(--surface); border-color: var(--text); font-weight: 600; }
+    .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-2); margin: 8px 0 12px; }
+    .legend b { display: inline-block; min-width: 18px; text-align: center; padding: 0 4px; border-radius: 4px; background: var(--surface-2); color: var(--text); margin-right: 4px; font-size: 11.5px; }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    td { border-top: 1px solid var(--border); padding: 6px 10px; vertical-align: top; }
+    tr:first-child td { border-top: 0; }
+    td.h { width: 52px; text-align: center; font-weight: 800; font-size: 16px; background: var(--surface-2); font-variant-numeric: tabular-nums; }
+    tr.now td.h { background: var(--line); color: #fff; }
+    .mins { display: flex; flex-wrap: wrap; gap: 4px 4px; }
+    .m { position: relative; min-width: 40px; padding: 2px 4px 1px; border-radius: 6px; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; line-height: 1.25; }
+    .m small { display: block; font-size: 10px; color: var(--muted); line-height: 1.2; white-space: nowrap; }
+    .m.fast { color: #b3261e; }
+    .m.past { opacity: 0.45; }
+    .m.mine { background: var(--line); color: #fff; font-weight: 700; }
+    .m.mine small { color: #fff; opacity: 0.85; }
+    .msg { color: var(--muted); padding: 24px 0; text-align: center; }
+    .foot { margin-top: 14px; color: var(--muted); font-size: 11.5px; }
+    .foot a { color: inherit; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="mark" id="mark"></div>
+      <div>
+        <h1 id="title">시간표</h1>
+        <div class="sub" id="sub"></div>
+      </div>
+    </header>
+    <div class="bar">
+      <input type="date" id="date" aria-label="날짜">
+      <div class="dirs" id="dirs"></div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div id="table"><p class="msg">시간표 불러오는 중…</p></div>
+    <p class="foot">실제 시간표 기준 (Transitous, 공개 GTFS 데이터). 지연·운휴는 반영되지 않습니다. 진하게 표시된 열차가 일정에서 타는 편입니다.</p>
+  </main>
+  <script src="names.js?v=103"></script>
+  <script src="timetable.js?v=103"></script>
+</body>
+</html>

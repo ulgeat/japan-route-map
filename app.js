@@ -132,15 +132,21 @@
 
   // Paths are kept as [[lat, lng], …] in memory and as encoded polyline strings in localStorage.
   const mapRoutes = (entry, f) => (entry?.options ? { ...entry, options: entry.options.map(f) } : f(entry));
-  const packRoute = (r) => (r?.paths ? { ...r, paths: r.paths.map((p) => (Array.isArray(p.coords) ? { ...p, coords: encodePolyline(p.coords) } : p)) } : r);
-  const unpackRoute = (r) => (r?.paths ? { ...r, paths: r.paths.map((p) => (typeof p.coords === 'string' ? { ...p, coords: decodePolyline(p.coords) } : p)) } : r);
+  // Shapes are stored as encoded polylines — also those of the other trips of a grouped route
+  // (route.times[].paths): left as raw arrays they filled localStorage, and the cache then dropped
+  // older entries, so other days' routes were fetched again.
+  const packPaths = (ps) => ps.map((p) => (Array.isArray(p.coords) ? { ...p, coords: encodePolyline(p.coords) } : p));
+  const unpackPaths = (ps) => ps.map((p) => (typeof p.coords === 'string' ? { ...p, coords: decodePolyline(p.coords) } : p));
+  const mapTimes = (r, f) => (r.times ? { times: r.times.map((t) => (t.paths ? { ...t, paths: f(t.paths) } : t)) } : {});
+  const packRoute = (r) => (r?.paths ? { ...r, paths: packPaths(r.paths), ...mapTimes(r, packPaths) } : r);
+  const unpackRoute = (r) => (r?.paths ? { ...r, paths: unpackPaths(r.paths), ...mapTimes(r, unpackPaths) } : r);
   function packCache(c) {
     return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, mapRoutes(v, packRoute)]));
   }
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw|tw2)\|/.test(k)) continue; // superseded by 'tw3' entries (Transitous timetables first)
+      if (/^(transit|t5|t10|tall|tw|tw2|tw3)\|/.test(k)) continue; // superseded by 'tw4' entries (Transitous, with stop / route ids)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -220,7 +226,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw3' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw4' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -525,12 +531,31 @@
     return (m ? m[1] : t).trim();
   };
   const stopNo = (code) => { const m = /^([A-Z]{1,3})-?(\d+)$/.exec(String(code || '').normalize('NFKC')); return m ? { s: m[1], n: m[2] } : null; };
+  // Transitous gives every stop as "光が丘 Hikarigaoka": when the Japanese has no Korean yet, read the
+  // romaji (→ 히카리가오카) and remember it with the other learned names
+  let learnTimer = null;
+  function learnFromRomaji(full) {
+    const ja = jaPart(full), en = String(full || '').normalize('NFKC').slice(ja.length).replace(/\(.*?\)/g, '').trim();
+    if (!ja || !en || !N.hasJapanese(ja)) return;
+    for (const key of new Set([ja, cleanName(ja, 'station'), ja.replace(/〈.*〉$/, '')])) {
+      const known = N.ko(key, learned);
+      if (known && !N.hasJapanese(known)) continue;
+      const k = N.romajiKo(en);
+      if (k) learned[key] = k;
+    }
+    clearTimeout(learnTimer);
+    learnTimer = setTimeout(() => store(LS_NAMES, learned), 500);
+  }
+
   function normalizeTransitous(it, a, b, depMs) {
     const steps = [], paths = [];
     it.legs.forEach((l) => {
       const t0 = Date.parse(l.startTime), t1 = Date.parse(l.endTime);
       const min = Math.max(0, Math.round((t1 - t0) / MIN));
       const geo = l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision || 6).map(([x, y]) => [round5(x), round5(y)]) : [];
+      if (l.from?.name && l.from.name !== 'START') learnFromRomaji(l.from.name);
+      if (l.to?.name && l.to.name !== 'END') learnFromRomaji(l.to.name);
+      if (l.headsign) learnFromRomaji(String(l.headsign).normalize('NFKC').replace(/^\(.+?\)\s*/, ''));
       const fromName = l.from?.name && l.from.name !== 'START' ? jaPart(l.from.name) : null;
       const toName = l.to?.name && l.to.name !== 'END' ? jaPart(l.to.name) : null;
       if (l.mode === 'WALK') {
@@ -550,6 +575,7 @@
         steps.push({
           kind: 'rail', move: 'bus', bus: true, line: `${company} ${route}`, route, company, color, dest,
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
+          stopId: l.from.stopId || null, routeId: l.routeId || null, dirId: l.directionId ?? null,
           stopsCount: (l.intermediateStops?.length ?? 0) + 1, dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
         });
       } else {
@@ -560,6 +586,7 @@
           trainType: tm ? tm[1] : '', timetable: true,
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
           fromNo: stopNo(l.from.stopCode), toNo: stopNo(l.to.stopCode),
+          stopId: l.from.stopId || null, routeId: l.routeId || null, dirId: l.directionId ?? null, // for the timetable page
           dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
         });
       }
@@ -2366,6 +2393,17 @@
   const openRideTimes = new Set();
   function rideTimes(leg, s, b, part) {
     const r = leg.route;
+    // Transitous rides: the button opens the station's full timetable for this line in a new tab
+    if (part === 'button' && s.stopId && s.routeId) {
+      const shifted = s.dep ? parseIsoJst(s.dep) + (leg.shiftMs || 0) : null;
+      const q = new URLSearchParams({ stop: s.stopId, route: s.routeId, date: shifted != null ? fmtIsoJst(shifted).slice(0, 10) : '',
+        at: shifted != null ? fmtHM(shifted) : '', name: s.from || '', line: s.bus ? `${busCompanyKo(s)} ${busRouteKo(s.route)}` : s.line || '', color: s.color || '' });
+      if (s.dirId != null) q.set('dir', s.dirId);
+      return h('a', { class: 'tt-btn', href: `timetable.html?${q}`, target: '_blank', rel: 'noopener', title: '이 역의 이 노선 하루 시간표 (새 탭)' }, '시간표');
+    }
+    return null;
+    // (the earlier inline list of departures, kept unused below)
+    // eslint-disable-next-line no-unreachable
     if (!r?.times || r.times.length < 2 || VIEW) return null;
     const k = r.steps.filter((x) => x.kind === 'rail').indexOf(s);
     if (k < 0) return null;
@@ -3521,8 +3559,8 @@
     return true;
   }
 
-  // links made before the 'tw3' transit key still carry their routes under 'tw2'
-  const sharedKey = (k) => k.replace(/^tw2\|/, 'tw3|');
+  // links made before the 'tw4' transit key carry their routes under 'tw2' / 'tw3'
+  const sharedKey = (k) => k.replace(/^tw[23]\|/, 'tw4|');
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);

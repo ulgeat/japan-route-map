@@ -547,6 +547,29 @@
     learnTimer = setTimeout(() => store(LS_NAMES, learned), 500);
   }
 
+  // A shape that doubles back: far longer than the ride through its stops, or turning around
+  function badShape(geo, stopsLine) {
+    const len = (pts) => pts.reduce((t, p, i) => (i ? t + haversine({ lat: pts[i - 1][0], lng: pts[i - 1][1] }, { lat: p[0], lng: p[1] }) : 0), 0);
+    let uturns = 0;
+    for (let i = 2; i < geo.length; i++) {
+      const ax = geo[i - 1][0] - geo[i - 2][0], ay = geo[i - 1][1] - geo[i - 2][1], bx = geo[i][0] - geo[i - 1][0], by = geo[i][1] - geo[i - 1][1];
+      const n = Math.hypot(ax, ay) * Math.hypot(bx, by);
+      if (n && (ax * bx + ay * by) / n < -0.86) uturns++;
+    }
+    return uturns >= 2 || len(geo) > len(stopsLine) * 1.6 + 1000;
+  }
+  // the line two stations share (OpenStreetMap station data), preferring the operator given
+  function lineBetween(fromJa, fromPt, toJa, toPt, company) {
+    if (!stationsData || !fromJa || !toJa) return null;
+    const near = (ja, pt) => stationsData.stations.filter((st) => stKey(st[0]) === stKey(ja)
+      && haversine({ lat: st[3], lng: st[4] }, { lat: pt[0], lng: pt[1] }) < 600);
+    const a = new Set(near(fromJa, fromPt).flatMap((st) => st[5]));
+    const shared = [...new Set(near(toJa, toPt).flatMap((st) => st[5]))].filter((i) => a.has(i)).map((i) => stationsData.lines[i]);
+    if (!shared.length) return null;
+    const jr = /^JR/.test(company || '') ? shared.filter((L) => /東日本|JR/.test(L.op) || /^JR/.test(L.n)) : shared;
+    return (jr.length ? jr : shared).sort((x, y) => (y.ref ? 1 : 0) - (x.ref ? 1 : 0))[0];
+  }
+
   function normalizeTransitous(it, a, b, depMs) {
     const steps = [], paths = [];
     it.legs.forEach((l) => {
@@ -569,7 +592,8 @@
       const head = String(l.headsign || '').normalize('NFKC');
       const tm = /^\((.+?)\s+[A-Za-z][^)]*\)\s*/.exec(head);
       const dest = jaPart(tm ? head.slice(tm[0].length) : head);
-      const pts = geo.length > 1 ? geo : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      const stopsLine = [[l.from.lat, l.from.lon], ...(l.intermediateStops || []).map((x) => [x.lat, x.lon]), [l.to.lat, l.to.lon]];
+      const pts = geo.length > 1 && !badShape(geo, stopsLine) ? geo : stopsLine;
       if (l.mode === 'BUS') {
         const route = (l.routeShortName || l.displayName || '').normalize('NFKC');
         steps.push({
@@ -580,12 +604,20 @@
         });
       } else {
         let line = jaPart(l.routeLongName || l.displayName || l.routeShortName);
+        let inferred = null;
+        if (/^\d+$/.test(String(l.routeShortName || line).normalize('NFKC')) && !l.routeLongName) {
+          // a route number, not a name: the line both stations share
+          inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company);
+          line = inferred ? inferred.n : `${company || 'JR'} 열차`;
+        }
         if (/東京都交通局|都営/.test(company) && /^(浅草|三田|新宿|大江戸)線$/.test(line)) line = `都営${line}`;
         steps.push({
-          kind: 'rail', move: l.mode === 'SUBWAY' ? 'local_train' : 'local_train', line, company, color, dest,
+          kind: 'rail', move: l.mode === 'SUBWAY' ? 'local_train' : 'local_train', line, company: inferred ? inferred.op : company,
+          color: inferred?.c ? (inferred.c.startsWith('#') ? inferred.c : `#${inferred.c}`) : color, dest,
           trainType: tm ? tm[1] : '', timetable: true,
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
           fromNo: stopNo(l.from.stopCode), toNo: stopNo(l.to.stopCode),
+          sym: inferred?.ref || null, inferred: !!inferred || /^\d+$/.test(String(l.routeShortName || "")),
           stopId: l.from.stopId || null, routeId: l.routeId || null, dirId: l.directionId ?? null, // for the timetable page
           dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
         });
@@ -639,8 +671,10 @@
       fromPlace: `${a.lat},${a.lng}`, toPlace: `${b.lat},${b.lng}`, time: new Date(depMs).toISOString(),
       numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK',
     });
+    await loadStations();
     const json = await fetchJson(`${TRANSITOUS}?${q}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
-    const seen = new Set(), options = [];
+    const seen = new Set();
+    let options = [];
     for (const it of json.itineraries || []) {
       if (!it.legs?.some((l) => l.mode !== 'WALK')) continue;
       const o = normalizeTransitous(it, a, b, depMs);
@@ -649,6 +683,10 @@
       if (seen.has(sig)) continue;
       seen.add(sig); options.push(o);
     }
+    // the numbered JR feed repeats trips the named feed has: keep the named one when the stations match
+    const stationsKey = (o) => o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.from}>${x.to}`).join('|');
+    const named = new Set(options.filter((o) => !o.steps.some((x) => x.inferred)).map(stationsKey));
+    options = options.filter((o) => !o.steps.some((x) => x.inferred) || !named.has(stationsKey(o)));
     if (!options.length) return null;
     return { provider: 'transitous', requestedDep: fmtLocalIso(depMs), options: groupByRoute(options), busChecked: true };
   }
@@ -2180,7 +2218,7 @@
     [/都電荒川線|東京さくらトラム/, 'SA'], [/日暮里・舎人ライナー/, 'NT'],
   ];
   function lineSymbol(s) {
-    const fromData = s.fromNo?.s || s.toNo?.s;
+    const fromData = s.fromNo?.s || s.toNo?.s || s.sym;
     if (fromData) return fromData;
     const name = String(s.line || '').normalize('NFKC');
     return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || null;

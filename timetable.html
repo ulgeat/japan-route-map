@@ -64,6 +64,12 @@
     body.embed .top .legend { margin-bottom: 8px; }
     body.embed .mark { width: 34px; height: 34px; font-size: 13px; }
     body.embed h1 { font-size: 17px; }
+
+    /* line mark | station number + name on one line, details under it */
+    header { align-items: center; }
+    h1 { display: flex; align-items: center; gap: 8px; line-height: 1.2; }
+    h1 .stno, h1 .stno-img { margin-right: 0; vertical-align: 0; flex: none; }
+    #stno:empty { display: none; }
   </style>
 </head>
 <body>
@@ -85,7 +91,7 @@
     <div id="table"><p class="msg">시간표 불러오는 중…</p></div>
     <p class="foot">실제 시간표 기준 (Transitous, 공개 GTFS 데이터). 지연·운휴는 반영되지 않습니다.</p>
   </main>
-  <script src="names.js?v=106"></script>
-  <script src="timetable.js?v=106"></script>
+  <script src="names.js?v=107"></script>
+  <script src="timetable.js?v=107"></script>
 </body>
 </html>

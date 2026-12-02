@@ -1379,9 +1379,59 @@
     }));
     return true;
   }
+  // Liberty recoloured after Google Maps: pale ground, green parks, light-blue water, white streets,
+  // yellow motorways, flat grey buildings, fewer icons. Bus stops (blue squares everywhere) are hidden.
+  function googleLook(style) {
+    const set = (l, k, v) => { (l.paint ||= {})[k] = v; };
+    const hide = (l) => { (l.layout ||= {}).visibility = 'none'; };
+    for (const l of style.layers) {
+      const id = l.id;
+      if (id === 'background') set(l, 'background-color', '#f3f2ef');
+      else if (id === 'park' || /landcover_(grass|wood)/.test(id)) { set(l, 'fill-color', '#cdebc6'); set(l, 'fill-opacity', 1); }
+      else if (id === 'park_outline') hide(l);
+      else if (id === 'landuse_residential') hide(l);
+      else if (id === 'landuse_hospital') set(l, 'fill-color', '#f6e3e3');
+      else if (id === 'landuse_school') set(l, 'fill-color', '#ece9e2');
+      else if (id === 'water') set(l, 'fill-color', '#a6d3f7');
+      else if (/^waterway_(river|other|tunnel)$/.test(id)) set(l, 'line-color', '#a6d3f7');
+      else if (id === 'building') { set(l, 'fill-color', '#e6e4e0'); set(l, 'fill-outline-color', '#d9d6d1'); delete l.maxzoom; }
+      else if (id === 'building-3d') hide(l);
+      else if (l.type === 'line' && /motorway/.test(id)) set(l, 'line-color', /casing/.test(id) ? '#e2b35c' : '#fbd27f');
+      else if (l.type === 'line' && /trunk_primary/.test(id)) set(l, 'line-color', /casing/.test(id) ? '#e6d29a' : '#fff1c2');
+      else if (l.type === 'line' && /casing/.test(id)) set(l, 'line-color', '#dcd9d4');
+      else if (l.type === 'line' && /(secondary_tertiary|_link|minor|street|service_track)$/.test(id)) set(l, 'line-color', '#ffffff');
+      else if (l.type === 'line' && /rail$/.test(id)) set(l, 'line-color', '#c4c4c4');
+      else if (id === 'poi_transit') hide(l);
+      else if (id === 'poi_r1') l.minzoom = 16;
+      else if (id === 'poi_r7') l.minzoom = 17;
+      else if (id === 'poi_r20') l.minzoom = 18;
+      if (l.type === 'symbol' && l.paint?.['text-color'] && /^(label_|poi_|highway-name)/.test(id)) set(l, 'text-color', /^poi_/.test(id) ? '#6b6f73' : '#4f5357');
+    }
+    return style;
+  }
+
+  // a Google-style station mark: small rounded grey square with a white train
+  function stationIcon() {
+    const S = 36, c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.roundRect(1, 1, S - 2, S - 2, 8); g.fill();
+    g.fillStyle = '#5f6b7a';
+    g.beginPath(); g.roundRect(4, 4, S - 8, S - 8, 6); g.fill();
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.roundRect(11, 8, 14, 15, 3); g.fill();              // car body
+    g.fillStyle = '#5f6b7a';
+    g.fillRect(13, 11, 10, 5);                                            // window
+    g.beginPath(); g.arc(14.5, 19.5, 1.4, 0, 7); g.arc(21.5, 19.5, 1.4, 0, 7); g.fill(); // lights
+    g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(13, 28); g.lineTo(15, 24); g.moveTo(23, 28); g.lineTo(21, 24); g.stroke(); // legs
+    return g.getImageData(0, 0, S, S);
+  }
+
   // OpenFreeMap's style with its vector source pointed at jrmko:// and Korean label fields
   async function koStyle(ml) {
-    const style = await (await fetch(OFM_STYLE)).json();
+    const style = googleLook(await (await fetch(OFM_STYLE)).json());
     for (const l of style.layers) {
       if (l.type === 'symbol' && l.layout?.['text-field'] && !/shield|one_way|housenumber/.test(l.id)) l.layout['text-field'] = KO_LABEL;
     }
@@ -1420,19 +1470,22 @@
       if (vec) {
         const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['match', ['get', 'subclass'], ['station', 'subway', 'tram_stop'], true, false]];
         const jaName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
-        this.map.addLayer({ id: 'jrm-station-dot', type: 'circle', source: vec, 'source-layer': 'poi', minzoom: 12, filter: isStation,
-          paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 3, 16, 6], 'circle-color': '#ffffff',
-            'circle-stroke-color': '#1c1d21', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 12, 1.5, 16, 2.5] } });
+        if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
+        // one mark per station: icons collide with each other, so the several features of one station
+        // (one per line) show once; the name is optional, so a crowded spot keeps the square only
         this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 13, filter: isStation,
           layout: {
+            'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.8, 16, 1.05],
+            'icon-padding': 4, 'text-optional': true,
             'text-field': ['case', ['has', 'name:jrm'],
               ['format', ['case', ['==', ['slice', ['get', 'name:jrm'], ['-', ['length', ['get', 'name:jrm']], 1]], '역'],
                 ['get', 'name:jrm'], ['concat', ['get', 'name:jrm'], '역']], {}, '\n', {}, jaName, { 'font-scale': 0.78 }],
               ['concat', jaName, '駅']],
             'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 13.5],
-            'text-anchor': 'top', 'text-offset': [0, 0.6], 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'],
+            'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'],
           },
-          paint: { 'text-color': '#1c1d21', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+          paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6,
+            'text-opacity': ['step', ['zoom'], 0, 14, 1] } });
         this.map.addLayer({ id: 'jrm-exits', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 17,
           filter: ['all', ['==', ['get', 'class'], 'entrance'], ['==', ['get', 'subclass'], 'subway_entrance']],
           layout: { 'text-field': ['coalesce', ['get', 'name:jrm'], ['get', 'ref'], ['get', 'name']], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5 },

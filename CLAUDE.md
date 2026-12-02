@@ -272,4 +272,4 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - `tools/build-stations.mjs`가 Overpass API 응답(간토 bbox의 route 릴레이 + 정차 노드 + railway=station)으로 `data/stations.json`(역 1,239개, 노선 134개, 약 100KB)을 만든다. 데이터 © OpenStreetMap contributors (ODbL).
 - route 릴레이는 방향·급행별로 따로 있어서 운영사 + 노선 이름(각역정차/快速 등 제거)으로 합친다. 노선 기호(ref)로 합치면 안 된다: 도부 TS는 스카이트리 라인과 다이시선이 같이 쓴다.
 - overpass-api.de가 자주 502(용량 초과)를 준다. 지수 백오프로 재시도.
-- 앱: OpenFreeMap 역 라벨에 노선 기호를 노선 색으로 표시(최대 6개), 역을 누르면 장소 카드(구글 조회 없음)에 "지나는 노선"과 운영사별 구내도 검색 링크(`<역>駅 構内図 site:<운영사 도메인>`). Google 지도의 장소 카드도 역이면(이름이 역/駅이거나 유형이 역) 300m 안 같은 이름 역의 노선을 보여준다.
+- 앱: OpenFreeMap 역 라벨 아래에 운영사 로고(icons/operators, 최대 4개, SVG를 viewBox 기준 고정 높이로 래스터화해 addImage, format의 image 섹션), 역을 누르면 장소 카드(구글 조회 없음)에 "지나는 노선"과 운영사별 구내도 검색 링크(`<역>駅 構内図 site:<운영사 도메인>`). Google 지도의 장소 카드도 역이면(이름이 역/駅이거나 유형이 역) 300m 안 같은 이름 역의 노선을 보여준다.

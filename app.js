@@ -1410,6 +1410,37 @@
     return style;
   }
 
+  // Operator logo SVG → map image at a fixed height. The files come with every kind of size
+  // (viewBox only, odd width/height), so the <svg> gets an explicit size from its viewBox first.
+  async function svgImage(url, H = 56) {
+    const text = await (await fetch(url)).text();
+    const tag = /<svg\b[^>]*>/.exec(text)?.[0];
+    if (!tag) throw new Error('no svg');
+    const vb = /viewBox="([^"]+)"/.exec(tag)?.[1]?.trim().split(/[\s,]+/).map(Number);
+    const wa = parseFloat(/\bwidth="([\d.]+)/.exec(tag)?.[1]), ha = parseFloat(/\bheight="([\d.]+)/.exec(tag)?.[1]);
+    const ratio = vb?.length === 4 && vb[3] ? vb[2] / vb[3] : wa && ha ? wa / ha : 1;
+    const W = Math.max(1, Math.round(H * ratio));
+    const fixed = tag.replace(/\s(width|height)="[^"]*"/g, '').replace(/^<svg/, `<svg width="${W}" height="${H}"${vb ? '' : ` viewBox="0 0 ${wa || W} ${ha || H}"`}`);
+    const blob = new Blob([text.replace(tag, fixed)], { type: 'image/svg+xml' });
+    const img = new Image();
+    img.src = URL.createObjectURL(blob);
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.getContext('2d').drawImage(img, 0, 0, W, H);
+    URL.revokeObjectURL(img.src);
+    return c.getContext('2d').getImageData(0, 0, W, H);
+  }
+  async function addOperatorLogos(map) {
+    const ok = new Set();
+    await Promise.all([...new Set(OPERATOR_LOGOS.map(([, k]) => k))].map(async (k) => {
+      try { map.addImage(`op-${k}`, await svgImage(`icons/operators/${k}.svg`, 72), { pixelRatio: 3.2 }); ok.add(k); } catch (e) { console.warn('logo', k, e); }
+    }));
+    map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
+    return ok;
+  }
+  const opLogoKey = (op) => OPERATOR_LOGOS.find(([re]) => re.test(op))?.[1] || null;
+
   // a Google-style station mark: small rounded grey square with a white train
   function stationIcon() {
     const S = 36, c = document.createElement('canvas');
@@ -1470,26 +1501,25 @@
       const sd = await loadStations();
       if (sd) {
         if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
-        // up to 6 line codes per station, each in its line colour ("G TS"); more show as "+n"
+        // under the name: the logos of the companies whose trains stop there (up to 4)
+        const logos = await addOperatorLogos(this.map);
         const features = sd.stations.map((st, i) => {
           const props = { i, ja: st[0] };
           const ko = st[1] || N.ko(st[0], learned);
           if (ko && !N.hasJapanese(ko)) props.ko = ko.replace(/〈.*〉$/, '');
-          const ls = stationLines(st);
-          ls.slice(0, 6).forEach((L, k) => { props[`r${k}`] = L.ref || '■'; props[`c${k}`] = L.c || '#888888'; });
-          if (ls.length > 6) props.more = ` +${ls.length - 6}`;
+          const ops = [...new Set(stationLines(st).map((L) => opLogoKey(L.op)).filter((k) => k && logos.has(k)))];
+          ops.slice(0, 4).forEach((k, n) => { props[`o${n}`] = `op-${k}`; });
           return { type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [st[4], st[3]] } };
         });
         this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features } });
-        const slot = (k) => [k ? ' ' : '', {}, ['coalesce', ['get', `r${k}`], ''], { 'text-color': ['coalesce', ['get', `c${k}`], '#000000'] }];
+        const slot = (k) => [k ? '  ' : '', {}, ['image', ['coalesce', ['get', `o${k}`], 'op-none']], {}];
         this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: 'jrm-stations', minzoom: 12,
           layout: {
             'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.7, 16, 1.05],
             'icon-padding': 4, 'text-optional': true,
             'text-field': ['step', ['zoom'], '',
               14, ['format', ['case', ['has', 'ko'], ['concat', ['get', 'ko'], '역'], ['concat', ['get', 'ja'], '駅']], {}, '\n', {},
-                ['get', 'ja'], { 'font-scale': 0.78 }, '\n', {}, ...[0, 1, 2, 3, 4, 5].flatMap(slot),
-                ['coalesce', ['get', 'more'], ''], {}]],
+                ['get', 'ja'], { 'font-scale': 0.78 }, '\n', {}, ...[0, 1, 2, 3].flatMap(slot)]],
             'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 14, 11, 16, 13.5],
             'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 10,
           },

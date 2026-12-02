@@ -1402,10 +1402,47 @@
       else if (l.type === 'line' && /(secondary_tertiary|_link|minor|street|service_track)$/.test(id)) set(l, 'line-color', '#ffffff');
       else if (l.type === 'line' && /rail$/.test(id)) set(l, 'line-color', '#c4c4c4');
       else if (id === 'poi_transit') hide(l);
-      else if (id === 'poi_r1') l.minzoom = 16;
-      else if (id === 'poi_r7') l.minzoom = 17;
-      else if (id === 'poi_r20') l.minzoom = 18;
-      if (l.type === 'symbol' && l.paint?.['text-color'] && /^(label_|poi_|highway-name)/.test(id)) set(l, 'text-color', /^poi_/.test(id) ? '#6b6f73' : '#4f5357');
+      // places of interest like Google: the important ones (low rank) first, ordinary shops when zoomed in
+      else if (id === 'poi_r1') l.minzoom = 14.5;
+      else if (id === 'poi_r7') l.minzoom = 15.5;
+      else if (id === 'poi_r20') l.minzoom = 17;
+      if (l.type === 'symbol' && l.paint?.['text-color'] && /^(label_|highway-name)/.test(id)) set(l, 'text-color', '#4f5357');
+      // place names coloured by kind, as Google does: food orange, shops blue, nature green, sights teal
+      // bus stops, stations and entrances are not places to show (stations have their own layer)
+      if (/^poi_r/.test(id)) l.filter = ['all', l.filter, ['!', ['match', ['get', 'class'], ['bus', 'railway', 'entrance'], true, false]]];
+      // block names (浅草四丁目 …) fill the map at street zoom and push out sights and shops: Google
+      // shows them only close in
+      if (id === 'label_other') { l.minzoom = Math.max(l.minzoom || 0, 15.8); set(l, 'text-color', '#8a8d91'); }
+      if (/^poi_r/.test(id)) {
+        set(l, 'text-color', ['match', ['get', 'class'],
+          ['restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'ice_cream', 'bakery', 'food'], '#c2581d',
+          ['shop', 'grocery', 'clothing_store', 'department_store', 'convenience', 'mall', 'books', 'gift', 'jewelry', 'shoes', 'music', 'alcohol_shop'], '#3c64c2',
+          ['park', 'garden', 'campsite', 'zoo', 'golf', 'pitch'], '#2f7d3a',
+          ['attraction', 'museum', 'art_gallery', 'castle', 'monument', 'theatre', 'cinema', 'place_of_worship', 'religion', 'aquarium', 'stadium'], '#1f7a87',
+          ['lodging', 'hotel'], '#b8406e',
+          ['hospital', 'doctors', 'dentist', 'pharmacy'], '#b3362c',
+          '#6b6f73']);
+        set(l, 'text-halo-color', '#ffffff'); set(l, 'text-halo-width', 1.4);
+      }
+    }
+    // The tiles' rank puts stations and bus stops first, so poi_r1 (rank 1–6) is nearly all transit
+    // and sights / restaurants sit at rank 20+. Pick by kind instead: sights and parks from z14, food,
+    // shops and hotels from z15.5, everything else from z16.5 (rank still orders them within a kind).
+    const tpl = style.layers.find((l) => l.id === 'poi_r1');
+    if (tpl) {
+      const i = style.layers.indexOf(tpl);
+      const kinds = (list) => ['match', ['get', 'class'], list, true, false];
+      const MAJOR = ['attraction', 'museum', 'art_gallery', 'castle', 'monument', 'place_of_worship', 'religion', 'theatre', 'zoo', 'aquarium', 'stadium', 'park', 'garden', 'department_store', 'mall'];
+      const DAILY = ['restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'ice_cream', 'bakery', 'food', 'shop', 'grocery', 'clothing_store', 'convenience', 'books', 'gift', 'lodging', 'hotel', 'cinema'];
+      const skip = ['bus', 'railway', 'entrance'];
+      const layout = { ...tpl.layout, visibility: 'visible', 'symbol-sort-key': ['get', 'rank'], 'text-font': ['Noto Sans Regular'] };
+      const mk = (id, minzoom, filter) => ({ ...tpl, id, minzoom, layout,
+        filter: ['all', ['match', ['geometry-type'], ['Point', 'MultiPoint'], true, false], filter] });
+      for (const l of style.layers) if (/^poi_r/.test(l.id)) hide(l);
+      style.layers.splice(i, 0,
+        mk('jrm-poi-major', 14, kinds(MAJOR)),
+        mk('jrm-poi-daily', 15.5, kinds(DAILY)),
+        mk('jrm-poi-other', 16.5, ['!', kinds([...MAJOR, ...DAILY, ...skip])]));
     }
     return style;
   }
@@ -1491,6 +1528,9 @@
       });
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
       this.map.on('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
+      if (params.has('debug')) window.__jrmMap = this.map; // for checking the map from the console
+      // a place kind without an icon in the sprite: draw its name without one, quietly
+      this.map.on('styleimagemissing', (e) => { if (!this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
       await new Promise((resolve, reject) => {
         this.map.once('load', resolve);
         this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });
@@ -1520,7 +1560,7 @@
             'text-field': ['step', ['zoom'], '',
               14, ['format', ['case', ['has', 'ko'], ['concat', ['get', 'ko'], '역'], ['concat', ['get', 'ja'], '駅']], {}, '\n', {},
                 ['get', 'ja'], { 'font-scale': 0.78 }, '\n', {}, ...[0, 1, 2, 3].flatMap(slot)]],
-            'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 14, 11, 16, 13.5],
+            'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 14, 10.5, 16, 12.5],
             'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 10,
           },
           paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });

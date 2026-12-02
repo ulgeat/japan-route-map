@@ -2509,7 +2509,7 @@
   // The payload rides in the URL fragment (#import=…), which browsers never send to the server,
   // and is removed from the address bar as soon as it is read. Keys still sit in the link itself,
   // so the dialog says to send it only to yourself.
-  const PUBLIC_URL = 'https://japan-route-map.pages.dev/'; // where links made on localhost point
+  const PUBLIC_URL = 'https://ulgeat.github.io/japan-route-map/'; // where links made on localhost point
   const SHARED_SETTINGS = ['googleKey', 'mapId', 'rapidKey', 'rapidHost', 'naviBase', 'order', 'walkSpeed', 'unuse', 'autoWalkM', 'subwayPref'];
   const b64url = (str) => btoa(String.fromCharCode(...new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64url = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));

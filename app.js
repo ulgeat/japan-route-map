@@ -18,7 +18,7 @@
   const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
   const DEFAULT_SETTINGS = {
     googleKey: '', mapId: '', rapidKey: '', rapidHost: NAVI_HOST, naviBase: '',
-    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true, useOdpt: true, useBus: true,
+    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true, useOdpt: true, useBus: true, useTransitous: true,
     welcomeDismissed: false, panelCollapsed: false,
   };
 
@@ -140,13 +140,14 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw)\|/.test(k)) continue; // superseded by 'tw2' entries (all candidates + walk variants)
+      if (/^(transit|t5|t10|tall|tw|tw2)\|/.test(k)) continue; // superseded by 'tw3' entries (Transitous timetables first)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
   }
 
-  function decodePolyline(str) {
+  function decodePolyline(str, precision = 5) {
+    const f = 10 ** precision;
     let i = 0, lat = 0, lng = 0;
     const out = [];
     while (i < str.length) {
@@ -156,7 +157,7 @@
         const d = result & 1 ? ~(result >> 1) : result >> 1;
         if (k === 0) lat += d; else lng += d;
       }
-      out.push([lat / 1e5, lng / 1e5]);
+      out.push([lat / f, lng / f]);
     }
     return out;
   }
@@ -219,7 +220,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw2' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw3' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -514,7 +515,90 @@
   // Toei timetables are public (CC BY 4.0) and routed locally by odpt.js. A leg uses them when both
   // ends are within ODPT_ACCESS_M of a Toei station; otherwise, or if nothing is found, NAVITIME.
   const ODPT_ACCESS_M = 900; // ≈ 15 minutes on foot
+  // ── Transitous ──
+  // Names come as "清澄白河 Kiyosumi-shirakawa" / "東京メトロ東西線 Tokyo Metro Tōzai Line": keep the
+  // Japanese; headsigns as "(急行 Express) 中央林間 Chūō-rinkan": train type + destination.
+  const TRANSITOUS = 'https://api.transitous.org/api/v6/plan';
+  const jaPart = (x) => {
+    const t = String(x || '').normalize('NFKC').trim();
+    const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
+    return (m ? m[1] : t).trim();
+  };
+  const stopNo = (code) => { const m = /^([A-Z]{1,3})-?(\d+)$/.exec(String(code || '').normalize('NFKC')); return m ? { s: m[1], n: m[2] } : null; };
+  function normalizeTransitous(it, a, b, depMs) {
+    const steps = [], paths = [];
+    it.legs.forEach((l) => {
+      const t0 = Date.parse(l.startTime), t1 = Date.parse(l.endTime);
+      const min = Math.max(0, Math.round((t1 - t0) / MIN));
+      const geo = l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision || 6).map(([x, y]) => [round5(x), round5(y)]) : [];
+      const fromName = l.from?.name && l.from.name !== 'START' ? jaPart(l.from.name) : null;
+      const toName = l.to?.name && l.to.name !== 'END' ? jaPart(l.to.name) : null;
+      if (l.mode === 'WALK') {
+        if (min === 0 && !l.distance) return;
+        steps.push({ kind: 'walk', line: '도보', from: fromName, to: toName, gateway: '', dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: l.distance ?? null });
+        paths.push({ coords: geo.length > 1 ? geo : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], color: COLORS.walk, style: 'dashed' });
+        return;
+      }
+      const color = l.routeColor ? `#${l.routeColor}` : (l.mode === 'BUS' ? '#1f9d55' : COLORS.rail);
+      const company = jaPart(l.agencyName);
+      const head = String(l.headsign || '').normalize('NFKC');
+      const tm = /^\((.+?)\s+[A-Za-z][^)]*\)\s*/.exec(head);
+      const dest = jaPart(tm ? head.slice(tm[0].length) : head);
+      const pts = geo.length > 1 ? geo : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]];
+      if (l.mode === 'BUS') {
+        const route = (l.routeShortName || l.displayName || '').normalize('NFKC');
+        steps.push({
+          kind: 'rail', move: 'bus', bus: true, line: `${company} ${route}`, route, company, color, dest,
+          from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
+          stopsCount: (l.intermediateStops?.length ?? 0) + 1, dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
+        });
+      } else {
+        let line = jaPart(l.routeLongName || l.displayName || l.routeShortName);
+        if (/東京都交通局|都営/.test(company) && /^(浅草|三田|新宿|大江戸)線$/.test(line)) line = `都営${line}`;
+        steps.push({
+          kind: 'rail', move: l.mode === 'SUBWAY' ? 'local_train' : 'local_train', line, company, color, dest,
+          trainType: tm ? tm[1] : '', timetable: true,
+          from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
+          fromNo: stopNo(l.from.stopCode), toNo: stopNo(l.to.stopCode),
+          dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
+        });
+      }
+      paths.push({ coords: pts, color, style: 'solid' });
+    });
+    const rides = steps.filter((x) => x.kind === 'rail');
+    return {
+      provider: 'transitous', bus: rides.some((x) => x.bus), durationMin: Math.round((Date.parse(it.endTime) - Date.parse(it.startTime)) / MIN),
+      distanceM: null, transfers: Math.max(0, rides.length - 1), fare: null,
+      requestedDep: fmtLocalIso(depMs), dep: fmtIsoJst(Date.parse(it.startTime)), arr: fmtIsoJst(Date.parse(it.endTime)), steps, paths,
+    };
+  }
+  async function fetchTransitous(a, b, depMs) {
+    const q = new URLSearchParams({
+      fromPlace: `${a.lat},${a.lng}`, toPlace: `${b.lat},${b.lng}`, time: new Date(depMs).toISOString(),
+      numItineraries: '8', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK',
+    });
+    const json = await fetchJson(`${TRANSITOUS}?${q}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
+    const seen = new Set(), options = [];
+    for (const it of json.itineraries || []) {
+      if (!it.legs?.some((l) => l.mode !== 'WALK')) continue;
+      const o = normalizeTransitous(it, a, b, depMs);
+      // the same trip can come twice from overlapping feeds
+      const sig = o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}@${x.dep}`).join('>');
+      if (seen.has(sig)) continue;
+      seen.add(sig); options.push(o);
+    }
+    if (!options.length) return null;
+    // walk shapes: Transitous gives the street path already
+    return { provider: 'transitous', requestedDep: fmtLocalIso(depMs), options, busChecked: true };
+  }
+
   async function fetchTransit(a, b, depMs) {
+    if (S.useTransitous && !MOCK) {
+      try {
+        const r = await fetchTransitous(a, b, depMs);
+        if (r) return r;
+      } catch (e) { console.warn('Transitous failed, using the other routers', e); }
+    }
     let base = null, err = null;
     if (S.useOdpt && window.JRMOdpt) {
       try { base = await odptRoute(a, b, depMs, { bus: false }); } catch (e) { console.warn('ODPT routing failed, using NAVITIME', e); }
@@ -552,7 +636,7 @@
   const busWork = new Set();
   function refreshBus(leg) {
     const entry = cache[leg.key];
-    if (!S.useBus || !entry?.options || entry.provider === 'odpt' || leg.mode !== 'transit' || leg.depMs == null) return;
+    if (!S.useBus || !entry?.options || entry.provider === 'odpt' || entry.provider === 'transitous' || leg.mode !== 'transit' || leg.depMs == null) return;
     if (entry.busChecked && Math.abs((entry.busDep ?? 0) - leg.depMs) < MIN) return;
     if (busWork.has(leg.key)) return;
     busWork.add(leg.key);
@@ -1130,7 +1214,7 @@
     const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
     if (route && depMs != null) {
-      if ((route.provider === 'navitime' || route.provider === 'odpt') && route.arr && route.requestedDep) {
+      if ((route.provider === 'navitime' || route.provider === 'odpt' || route.provider === 'transitous') && route.arr && route.requestedDep) {
         // NAVITIME times are estimates, so the same route is reused and slid to the new departure.
         shiftMs = depMs - parseIsoJst(route.requestedDep);
         arrMs = parseIsoJst(route.arr) + shiftMs;
@@ -1181,7 +1265,7 @@
     }
     for (const leg of sched.legs) {
       const entry = cache[leg.key];
-      if (entry?.provider === 'odpt' && leg.depMs != null && !inflight.has(leg.key)
+      if ((entry?.provider === 'odpt' || entry?.provider === 'transitous') && leg.depMs != null && !inflight.has(leg.key)
         && Math.abs(parseIsoJst(entry.requestedDep) - leg.depMs) >= MIN) {
         delete cache[leg.key];
         leg.status = 'pending';
@@ -2398,7 +2482,7 @@
       const wait = startWait(r);
       const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && (r.steps.some((x) => x.kind === 'rail') && r.steps.filter((x) => x.kind === 'rail').every((x) => x.timetable)
         ? h('span', { class: 'est tt', title: 'NAVITIME 실제 시간표 기준' }, '시간표')
-        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
+        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'transitous' && h('span', { class: 'est tt', title: '실제 시간표 (Transitous, 공개 GTFS 데이터). 운임은 NAVITIME 경로에서 확인' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
@@ -2416,7 +2500,7 @@
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
       const entry = cache[leg.key];
-      if (entry?.provider === 'odpt' && !entry.naviAdded && !VIEW) {
+      if ((entry?.provider === 'odpt' || entry?.provider === 'transitous') && !entry.naviAdded && !VIEW) {
         lines.push(legLine('alts-line', null, railPiece('link'), h('button', {
           type: 'button', class: 'alts-toggle', title: '도에이 시간표 경로와 함께 NAVITIME 경로도 받아 후보에 추가합니다',
           onclick: (e) => { e.currentTarget.disabled = true; addNavitime(leg); },
@@ -3294,11 +3378,14 @@
     state = { version: 1, activeDayId: data.days[0].id, days: data.days };
     cache = {};
     for (const [key, packed] of Object.entries(data.routes || {})) {
-      try { cache[key] = mapRoutes(packed, unpackRoute); } catch { /* skip a damaged entry */ }
+      try { cache[sharedKey(key)] = mapRoutes(packed, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     for (const [ja, ko] of Object.entries(data.names || {})) if (!learned[ja]) learned[ja] = ko;
     return true;
   }
+
+  // links made before the 'tw3' transit key still carry their routes under 'tw2'
+  const sharedKey = (k) => k.replace(/^tw2\|/, 'tw3|');
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);
@@ -3326,7 +3413,8 @@
     state.activeDayId = added[0].id;
     saveState();
     // routes that came with the link: keep the recipient's own copy if they already have one
-    for (const [key, packed] of Object.entries(data.routes || {})) {
+    for (const [k, packed] of Object.entries(data.routes || {})) {
+      const key = sharedKey(k);
       if (cache[key]) continue;
       try { cachePut(key, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }
     }

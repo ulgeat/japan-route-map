@@ -274,3 +274,11 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - overpass-api.de가 자주 502(용량 초과)를 준다. 지수 백오프로 재시도.
 - 앱: OpenFreeMap 역 라벨 아래에 운영사 로고(icons/operators, 최대 4개, SVG를 viewBox 기준 고정 높이로 래스터화해 addImage, format의 image 섹션), 역을 누르면 장소 카드(구글 조회 없음)에 "지나는 노선"과 운영사별 구내도 검색 링크(`<역>駅 構内図 site:<운영사 도메인>`). Google 지도의 장소 카드도 역이면(이름이 역/駅이거나 유형이 역) 300m 안 같은 이름 역의 노선을 보여준다.
 - 장소(POI): 타일의 rank는 역·버스 정류장이 앞이라 poi_r1(rank 1–6)이 거의 교통시설뿐이다. `googleLook`이 poi_r*를 숨기고 종류별 레이어로 바꾼다: 명소·절·신사·박물관·공원·백화점 z14~, 식당·카페·가게·호텔 z15.5~, 나머지 z16.5~ (bus/railway/entrance 제외, 같은 종류 안에서는 rank 순). 동네 이름(label_other)은 z15.8~. 디버그: `?debug`면 `window.__jrmMap`.
+
+## Transitous (대중교통 1순위)
+
+- `https://api.transitous.org/api/v6/plan` (MOTIS, 공개 GTFS 모음, 무료, 키 없음, CORS `*`, 헤더 `X-Client-Id: japan-route-map`). 도쿄: JR 동일본, 도쿄메트로, 도에이(지하철·버스), TX, 사철, 게이오 버스 등 실제 시간표. 운임·출구·하차 위치는 없다.
+- 이름은 "清澄白河 Kiyosumi-shirakawa"처럼 일본어+영어 → `jaPart`로 일본어만. 헤드사인 "(急行 Express) 中央林間 Chūō-rinkan" → 열차 종류 + 행선지. stopCode(TS03, A-20)는 역 번호 배지. legGeometry precision 6.
+- 같은 열차가 겹치는 피드에서 두 번 올 수 있어 승차 노선+시각으로 중복 제거.
+- `fetchTransit`: Transitous → (실패/결과 없음) 도에이 시간표 → NAVITIME. Transitous 항목은 ODPT처럼 출발 시각이 바뀌면 다시 조회하고, "NAVITIME 경로도 찾기"로 운임·출구가 있는 후보를 더할 수 있다. 버스가 이미 들어 있어 `refreshBus`는 건너뛴다.
+- 대중교통 캐시 키는 `tw3|…`(Transitous 도입 시 `tw2`에서 올림). 예전 공유 링크의 `tw2` 경로는 `sharedKey`로 옮겨 받는다.

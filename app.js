@@ -1566,7 +1566,7 @@
 
   // "日本橋(大阪府)" is 닛폰바시, not Tokyo's 니혼바시: a name kept with its prefecture is looked up whole
   // before the bracket is dropped
-  const regionalKo = (ja) => { const full = jaShow(ja || '').trim(); return /\(.+\)$/.test(full) ? N.exact(full) || learned[full] || null : null; };
+  const regionalKo = (ja) => { const full = jaShow(ja || '').trim(); return /\(.+\)$/.test(full) ? N.exact(full) || N.fixKo(full, learned[full]) || null : null; };
   function jk(ja, kind, coord, cls = '') {
     if (!ja) return null;
     const s = cleanName(ja, kind);

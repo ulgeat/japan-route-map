@@ -116,7 +116,7 @@ window.JRMNames = (() => {
     '市場': '시조', '天王洲アイル': '덴노즈아일', '武蔵小杉': '무사시코스기', '町屋': '마치야', '三ノ輪': '미노와',
     '入谷': '이리야', '雑司が谷': '조시가야', '早稲田': '와세다', '神楽坂': '가구라자카', '東陽町': '도요초',
     '西葛西': '니시카사이', '葛西': '가사이', '北綾瀬': '기타아야세', '綾瀬': '아야세', '亀有': '가메아리',
-    '柴又': '시바마타', '大宮': '오미야', '川越': '가와고에', '船橋': '후나바시', '千葉': '지바', '幕張': '마쿠하리',
+    '柴又': '시바마타', '大宮': '오미야', '川越': '가와고에', '船橋': '후나바시', '千葉': '치바', '幕張': '마쿠하리',
     '海浜幕張': '가이힌마쿠하리', '箱根': '하코네', '箱根湯本': '하코네유모토', '日光': '닛코', '河口湖': '가와구치코',
     // Osaka / Kobe
     '大阪': '오사카', '梅田': '우메다', '北新地': '기타신치', '難波': '난바', '心斎橋': '신사이바시',
@@ -143,7 +143,7 @@ window.JRMNames = (() => {
     '六丁目': '로쿠초메', '七丁目': '나나초메', '九丁目': '큐초메',
     '公園': '코엔', '前': '마에', '東': '히가시', '西': '니시', '南': '미나미', '北': '기타', '新': '신',
     '第1': ' 제1', '第2': ' 제2', '第3': ' 제3',
-    '東京都': '도쿄도', '大阪府': '오사카부', '京都府': '교토부', '神奈川県': '가나가와현', '千葉県': '지바현',
+    '東京都': '도쿄도', '大阪府': '오사카부', '京都府': '교토부', '神奈川県': '가나가와현', '千葉県': '치바현',
     '埼玉県': '사이타마현', '兵庫県': '효고현', '奈良県': '나라현', '愛知県': '아이치현', '福岡県': '후쿠오카현',
   };
   const MAX_WORD = Math.max(...Object.keys(WORDS).map((k) => k.length));
@@ -203,6 +203,8 @@ window.JRMNames = (() => {
       if (ch === 'ウ' && i > 0 && LONG_U.has(lastVowel(out))) { i++; continue; }
       // おお / とお are one long o, not written twice (大通 おおどおり → 오도리, 大阪 → 오사카)
       if (ch === 'オ' && i > 0 && (lastVowel(out) === 8 || lastVowel(out) === 12)) { i++; continue; }
+      // 千葉 is written 치바 by Koreans, against the word-initial rule (지) that still gives 도쿄, 교토
+      if (i === 0 && s.startsWith('チバ')) { out += '치'; i++; continue; }
       let v = COMBO[s.slice(i, i + 2)], len = 2;
       if (!v) { v = KANA[ch]; len = 1; }
       if (!v) return null;
@@ -233,9 +235,9 @@ window.JRMNames = (() => {
     if (!ja) return null;
     let s = String(ja).normalize('NFKC').trim();
     if (EXACT[s]) return EXACT[s];
-    if (learned?.[s]) return learned[s];
+    if (learned?.[s]) return fixKo(s, learned[s]);
     const bare = s.replace(/駅$/, '');
-    if (learned?.[bare]) return learned[bare];
+    if (learned?.[bare]) return fixKo(bare, learned[bare]);
     s = bare;
     let out = '';
     for (let i = 0; i < s.length;) {
@@ -346,7 +348,12 @@ window.JRMNames = (() => {
     return kana ? kanaToHangul(kana) : null;
   }
 
+  // Korean usage over the word-initial rule for 千葉 (치바, not 지바), whatever the Korean came from:
+  // an older saved name, a Wikipedia title (지바역), OpenStreetMap's name:ko
+  function fixKo(ja, ko) {
+    return ko && /千葉|ちば|チバ|chiba/i.test(String(ja || '')) ? String(ko).replace(/지바/g, '치바') : ko;
+  }
   // only a whole-name entry ("日本橋(大阪府)" → 닛폰바시), never pieced together
   const exact = (ja) => EXACT[String(ja || '').normalize('NFKC').trim()] || null;
-  return { ko, exact, gateKo, kanaToHangul, hasJapanese, koParts, joinParts, romajiKo };
+  return { ko, fixKo, exact, gateKo, kanaToHangul, hasJapanese, koParts, joinParts, romajiKo };
 })();

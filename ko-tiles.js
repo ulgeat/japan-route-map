@@ -125,8 +125,8 @@ function latinKo(latin) {
 const isJa = (s) => N.hasJapanese(s);
 const plain = (s) => { const k = N.ko(s, learned); return k && !isJa(k) ? k : null; };
 function koFor(name, ko, hira, latin) {
-  if (ko && !isJa(ko)) return ko;
-  if (learned[name]) return learned[name];
+  if (ko && !isJa(ko)) return N.fixKo(name, ko);
+  if (learned[name]) return N.fixKo(name, learned[name]);
   if (WHOLE[name]) return WHOLE[name];
   const st = structured(name, hira);
   if (st) return st;

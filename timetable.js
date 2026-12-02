@@ -30,7 +30,7 @@
   // Japanese left where nothing is known
   function ko(ja, kind = 'station') {
     if (!ja) return '';
-    const exact = N.exact(ja) || learned[String(ja).normalize('NFKC').trim()];
+    const exact = N.exact(ja) || N.fixKo(ja, learned[String(ja).normalize('NFKC').trim()]);
     if (exact) return exact;
     const bare = kind === 'station' ? String(ja).normalize('NFKC').replace(/\s*\([^()]*\)$/, '') : ja;
     const whole = N.ko(bare, learned);

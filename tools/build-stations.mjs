@@ -86,7 +86,8 @@ for (const r of src.elements) {
 const raw = [];
 for (const e of src.elements) {
   if (e.type !== 'node' || !/^(station|halt)$/.test(e.tags?.railway || '') || !e.tags?.name || e.lat == null) continue;
-  raw.push({ name: stationKey(e.tags['name:ja'] || e.tags.name), ko: nfkc(e.tags['name:ko']).replace(/역$/, ''), en: nfkc(e.tags['name:en']).replace(/ Station$/i, ''),
+  // 千葉 as Koreans write it (치바); OSM's name:ko follows the word-initial rule (지바)
+  raw.push({ name: stationKey(e.tags['name:ja'] || e.tags.name), ko: nfkc(e.tags['name:ko']).replace(/역$/, '').replace(/지바/g, /千葉|ちば/.test(e.tags.name || '') ? '치바' : '지바'), en: nfkc(e.tags['name:en']).replace(/ Station$/i, ''),
     lat: e.lat, lng: e.lon, lines: new Set() });
 }
 // grid for the station lookup

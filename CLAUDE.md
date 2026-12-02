@@ -249,3 +249,16 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 도에이 데이터 라이선스 CC BY 4.0(ODPT 카탈로그). README와 설정 창에 출처 표시.
 - `odpt.js`: RAPTOR, 최대 5라운드, 역 900m 이내 도보 접근(앱에서 지정), 400m 이내·같은 이름 역은 환승 도보(최소 3분). 운임은 첫 승차역→마지막 하차역 `RailwayFare`.
 - 앱: `fetchTransit` → ODPT 결과가 있으면 그것(provider 'odpt'), 없으면 NAVITIME. 출발 시각이 바뀌면 ODPT 결과는 로컬에서 다시 계산.
+
+## 도에이 버스 (ODPT)
+
+- 공개 API 덤프(`odpt:BusroutePattern`, `BusstopPole`, `BusTimetable`, `BusroutePatternFare`, `Calendar`)는 도에이 버스만 있다(노선 패턴 757, 정류장 3,690, 운행 58,983). 원본 시간표 351MB → `tools/build-toei-bus.mjs`가 `data/toei-bus.json`(2.95MB, gzip 0.3MB)로 압축.
+- 버스 시간표의 캘린더는 `Specific.Toei.77-171` 같은 영업소별 코드이고, `odpt:Calendar`에 실제 운행 날짜 목록(몇 주치)이 있다. 목록 밖 날짜는 같은 요일의 가장 최근 날짜를 빌려 쓴다(odpt.js `busCalsFor`).
+- 운임은 패턴별 최빈 IC 운임(23구 균일 210엔). 지하철 운임과 따로 더한다.
+- 버스는 지하철·NAVITIME 후보를 대체하지 않고 후보로만 더한다(app.js `fetchTransit`, `busOptions`). 지하철+버스 탐색과 버스만 탐색을 둘 다 돌려 합친다. 버스만 탐색이 없으면 지하철이 같은 탑승 횟수로 더 빨리 도착할 때 직통 버스가 빠진다.
+- 이미 캐시된 구간에는 `refreshBus`가 버스 후보를 로컬에서 붙이고, 출발 시각이 바뀌면 다시 계산한다(API 호출 없음).
+
+## Maps Demo Key 한도
+
+- 하루 지도 로드(Maps JavaScript 2D) 한도가 있다. 다 쓰면 콘솔에 "Maps Demo Key limit reached"가 뜨고 `gm_authFailure`가 호출된다 → app.js `googleMapFailed`가 간이 SVG 지도로 바꾼다.
+- 검증 스크린샷을 실제 지도로 여러 번 찍으면 공유 키 한도를 빠르게 쓴다. 지도와 무관한 검증은 키 없이(`?mock=1` 또는 키 없는 설정) 한다.

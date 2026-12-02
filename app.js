@@ -18,7 +18,7 @@
   const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
   const DEFAULT_SETTINGS = {
     googleKey: '', mapId: '', rapidKey: '', rapidHost: NAVI_HOST, naviBase: '',
-    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true, useOdpt: true,
+    order: 'time_optimized', walkSpeed: '', unuse: '', autoWalkM: 800, subwayPref: true, useOdpt: true, useBus: true,
     welcomeDismissed: false, panelCollapsed: false,
   };
 
@@ -56,6 +56,7 @@
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    bus: '<path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/>', // Material Icons directions_bus (Apache 2.0)
     plane: '<path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>', // Material Icons flight (Apache 2.0)
     walk: '<path d="M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9L7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7"/>', // Material Icons directions_walk (Apache 2.0)
     car: '<path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/>', // Material Icons directions_car (Apache 2.0)
@@ -514,13 +515,55 @@
   // ends are within ODPT_ACCESS_M of a Toei station; otherwise, or if nothing is found, NAVITIME.
   const ODPT_ACCESS_M = 900; // ≈ 15 minutes on foot
   async function fetchTransit(a, b, depMs) {
+    let base = null, err = null;
     if (S.useOdpt && window.JRMOdpt) {
-      try {
-        const r = await odptRoute(a, b, depMs);
-        if (r) return r;
-      } catch (e) { console.warn('ODPT routing failed, using NAVITIME', e); }
+      try { base = await odptRoute(a, b, depMs, { bus: false }); } catch (e) { console.warn('ODPT routing failed, using NAVITIME', e); }
     }
-    return fetchNavitime(a, b, depMs);
+    if (!base) { try { base = await fetchNavitime(a, b, depMs); } catch (e) { err = e; } }
+    const bus = await busOptions(a, b, depMs);
+    if (!base) {
+      if (!bus.length) throw err || new Error('경로를 찾지 못했습니다');
+      base = { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options: [] };
+    }
+    base.options.push(...bus);
+    base.busChecked = true;
+    base.busDep = depMs;
+    return base;
+  }
+
+  // Toei Bus candidates (journeys with at least one bus ride) from the in-browser router; [] when off
+  async function busOptions(a, b, depMs) {
+    if (!S.useBus || !window.JRMOdpt || MOCK) return [];
+    // subway + bus finds mixed trips that beat the subway; bus only finds direct buses the subway outruns
+    try {
+      const [mixed, only] = await Promise.all([odptRoute(a, b, depMs, { bus: true }), odptRoute(a, b, depMs, { bus: 'only' })]);
+      const seen = new Set(), out = [];
+      for (const o of [...(mixed?.options || []), ...(only?.options || [])]) {
+        const sig = o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}@${x.dep}`).join('>');
+        if (!seen.has(sig)) { seen.add(sig); out.push(o); }
+      }
+      return out;
+    }
+    catch (e) { console.warn('bus routing failed', e); return []; }
+  }
+
+  // Legs fetched before buses existed, or whose departure time moved: (re)compute their bus
+  // candidates locally. Subway-timetable entries are re-planned whole instead (see ensureRoutes).
+  const busWork = new Set();
+  function refreshBus(leg) {
+    const entry = cache[leg.key];
+    if (!S.useBus || !entry?.options || entry.provider === 'odpt' || leg.mode !== 'transit' || leg.depMs == null) return;
+    if (entry.busChecked && Math.abs((entry.busDep ?? 0) - leg.depMs) < MIN) return;
+    if (busWork.has(leg.key)) return;
+    busWork.add(leg.key);
+    busOptions(leg.a, leg.b, leg.depMs).then((bus) => {
+      if (cache[leg.key] !== entry) return;
+      entry.options = entry.options.filter((o) => !o.bus).concat(bus);
+      entry.busChecked = true;
+      entry.busDep = leg.depMs;
+      cachePut(leg.key, entry);
+      scheduleRender();
+    }).finally(() => busWork.delete(leg.key));
   }
 
   // Street shape of a walk between two points (OSM foot routing). Endpoints closer than 60 m, or a
@@ -551,13 +594,14 @@
     return job;
   }
 
-  async function odptRoute(a, b, depMs) {
+  async function odptRoute(a, b, depMs, { bus = false } = {}) {
     const R = window.JRMOdpt;
     await R.load();
     const d = new Date(depMs);
     const dateStr = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
     const dayStart = jstMs(dateStr, '00:00');
-    const journeys = R.plan(a, b, Math.round((depMs - dayStart) / MIN), dateStr, { accessM: ODPT_ACCESS_M });
+    const journeys = R.plan(a, b, Math.round((depMs - dayStart) / MIN), dateStr, { accessM: ODPT_ACCESS_M, bus })
+      .filter((j) => !bus || j.hasBus);
     if (!journeys.length) return null;
     const toIso = (m) => fmtIsoJst(dayStart + m * MIN);
     const num = (code) => { const m = /^([A-Z]+)-?(\d+)$/.exec(code || ''); return m ? { s: m[1], n: m[2] } : null; };
@@ -578,6 +622,19 @@
         const L = R.line(leg.line);
         const st = leg.stops.map((x) => R.station(x));
         const first = st[0], last = st.at(-1);
+        if (leg.bus) {
+          steps.push({
+            kind: 'rail', move: 'bus', bus: true,
+            line: `都営バス ${L.name}`, route: L.name, company: '東京都交通局', color: L.color, dest: leg.busDest || '',
+            from: first.name, to: last.name, fromKana: first.kana, toKana: last.kana, gateway: '',
+            fromCoord: [first.lat, first.lng], toCoord: [last.lat, last.lng], stopsCount: st.length - 1,
+            dep: toIso(leg.dep), arr: toIso(leg.arr), min: leg.arr - leg.dep, distanceM: null,
+            fare: leg.busFare ?? null, surcharge: null,
+          });
+          paths.push({ coords: st.map((x) => [x.lat, x.lng]), color: L.color, style: 'solid' });
+          prevPoint = [last.lat, last.lng];
+          return;
+        }
         steps.push({
           kind: 'rail', move: 'local_train',
           line: ['A', 'I', 'S', 'E'].includes(L.code) ? `都営${L.name}` : L.name,
@@ -593,7 +650,7 @@
         prevPoint = [last.lat, last.lng];
       });
       return {
-        provider: 'odpt', durationMin: j.arr - j.dep, distanceM: null,
+        provider: 'odpt', bus: !!j.hasBus, durationMin: j.arr - j.dep, distanceM: null,
         transfers: Math.max(0, steps.filter((x) => x.kind === 'rail').length - 1),
         fare: j.fare?.ic ?? null, fareTicket: j.fare?.ticket ?? null,
         requestedDep: fmtLocalIso(depMs), dep: toIso(j.dep), arr: toIso(j.arr), steps, paths,
@@ -1066,7 +1123,8 @@
     const key = cacheKey(mode, a, b);
     const entry = cache[key] || null;
     // Transit entries hold several candidates; b.routePick remembers the one the user chose.
-    const options = entry?.options || (entry ? [entry] : []);
+    let options = entry?.options || (entry ? [entry] : []);
+    if (!S.useBus && options.some((o) => !o.bus)) options = options.filter((o) => !o.bus);
     const pick = options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
     const route = options[pick.idx] || null;
     const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
@@ -1128,6 +1186,7 @@
         delete cache[leg.key];
         leg.status = 'pending';
       }
+      if (leg.status === 'ok') refreshBus(leg);
       if (leg.status !== 'pending') continue;
       const reason = canFetch(leg.mode);
       if (reason) { failures.set(leg.key, reason); scheduleRender(); continue; }
@@ -1147,7 +1206,8 @@
     if (gmapsPromise) return gmapsPromise;
     gmapsPromise = new Promise((resolve, reject) => {
       window.__jrmMapsReady = () => resolve(window.google.maps);
-      window.gm_authFailure = () => showMapNote('Google 키 인증에 실패했습니다. 키, 사용 설정한 API, HTTP 리퍼러 제한을 확인하세요.');
+      // also fires when the Maps Demo Key's daily map loads run out: fall back to the simple map
+      window.gm_authFailure = () => googleMapFailed('Google 지도를 불러오지 못했습니다 (오늘 무료 지도 한도를 다 썼거나 키 문제). 간이 지도로 보여 드립니다. 경로·시간은 그대로 맞습니다.');
       const s = document.createElement('script');
       s.src = 'https://maps.googleapis.com/maps/api/js?' + new URLSearchParams({
         key: S.googleKey, v: 'weekly', loading: 'async', callback: '__jrmMapsReady', language: 'ko', region: 'JP',
@@ -1351,6 +1411,13 @@
     const n = $('#mapNote');
     n.textContent = text || '';
     n.hidden = !text;
+  }
+
+  function googleMapFailed(msg) {
+    try { mapView?.destroy(); } catch { /* half-built map */ }
+    mapView = new SvgMapView($('#map'));
+    showMapNote(msg);
+    render();
   }
 
   async function startGoogleMap() {
@@ -1722,7 +1789,19 @@
   }
   const planeMark = () => h('span', { class: 'mode-ico plane', 'aria-hidden': 'true' }, icon('plane'));
 
+  const busMark = () => h('span', { class: 'mode-ico bus', 'aria-hidden': 'true' }, icon('bus'));
+  // bus stop: Korean reading from the stop's kana + the Japanese name ("마쓰시마산초메 (松島三丁目)")
+  function busStopLabel(ja, kana) {
+    // common endings read as words: 渋谷駅前 → 시부야역 앞, スカイツリー駅入口 → … 역 입구
+    const END = [[/えきまえ$/, '역 앞'], [/えきいりぐち$/, '역 입구'], [/えきにしぐち$/, '역 서쪽 출구'],
+      [/えきひがしぐち$/, '역 동쪽 출구'], [/えきみなみぐち$/, '역 남쪽 출구'], [/えききたぐち$/, '역 북쪽 출구'], [/えき$/, '역']];
+    const end = kana && END.find(([re]) => re.test(kana));
+    const ko = kana ? (end ? N.kanaToHangul(kana.replace(end[0], '')) + end[1] : N.kanaToHangul(kana)) : null;
+    return ko ? h('span', null, ko, ' ', h('span', { class: 'ja' }, `(${ja})`), ' 정류장') : h('span', null, ja, ' 정류장');
+  }
+
   function lineMark(s) {
+    if (s.bus) return busMark();
     if (s.flight) return planeMark();
     const src = lineIcon(s);
     return src ? iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s)) : drawnMark(s);
@@ -1764,6 +1843,17 @@
     const shifted = (iso) => (iso && leg.depMs != null ? parseIsoJst(iso) + leg.shiftMs : null);
     const tdep = shifted(s.dep);
     const time = tdep != null ? h('span', { class: 't-step' }, fmtHM(tdep)) : null;
+    if (s.bus) {
+      const meta = [`${s.min ?? '?'}분`, s.stopsCount ? `정류장 ${s.stopsCount}개` : null, s.fare ? `운임 ${fmtYen(s.fare)}` : null].filter(Boolean);
+      return legLine('step is-rail is-bus', h('div', { class: 't-ride' }, time, busMark()), railPiece('rail', s.color),
+        h('div', { class: 'ride' },
+          h('div', { class: 'ride-text' },
+            h('div', { class: 'step-title' }, '도에이 버스 ', h('b', { class: 'bus-no', style: `background:${s.color}` }, s.route || '')),
+            h('div', { class: 'step-stations' },
+              h('span', { class: 'st' }, busStopLabel(s.from, s.fromKana)),
+              h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), busStopLabel(s.to, s.toKana))),
+            h('div', { class: 'step-sub' }, meta.join(' · '), s.dest && h('span', null, ` · ${s.dest}행`), ' · 시간표 기준'))));
+    }
     if (s.flight) {
       const meta = [`비행 약 ${fmtDuration(s.min ?? 0)}`, '시각은 추정'];
       if (s.fare) meta.push(`정가 ${fmtYen(s.fare)} (할인 운임은 더 쌈)`);
@@ -1844,6 +1934,7 @@
     return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 165 ? '#1c1d21' : '#fff';
   }
   function linePill(s) {
+    if (s.bus) return h('span', { class: 'pill bus', title: `도에이 버스 ${s.route || ''}`, style: `background:${s.color};color:#fff` }, icon('bus'), s.route || '버스');
     if (s.flight) {
       const a = airportOf(s.from), b = airportOf(s.to);
       return h('span', { class: 'pill flight', title: '항공편', style: `background:${FLIGHT_COLOR};color:#fff` },
@@ -1876,6 +1967,7 @@
       if (hasRail(o) && subwayShare(o) === 1) tags.push('지하철만');
       if (!hasRail(o)) tags.push('도보만');
       if (o.viaWalk) tags.push('걸어서 연결');
+      if (o.bus) tags.push('버스');
       return tags;
     });
   }

@@ -146,7 +146,7 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw|tw2|tw3|tw4|tw5)\|/.test(k)) continue; // superseded by 'tw5' entries (Transitous, timetable ids from the named JR feed)
+      if (/^(transit|t5|t10|tall|tw|tw2|tw3|tw4|tw5|tw6)\|/.test(k)) continue; // superseded by 'tw5' entries (Transitous, timetable ids from the named JR feed)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -226,7 +226,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw6' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw7' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -609,6 +609,40 @@
 
   const SLACK_M = 80; // a stop this much farther on foot still counts as "about as near"
   const walkMinFor = (m) => Math.max(1, Math.round((m * 1.3) / 80)); // street detour, 80 m/min
+  const DROP_SLACK_M = 120, DROP_LATE_MIN = 3;
+  function dropNeedlessRides(it, a, b) {
+    const pt = (p) => ({ lat: p.lat, lng: p.lon });
+    const rides = () => it.legs.map((l, i) => (l.mode === 'WALK' ? -1 : i)).filter((i) => i >= 0);
+    const walkLeg = (from, to, t0, t1) => ({ mode: 'WALK', from: { ...from }, to: { ...to }, startTime: new Date(t0).toISOString(), endTime: new Date(t1).toISOString(),
+      duration: Math.round((t1 - t0) / 1000), distance: Math.round(haversine(pt(from), pt(to)) * 1.3), legGeometry: null, reshape: true });
+    for (let guard = 0; guard < 3; guard++) {
+      const r = rides();
+      if (r.length < 2) return;
+      // last ride: walk from where the ride before it ends
+      const last = it.legs[r.at(-1)], prev = it.legs[r.at(-2)];
+      const endWalk = it.legs.at(-1).mode === 'WALK' ? it.legs.at(-1) : null;
+      const goal = endWalk ? endWalk.to : last.to;
+      if (haversine(b, pt(prev.to)) <= haversine(b, pt(last.to)) + DROP_SLACK_M) {
+        const t0 = Date.parse(prev.endTime), t1 = t0 + walkMinFor(haversine(pt(prev.to), b)) * MIN;
+        if (t1 <= Date.parse(it.endTime) + DROP_LATE_MIN * MIN) {
+          it.legs = [...it.legs.slice(0, r.at(-2) + 1), walkLeg(prev.to, goal, t0, t1)];
+          it.endTime = new Date(t1).toISOString();
+          continue;
+        }
+      }
+      // first ride: walk straight to where the second ride starts
+      const first = it.legs[r[0]], second = it.legs[r[1]];
+      const start = it.legs[0].mode === 'WALK' ? it.legs[0].from : first.from;
+      if (haversine(a, pt(second.from)) <= haversine(a, pt(first.from)) + DROP_SLACK_M) {
+        const t1 = Date.parse(second.startTime), t0 = t1 - walkMinFor(haversine(a, pt(second.from))) * MIN;
+        it.legs = [walkLeg(start, second.from, t0, t1), ...it.legs.slice(r[1])];
+        it.startTime = new Date(t0).toISOString();
+        continue;
+      }
+      return;
+    }
+  }
+
   function trimBacktrack(it, a, b) {
     const legs = it.legs || [];
     const pt = (p) => ({ lat: p.lat, lng: p.lon });
@@ -795,6 +829,7 @@
     transitRefs = collectRefs(json);
     for (const it of json.itineraries || []) {
       if (!it.legs?.some((l) => l.mode !== 'WALK')) continue;
+      dropNeedlessRides(it, a, b);
       trimBacktrack(it, a, b);
       const o = normalizeTransitous(it, a, b, depMs);
       // the same trip can come twice from overlapping feeds
@@ -3829,7 +3864,7 @@
   }
 
   // links made before the 'tw4' transit key carry their routes under 'tw2' / 'tw3'
-  const sharedKey = (k) => k.replace(/^tw[2-5]\|/, 'tw6|');
+  const sharedKey = (k) => k.replace(/^tw[2-6]\|/, 'tw7|');
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);

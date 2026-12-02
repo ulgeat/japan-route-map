@@ -1523,7 +1523,8 @@
       if (this.Adv) {
         const el = pinEl(m.label);
         el.addEventListener('click', onClick);
-        const mk = new this.Adv({ map: this.map, position, content: el, title, zIndex: 100 + m.idx });
+        const hover = attachPinTip(el, m, onClick);
+        const mk = new this.Adv({ map: this.map, position, content: el, title: hover ? undefined : title, zIndex: 100 + m.idx });
         this.objs.push(() => { mk.map = null; });
       } else {
         const mk = new google.maps.Marker({ map: this.map, position, title, label: { text: m.label, color: '#fff', fontWeight: '700' } });
@@ -1534,6 +1535,7 @@
     draw(model) {
       this.clear();
       model.paths.forEach((p) => this.line(p));
+      pinTipStops = model.stops;
       pinGroups(model.stops).forEach((m) => this.marker(m, () => model.onStop(m.idx)));
       if (model.fitKey !== this.fitKey) {
         this.fitKey = model.fitKey;
@@ -1869,8 +1871,10 @@
       })) });
       pinGroups(model.stops).forEach((m) => {
         const el = pinEl(m.label);
-        el.title = m.title;
-        el.addEventListener('click', (e) => { e.stopPropagation(); model.onStop(m.idx); });
+        pinTipStops = model.stops;
+        const open = () => model.onStop(m.idx);
+        if (!attachPinTip(el, m, open)) el.title = m.title;
+        el.addEventListener('click', (e) => { e.stopPropagation(); open(); });
         this.markers.push(new window.maplibregl.Marker({ element: el }).setLngLat([m.lng, m.lat]).addTo(this.map));
       });
       if (model.fitKey !== this.fitKey) {
@@ -3052,6 +3056,77 @@
     + 'regularOpeningHours.weekdayDescriptions,currentOpeningHours.openNow,nationalPhoneNumber,websiteUri,'
     + 'googleMapsUri,editorialSummary,photos';
   let placeShown = null;
+
+  // ── hover card for itinerary pins ──
+  let pinTipStops = [], pinTipTimer = null, pinTipShown = null;
+  const pinTipData = new Map(); // place key → { d, wiki, loading }
+  const pinKey = (p) => p.placeId || `${p.name}@${p.lat},${p.lng}`;
+  function attachPinTip(el, m, open) {
+    if (isPhone() || !window.matchMedia('(hover: hover)').matches) return false;
+    el.addEventListener('mouseenter', () => { clearTimeout(pinTipTimer); pinTipTimer = setTimeout(() => showPinTip(el, m, open), 220); });
+    el.addEventListener('mouseleave', () => { clearTimeout(pinTipTimer); pinTipTimer = setTimeout(hidePinTip, 180); });
+    return true;
+  }
+  function hidePinTip() { pinTipShown = null; $('#pinTip')?.remove(); }
+  function showPinTip(el, m, open) {
+    const stop = pinTipStops[m.idx];
+    if (!stop) return;
+    pinTipShown = { el, m, open, stop };
+    const key = pinKey(stop);
+    let entry = pinTipData.get(key);
+    if (!entry) {
+      entry = { d: null, wiki: null, loading: true };
+      pinTipData.set(key, entry);
+      Promise.allSettled([placeDetails(stop), wikiPhoto(stop), loadStations()]).then(([d, w]) => {
+        entry.d = d.status === 'fulfilled' ? d.value : null;
+        entry.wiki = w.status === 'fulfilled' ? w.value : null;
+        entry.loading = false;
+        if (pinTipShown?.stop === stop) renderPinTip();
+      });
+    }
+    renderPinTip();
+  }
+  function renderPinTip() {
+    if (!pinTipShown) return;
+    const { el, m, open, stop } = pinTipShown;
+    const { d, wiki, loading } = pinTipData.get(pinKey(stop)) || {};
+    const wrap = $('.mapwrap');
+    let tip = $('#pinTip');
+    if (!tip) {
+      tip = h('div', { id: 'pinTip', class: 'pin-tip', role: 'tooltip' });
+      tip.addEventListener('mouseenter', () => clearTimeout(pinTipTimer));
+      tip.addEventListener('mouseleave', () => { pinTipTimer = setTimeout(hidePinTip, 180); });
+      wrap.append(tip);
+    }
+    const photo = d?.photos?.[0]?.name
+      ? `https://places.googleapis.com/v1/${d.photos[0].name}/media?maxWidthPx=480&key=${encodeURIComponent(S.googleKey)}` : wiki?.src;
+    const today = (new Date(Date.now() + JST).getUTCDay() + 6) % 7;
+    const hours = d?.regularOpeningHours?.weekdayDescriptions?.[today]?.replace(/^[^:]+:\s*/, '');
+    const st = stationsData ? stationFor(stop, d) : null;
+    const lines = st ? stationLines(st).slice(0, 6) : [];
+    tip.replaceChildren(...[ // (replaceChildren would print a null as text)
+      photo ? h('img', { class: 'pt-photo', src: photo, alt: '', onerror: (e) => e.currentTarget.remove() }) : null,
+      h('div', { class: 'pt-body' },
+        h('div', { class: 'pt-head' }, h('span', { class: 'pt-no' }, m.label), h('b', { class: 'pt-name' }, d?.displayName?.text || stop.name)),
+        (d?.rating != null || d?.primaryTypeDisplayName?.text) && h('div', { class: 'pt-sub' },
+          d?.rating != null && h('span', { class: 'pt-rating' }, `★ ${d.rating.toFixed(1)}`), d?.userRatingCount != null && ` (${d.userRatingCount.toLocaleString('ko-KR')})`,
+          d?.rating != null && d?.primaryTypeDisplayName?.text && ' · ', d?.primaryTypeDisplayName?.text),
+        d?.editorialSummary?.text && h('div', { class: 'pt-summary' }, d.editorialSummary.text),
+        (d?.formattedAddress || stop.address) && h('div', { class: 'pt-line' }, d?.formattedAddress || stop.address),
+        hours && h('div', { class: 'pt-line' }, d?.currentOpeningHours?.openNow != null && h('b', { class: d.currentOpeningHours.openNow ? 'open' : 'closed' }, d.currentOpeningHours.openNow ? '영업 중 · ' : '영업 종료 · '), `오늘 ${hours}`),
+        lines.length > 0 && h('div', { class: 'pt-lines' }, lines.map((L) => lineBadge(L))),
+        loading && h('div', { class: 'pt-line pt-loading' }, '정보 불러오는 중…'),
+        h('div', { class: 'pt-more' }, '눌러서 자세히 보기'))].filter(Boolean));
+    tip.onclick = () => { hidePinTip(); open(); };
+    // beside the pin: right of it, or left when there is no room
+    const r = el.getBoundingClientRect(), w = wrap.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = r.right - w.left + 10, top = r.top - w.top + r.height / 2 - 40;
+    if (left + tw > w.width - 8) left = r.left - w.left - tw - 10;
+    top = Math.max(8, Math.min(top, w.height - th - 8));
+    tip.style.left = `${Math.max(8, left)}px`;
+    tip.style.top = `${top}px`;
+  }
 
   async function placeDetails(p) {
     if (MOCK || !S.googleKey || VIEW || p.noDetails) return null;

@@ -146,7 +146,7 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw|tw2|tw3)\|/.test(k)) continue; // superseded by 'tw4' entries (Transitous, with stop / route ids)
+      if (/^(transit|t5|t10|tall|tw|tw2|tw3|tw4)\|/.test(k)) continue; // superseded by 'tw5' entries (Transitous, timetable ids from the named JR feed)
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -226,7 +226,7 @@
 
   // cache
   // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw4' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw5' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -560,10 +560,15 @@
     for (const it of json.itineraries || []) for (const l of it.legs || []) {
       const ref = String(l.routeShortName || '').normalize('NFKC');
       if (l.mode === 'WALK' || !/^[A-Z]{1,3}$/.test(ref)) continue;
-      const r = refs.get(ref) || refs.set(ref, { color: null, shapes: [], codes: new Map() }).get(ref);
+      const r = refs.get(ref) || refs.set(ref, { color: null, shapes: [], codes: new Map(), stops: new Map(), routeId: null, trips: [] }).get(ref);
+      r.routeId ||= l.routeId || null;
       r.color ||= cssHex(l.routeColor);
       if (l.legGeometry?.points) r.shapes.push(decodePolyline(l.legGeometry.points, l.legGeometry.precision || 6).map(([x, y]) => [round5(x), round5(y)]));
-      for (const p of [l.from, ...(l.intermediateStops || []), l.to]) if (p?.stopCode && p.name) r.codes.set(jaPart(p.name), p.stopCode);
+      r.trips.push({ dir: l.directionId ?? null, order: [l.from, ...(l.intermediateStops || []), l.to].map((p) => jaPart(p?.name || '')) });
+      for (const p of [l.from, ...(l.intermediateStops || []), l.to]) {
+        if (p?.stopCode && p.name) r.codes.set(jaPart(p.name), p.stopCode);
+        if (p?.stopId && p.name) r.stops.set(jaPart(p.name), p.stopId);
+      }
     }
     return refs;
   }
@@ -638,6 +643,7 @@
       } else {
         let line = jaPart(l.routeLongName || l.displayName || l.routeShortName);
         let inferred = null, op = company, fromNo = stopNo(l.from.stopCode), toNo = stopNo(l.to.stopCode);
+        let ttStop = l.from.stopId || null, ttRoute = l.routeId || null, ttDir = l.directionId ?? null;
         if (/^\d+$/.test(String(l.routeShortName || line).normalize('NFKC')) && !l.routeLongName) {
           // a route number, not a name: the line both stations share, dressed like the named feed's
           inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company);
@@ -648,6 +654,20 @@
           if (!pts && info) pts = shapeAlong(info.shapes, [l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
           fromNo ||= stopNo(info?.codes.get(fromName));
           toNo ||= stopNo(info?.codes.get(toName));
+          // timetable from the named twin (this feed numbers every trip as its own route)
+          ttStop = info?.stops.get(fromName) || null;
+          ttRoute = ttStop ? info.routeId : null;
+        }
+        if (inferred || /^\d+$/.test(String(l.routeShortName || ''))) {
+          // the twin's direction: a named trip of the same line passing both stations, in our order or not
+          ttDir = null;
+          const info = inferred?.ref && transitRefs.get(inferred.ref);
+          for (const t of info?.trips || []) {
+            const i = t.order.indexOf(fromName), j = t.order.indexOf(toName);
+            if (i < 0 || j < 0 || t.dir == null) continue;
+            ttDir = i < j ? t.dir : String(t.dir) === '0' ? '1' : '0';
+            break;
+          }
         }
         pts ||= stopsLine;
         if (/東京都交通局|都営/.test(company) && /^(浅草|三田|新宿|大江戸)線$/.test(line)) line = `都営${line}`;
@@ -657,7 +677,7 @@
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
           fromNo, toNo,
           sym: inferred?.ref || null, inferred: !!inferred || /^\d+$/.test(String(l.routeShortName || "")),
-          stopId: l.from.stopId || null, routeId: l.routeId || null, dirId: l.directionId ?? null, // for the timetable page
+          stopId: ttStop, routeId: ttRoute, dirId: ttDir, // for the timetable page
           dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
         });
       }
@@ -3672,7 +3692,7 @@
   }
 
   // links made before the 'tw4' transit key carry their routes under 'tw2' / 'tw3'
-  const sharedKey = (k) => k.replace(/^tw[23]\|/, 'tw4|');
+  const sharedKey = (k) => k.replace(/^tw[234]\|/, 'tw5|');
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);

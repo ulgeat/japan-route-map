@@ -153,7 +153,13 @@
       const e = dirs.get(d) || dirs.set(d, new Map()).get(d);
       e.set(h.destKo, (e.get(h.destKo) || 0) + 1);
     }
-    if (!dirs.has(dir)) dir = [...dirs.keys()][0];
+    if (!dirs.has(dir)) {
+      // no direction given: the one with a train at the ride's departure time, else the first
+      const want = /^\d\d:\d\d$/.test(at) ? at : null;
+      const hm = (s) => { const t = new Date(new Date(s.place.departure).getTime() + 9 * 3600e3); return `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}`; };
+      const hit = want && mine.find((s) => hm(s) === want);
+      dir = hit ? (hit.directionId ?? '0') : [...dirs.keys()][0];
+    }
     const top = (d) => [...dirs.get(d)].sort((x, y) => y[1] - x[1])[0][0];
     $('#dirs').replaceChildren(...[...dirs.keys()].map((d) => {
       const b = document.createElement('button');
@@ -185,6 +191,13 @@
     const now = todayJst() === date ? jstNow() : null;
     const nowMin = now ? now.getUTCHours() * 60 + now.getUTCMinutes() : -1;
     const atMin = /^\d\d:\d\d$/.test(at) ? Number(at.slice(0, 2)) * 60 + Number(at.slice(3)) : -1;
+    // the ride's train: the same minute, else the nearest within 3 minutes (feeds can differ by one)
+    const mins = list.map((x) => x.hh * 60 + x.mm);
+    let mineMin = -1;
+    if (atMin >= 0) {
+      const best = mins.reduce((b, t) => (Math.abs(t - atMin) < Math.abs(b - atMin) ? t : b), Infinity);
+      if (Math.abs(best - atMin) <= 3) mineMin = best;
+    }
     const byHour = new Map();
     for (const x of list) (byHour.get(x.hh) || byHour.set(x.hh, []).get(x.hh)).push(x);
     const table = document.createElement('table');
@@ -198,7 +211,7 @@
         const m = document.createElement('div');
         const t = hh * 60 + x.mm;
         const fast = x.typeKo && !/보통|각역정차/.test(x.typeKo);
-        m.className = `m${fast ? ' fast' : ''}${t === atMin ? ' mine' : ''}${now && t < nowMin ? ' past' : ''}`;
+        m.className = `m${fast ? ' fast' : ''}${t === mineMin ? ' mine' : ''}${now && t < nowMin ? ' past' : ''}`;
         m.textContent = pad(x.mm);
         const notes = [x.destKo !== mainDest ? x.destKo.slice(0, 2) : '', fast ? x.typeKo : ''].filter(Boolean).join('·');
         if (notes) m.append(Object.assign(document.createElement('small'), { textContent: notes }));

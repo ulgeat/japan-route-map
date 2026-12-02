@@ -813,7 +813,7 @@
           inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company, l.routeColor);
           op = jrCompany(inferred?.op || company);
           line = inferred ? (/^JR/.test(op) && !/^JR/.test(inferred.n) ? `JR${inferred.n}` : inferred.n) : `${op || 'JR'} 열차`;
-          const ref = inferred?.ref, info = ref && transitRefs.get(ref);
+          const ref = inferred?.ref || null, info = (ref && transitRefs.get(ref)) || null;
           color = info?.color || JR_COLORS[ref] || cssHex(inferred?.c) || color;
           if (!pts && info) pts = shapeAlong(info.shapes, [l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
           fromNo ||= stopNo(info?.codes.get(fromName));

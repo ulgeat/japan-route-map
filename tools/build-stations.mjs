@@ -54,14 +54,17 @@ const stopsOfLine = new Map(); // lineIdx → Set(nodeId)
 for (const r of src.elements) {
   if (r.type !== 'relation') continue;
   const t = r.tags || {};
-  const op = nfkc(t.operator);
+  // some relations have no operator (仙台市地下鉄): the network, else the city in the name
+  const cityOp = /^(.+?市)(営)?(地下鉄|交通局)/.exec(nfkc(t['name:ja'] || t.name))?.[1];
+  const op = nfkc(t.operator || t.network) || (cityOp ? `${cityOp}交通局` : '');
   if (!op || op.includes(';')) continue;
   const full = nfkc(t['name:ja'] || t.name);
   // '…線 各駅停車', '…線 快速', '…ライン(宇都宮=>…', '…線JC' → the line itself
   const base = full.split(/\s*[:：]\s*/)[0].replace(/\s*[(（].*$/, '').replace(/\s+\S*\s*(=>|→|⇒|->).*$/, '')
     .replace(/^名古屋市営(地下鉄)?(\d+号線)?(?=.+線)/, '')
     .replace(/\s*(各駅停車|各停|普通|快速急行|快速|急行|準急|特急|通勤快速|上り|下り|内回り|外回り)$/, '').replace(/([線ン])[A-Z]{1,3}$/, '$1').trim();
-  const ref = nfkc(t.ref).split(/[;,]/)[0];
+  const ref0 = nfkc(t.ref).split(/[;,]/)[0];
+  const ref = /^[A-Z][A-Za-z]{0,2}$/.test(ref0) ? ref0 : ''; // a symbol (G, JY, Mb), not a name written into ref
   if (!base || SERVICE.test(base) || !LINEISH.test(base)) continue;
   // one line per operator + name (both directions, express and local). Not by line code: lines
   // that share a code (東武 TS: スカイツリーライン and 大師線) would merge under one name.

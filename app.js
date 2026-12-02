@@ -572,10 +572,31 @@
       requestedDep: fmtLocalIso(depMs), dep: fmtIsoJst(Date.parse(it.startTime)), arr: fmtIsoJst(Date.parse(it.endTime)), steps, paths,
     };
   }
+  // One candidate per route; its departures (earliest first) in .times = [{ dep, arr, durationMin, steps }].
+  // The shapes are the same for every departure, so only the first keeps paths.
+  const routeKey = (o) => o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}|${x.from}|${x.to}`).join('>');
+  function groupByRoute(options) {
+    const groups = new Map();
+    for (const o of options) { const k = routeKey(o); (groups.get(k) || groups.set(k, []).get(k)).push(o); }
+    return [...groups.values()].map((list) => {
+      list.sort((x, y) => parseIsoJst(x.dep) - parseIsoJst(y.dep));
+      const first = list[0];
+      if (list.length > 1) first.times = list.map((o) => ({ dep: o.dep, arr: o.arr, durationMin: o.durationMin, steps: o.steps }));
+      return first;
+    });
+  }
+  // the departure of a grouped route the user picked (b.routeTime = its dep), else the earliest
+  function withTime(route, b) {
+    if (!route?.times || !b.routeTime) return route;
+    const t = route.times.find((x) => x.dep === b.routeTime);
+    return t ? { ...route, ...t } : route;
+  }
+  const firstRideDep = (r) => r.steps.find((x) => x.kind === 'rail')?.dep || r.dep;
+
   async function fetchTransitous(a, b, depMs) {
     const q = new URLSearchParams({
       fromPlace: `${a.lat},${a.lng}`, toPlace: `${b.lat},${b.lng}`, time: new Date(depMs).toISOString(),
-      numItineraries: '8', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK',
+      numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK',
     });
     const json = await fetchJson(`${TRANSITOUS}?${q}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
     const seen = new Set(), options = [];
@@ -588,8 +609,7 @@
       seen.add(sig); options.push(o);
     }
     if (!options.length) return null;
-    // walk shapes: Transitous gives the street path already
-    return { provider: 'transitous', requestedDep: fmtLocalIso(depMs), options, busChecked: true };
+    return { provider: 'transitous', requestedDep: fmtLocalIso(depMs), options: groupByRoute(options), busChecked: true };
   }
 
   async function fetchTransit(a, b, depMs) {
@@ -1210,7 +1230,7 @@
     let options = entry?.options || (entry ? [entry] : []);
     if (!S.useBus && options.some((o) => !o.bus)) options = options.filter((o) => !o.bus);
     const pick = options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
-    const route = options[pick.idx] || null;
+    const route = withTime(options[pick.idx] || null, b);
     const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
     if (route && depMs != null) {
@@ -2254,10 +2274,42 @@
     特別快速: '특별쾌속', 新快速: '신쾌속', 快速急行: '쾌속급행', 快速特急: '쾌속특급', 快特: '쾌특', エアポート快特: '에어포트 쾌특',
     通勤準急: '통근준급', 有料特急: '유료특급', ライナー: '라이너', 新幹線: '신칸센', 寝台特急: '침대특급',
   };
+  // Whole names first; otherwise piece by piece: known words translated, katakana read
+  // ("有料スカイライナー" → 유료 스카이라이너, "アクセス特急" → 액세스 특급).
+  const TRAIN_WORDS = [['有料', '유료'], ['臨時', '임시'], ['直通', '직통'], ['区間', '구간'], ['通勤', '통근'], ['特別', '특별'],
+    ['快速', '쾌속'], ['快特', '쾌특'], ['特急', '특급'], ['急行', '급행'], ['準急', '준급'], ['普通', '보통'], ['各駅停車', '각역정차'], ['各停', '각역정차'], ['新', '신']];
+  // train names and loanwords as Koreans write them (the kana rules give "스카이라이나", "아쿠세스")
+  const TRAIN_LOANS = [['スカイライナー', '스카이라이너'], ['モーニングライナー', '모닝 라이너'], ['イブニングライナー', '이브닝 라이너'],
+    ['ホームライナー', '홈 라이너'], ['ライナー', '라이너'], ['アクセス', '액세스'], ['エアポート', '에어포트'], ['エクスプレス', '익스프레스'],
+    ['スペーシア', '스페이시아'], ['ロマンスカー', '로맨스카'], ['ラピート', '라피트'], ['はるか', '하루카'], ['成田エクスプレス', '나리타 익스프레스'],
+    ['シティライナー', '시티 라이너'], ['ひたち', '히타치'], ['ときわ', '도키와'], ['あずさ', '아즈사'], ['かいじ', '가이지'], ['リバティ', '리버티'],
+    ['きぬ', '기누'], ['けごん', '게곤'], ['りょうもう', '료모'], ['ちちぶ', '지치부'], ['むさし', '무사시'], ['ラビュー', '라뷰'], ['TJライナー', 'TJ 라이너'],
+    ['Sトレイン', 'S 트레인'], ['Qシート', 'Q 시트'], ['ウィング', '윙'], ['モーニング', '모닝'], ['イブニング', '이브닝']]
+    .sort((x, y) => y[0].length - x[0].length);
   const trainTypeKo = (ja) => {
     const n = String(ja || '').normalize('NFKC').trim();
-    return TRAIN_TYPES[n] || (n ? N.ko(n, learned) || n : '');
+    if (!n) return '';
+    if (TRAIN_TYPES[n]) return TRAIN_TYPES[n];
+    const parts = [];
+    let rest = n;
+    while (rest) {
+      const w = TRAIN_WORDS.find(([k]) => rest.startsWith(k));
+      if (w) { parts.push(w[1]); rest = rest.slice(w[0].length); continue; }
+      const loan = TRAIN_LOANS.find(([k]) => rest.startsWith(k));
+      if (loan) { parts.push(loan[1]); rest = rest.slice(loan[0].length); continue; }
+      const kana = /^[゠-ヿー]+/.exec(rest)?.[0];
+      if (kana) { parts.push(N.kanaToHangul(kana) || kana); rest = rest.slice(kana.length); continue; }
+      const k = N.ko(rest, learned);
+      parts.push(k && !N.hasJapanese(k) ? k : rest);
+      break;
+    }
+    const out = parts.join(' ');
+    return N.hasJapanese(out) ? N.ko(n, learned) || out : out;
   };
+  // what a train type means for the rider (tooltip)
+  const trainTypeTip = (ja) => (/有料|ライナー/.test(ja)
+    ? `${trainTypeKo(ja)}: 승차권 외에 특급권(좌석 지정권)이 필요한 열차`
+    : trainTypeKo(ja));
   // "中・後" → 가운데·뒤쪽 칸, "1・2" → 1·2호차, "前" → 앞쪽 칸
   function getoffKo(ja) {
     const parts = String(ja || '').normalize('NFKC').split(/[・·,、]/).map((x) => x.trim()).filter(Boolean);
@@ -2306,7 +2358,7 @@
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
             h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name'),
-              s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: s.trainType }, trainTypeKo(s.trainType))),
+              s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType))),
             // badge + station name stay together so a wrap never separates them
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, stationBadge(s.fromNo, s.color, s), jk(s.from || leg.a.name, 'station', s.fromCoord)),
@@ -2422,11 +2474,12 @@
       // boarding station tells apart candidates on the same line ("아사쿠사 승차" vs "혼조아즈마바시 승차")
       const boardJa = rails[0]?.from ? cleanName(rails[0].from, 'station') : null;
       const board = boardJa ? `${koOf(boardJa, 'station', rails[0].fromCoord) || boardJa} 승차` : null;
-      const meta = [span, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
+      const meta = [span, o.times?.length > 1 ? `외 ${o.times.length - 1}편` : null, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
         walkMin ? `도보 ${walkMin}분` : null, o.fare ? `운임 ${fmtYen(o.fare)}` : null].filter(Boolean);
       const on = i === leg.pick.idx;
       const choose = () => {
         b.routePick = routeSig(o);
+        delete b.routeTime;
         openAlts.delete(leg.key);
         preview = null;
         saveState(); render();
@@ -2499,6 +2552,17 @@
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
+      if (r.times?.length > 1) {
+        const cur = r.dep;
+        const pickTime = (t, i) => { if (i === 0) delete b.routeTime; else b.routeTime = t.dep; saveState(); render(); };
+        lines.push(legLine('times-line', null, railPiece('link'), h('div', { class: 'dep-times' },
+          h('span', { class: 'dt-label' }, '출발 열차'),
+          r.times.slice(0, 6).map((t, i) => h('button', {
+            type: 'button', class: `dt${t.dep === cur ? ' on' : ''}`, disabled: VIEW,
+            title: `${fmtHM(parseIsoJst(firstRideDep(t)))} 출발 → ${fmtHM(parseIsoJst(t.arr))} 도착 (${t.durationMin}분)`,
+            onclick: () => pickTime(t, i),
+          }, fmtHM(parseIsoJst(firstRideDep(t))))))));
+      }
       const entry = cache[leg.key];
       if ((entry?.provider === 'odpt' || entry?.provider === 'transitous') && !entry.naviAdded && !VIEW) {
         lines.push(legLine('alts-line', null, railPiece('link'), h('button', {

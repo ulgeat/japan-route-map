@@ -789,3 +789,12 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .pc-yard { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12.5px; }
 .pc-yard a { color: var(--text-2); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
 .pc-yard a svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; }
+
+/* departures of one route (Naver Map style): pick which train */
+.dep-times { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 2px 0 4px; }
+.dep-times .dt-label { font-size: 11.5px; color: var(--muted); margin-right: 2px; }
+.dep-times .dt { font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; }
+.dep-times .dt:hover { border-color: var(--text-2); }
+.dep-times .dt.on { background: var(--text); color: var(--surface); border-color: var(--text); font-weight: 600; }
+.dep-times .dt:disabled { cursor: default; }

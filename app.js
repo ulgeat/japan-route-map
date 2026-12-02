@@ -144,7 +144,9 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw\d?)\|/.test(k)) continue; // superseded by 'tw8' entries (per departure, Transitous times in Japan time)
+      // superseded transit entries (single/5-candidate, and tw…tw7: one per pair, Transitous times 9 h off).
+      // Only those: the current key (TRANSIT_KEY) must never match here, or every reload refetches all.
+      if (/^(transit|t5|t10|tall|tw|tw[2-7])\|/.test(k)) continue;
       if (k.startsWith('tw8|') && Date.now() - (v?.savedAt || 0) > 14 * 86400e3) continue; // timetables change: ask again after two weeks
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
@@ -1706,7 +1708,15 @@
       for (const leg of sched.legs) if (leg.status === 'pending') { failures.set(leg.key, '공유된 일정에 이 구간의 경로 정보가 없습니다.'); scheduleRender(); }
       return;
     }
+    // A transit leg is fetched for its real departure, which needs the legs before it: while one of
+    // them is still coming, a leg with no departure yet waits (fetching it at the day's start time
+    // would be a wasted request under a key it never uses). After a failed leg it goes ahead.
+    let earlierComing = false;
     for (const leg of sched.legs) {
+      const coming = leg.status === 'pending' || leg.status === 'loading';
+      const wait = earlierComing && leg.mode === 'transit' && leg.depMs == null;
+      if (coming) earlierComing = true;
+      if (wait) continue;
       if (leg.status === 'ok') refreshBus(leg);
       if (leg.status !== 'pending') continue;
       const reason = canFetch(leg.mode);

@@ -2251,12 +2251,42 @@
 
   const busMark = () => h('span', { class: 'mode-ico bus', 'aria-hidden': 'true' }, icon('bus'));
   // bus stop: Korean reading from the stop's kana + the Japanese name ("마쓰시마산초메 (松島三丁目)")
+  // Korean for a stop / destination name without kana: "銀座四丁目" → 긴자 4초메, "新豊洲駅前" → 신토요스역 앞
+  const KNUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  function kanjiNum(x) {
+    if (/^\d+$/.test(x)) return Number(x);
+    let n = 0, cur = 0;
+    for (const c of x) { if (c === '十') { n += (cur || 1) * 10; cur = 0; } else if (KNUM[c]) cur = KNUM[c]; else return null; }
+    return n + cur;
+  }
+  const PLACE_ENDS = [['駅前', '역 앞'], ['駅入口', '역 입구'], ['駅東口', '역 동쪽 출구'], ['駅西口', '역 서쪽 출구'], ['駅南口', '역 남쪽 출구'],
+    ['駅北口', '역 북쪽 출구'], ['駅', '역'], ['入口', ' 입구'], ['交差点', ' 교차로'], ['公園', ' 공원'], ['橋', '바시'], ['前', ' 앞']];
+  function koPlace(ja) {
+    const n = String(ja || '').normalize('NFKC').replace(/\s+/g, '').trim();
+    if (!n) return null;
+    const ok = (x) => (x && !N.hasJapanese(x) ? x : null);
+    const m = /^(.+?)([一二三四五六七八九十]+|\d+)丁目(.*)$/.exec(n);
+    if (m) {
+      const head = koPlace(m[1]), num = kanjiNum(m[2]), tail = m[3] ? koPlace(m[3]) : '';
+      if (head && num && tail != null) return `${head} ${num}초메${tail ? ` ${tail}` : ''}`;
+    }
+    // "品川駅高輪口" → 시나가와역 다카나와 출구
+    const ex = /^(.+?)駅(.+口)$/.exec(n);
+    if (ex) { const st = koPlace(ex[1]), g = ok(N.gateKo(ex[2], learned)); if (st && g) return `${st}역 ${g}`; }
+    const whole = ok(koOf(cleanName(n, 'station'), 'station'));
+    if (whole) return whole;
+    for (const [suf, ko] of PLACE_ENDS) {
+      if (n.length > suf.length && n.endsWith(suf)) { const head = koPlace(n.slice(0, -suf.length)); if (head) return `${head}${ko}`; }
+    }
+    return null;
+  }
+
   function busStopLabel(ja, kana) {
     // common endings read as words: 渋谷駅前 → 시부야역 앞, スカイツリー駅入口 → … 역 입구
     const END = [[/えきまえ$/, '역 앞'], [/えきいりぐち$/, '역 입구'], [/えきにしぐち$/, '역 서쪽 출구'],
       [/えきひがしぐち$/, '역 동쪽 출구'], [/えきみなみぐち$/, '역 남쪽 출구'], [/えききたぐち$/, '역 북쪽 출구'], [/えき$/, '역']];
     const end = kana && END.find(([re]) => re.test(kana));
-    const ko = kana ? (end ? N.kanaToHangul(kana.replace(end[0], '')) + end[1] : N.kanaToHangul(kana)) : null;
+    const ko = kana ? (end ? N.kanaToHangul(kana.replace(end[0], '')) + end[1] : N.kanaToHangul(kana)) : koPlace(ja);
     return ko ? h('span', null, ko, ' ', h('span', { class: 'ja' }, `(${ja})`), ' 정류장') : h('span', null, ja, ' 정류장');
   }
 
@@ -2331,6 +2361,38 @@
     return `${parts.map((x) => POS[x] || x).join('·')} 칸`;
   }
 
+  // Departures of this ride in the other trips of the same route (they differ only in time): a
+  // "시간표" button by the title, the list under the ride; picking one switches to that trip.
+  const openRideTimes = new Set();
+  function rideTimes(leg, s, b, part) {
+    const r = leg.route;
+    if (!r?.times || r.times.length < 2 || VIEW) return null;
+    const k = r.steps.filter((x) => x.kind === 'rail').indexOf(s);
+    if (k < 0) return null;
+    const key = `${leg.key}#${k}`, open = openRideTimes.has(key);
+    if (part === 'button') {
+      return h('button', { type: 'button', class: `tt-btn${open ? ' on' : ''}`, 'aria-expanded': String(open),
+        onclick: () => { if (open) openRideTimes.delete(key); else openRideTimes.add(key); render(); } }, '시간표');
+    }
+    if (!open) return null;
+    const seen = new Set(), list = [];
+    for (const t of r.times) {
+      const ride = t.steps.filter((x) => x.kind === 'rail')[k];
+      if (!ride?.dep || seen.has(ride.dep)) continue;
+      seen.add(ride.dep);
+      list.push({ dep: ride.dep, trip: t });
+    }
+    list.sort((x, y) => parseIsoJst(x.dep) - parseIsoJst(y.dep));
+    const shift = leg.shiftMs || 0;
+    return h('div', { class: 'ride-times' },
+      h('span', { class: 'rt-label' }, `${koPlace(s.from) || s.from || ''} 출발`),
+      list.map(({ dep, trip }) => h('button', {
+        type: 'button', class: `dt${dep === s.dep ? ' on' : ''}`,
+        title: `이 편으로: ${fmtHM(parseIsoJst(trip.arr) + shift)} 도착`,
+        onclick: () => { b.routeTime = trip.dep; openRideTimes.delete(key); saveState(); render(); },
+      }, fmtHM(parseIsoJst(dep) + shift))));
+  }
+
   function stepLine(leg, s, b) {
     const shifted = (iso) => (iso && leg.depMs != null ? parseIsoJst(iso) + leg.shiftMs : null);
     const tdep = shifted(s.dep);
@@ -2341,11 +2403,12 @@
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
             h('div', { class: 'step-title' }, `${busCompanyKo(s)} `, h('b', { class: 'bus-no', style: `background:${s.color}` }, busRouteKo(s.route)),
-              busRouteKo(s.route) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`)),
+              busRouteKo(s.route) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`), rideTimes(leg, s, b, 'button')),
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, busStopLabel(s.from, s.fromKana)),
               h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), busStopLabel(s.to, s.toKana))),
-            h('div', { class: 'step-sub' }, meta.join(' · '), s.dest && h('span', null, ` · ${s.dest}행`), ' · 시간표 기준'))));
+            h('div', { class: 'step-sub' }, meta.join(' · '), s.dest && h('span', null, ` · ${koPlace(s.dest) || s.dest}행`), ' · 시간표 기준')),
+          rideTimes(leg, s, b, 'panel')));
     }
     if (s.flight) {
       const meta = [`비행 약 ${fmtDuration(s.min ?? 0)}`, '시각은 추정'];
@@ -2371,7 +2434,8 @@
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
             h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name'),
-              s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType))),
+              s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType)),
+              rideTimes(leg, s, b, 'button')),
             // badge + station name stay together so a wrap never separates them
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, stationBadge(s.fromNo, s.color, s), jk(s.from || leg.a.name, 'station', s.fromCoord)),
@@ -2382,7 +2446,8 @@
               s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
               s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)),
             s.getoff && h('div', { class: 'getoff', title: `내리는 역에서 출구·환승 통로가 가까운 칸 (${s.getoff})` },
-              '내릴 때 편한 위치 ', h('b', null, getoffKo(s.getoff))))));
+              '내릴 때 편한 위치 ', h('b', null, getoffKo(s.getoff)))),
+          rideTimes(leg, s, b, 'panel')));
     }
     // Walking and driving read like a ride: a mode icon left of the rail, a bold title, details below.
     const modeIcon = (kind) => h('span', { class: 'mode-ico', 'aria-hidden': 'true' }, icon(kind === 'drive' ? 'car' : 'walk'));
@@ -2577,33 +2642,6 @@
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
-      if (r.times?.length > 1) {
-        const open = openTimes.has(leg.key);
-        const toggle = h('button', {
-          type: 'button', class: 'alts-toggle', 'aria-expanded': String(open),
-          onclick: () => { if (open) openTimes.delete(leg.key); else openTimes.add(leg.key); render(); },
-        }, h('span', { class: 'alts-label' }, open ? '시간표 닫기' : '시간표 확인'), icon('down'),
-        h('span', { class: 'alts-mode' }, `이 경로 ${r.times.length}편 · ${b.routeTime ? '직접 고름' : '가장 빨리 도착하는 편'}`));
-        const rows = open && r.times.map((t) => {
-          const on = t.dep === r.dep;
-          const board = t.steps.find((x) => x.kind === 'rail');
-          const pickTime = () => { b.routeTime = t.dep; openTimes.delete(leg.key); saveState(); render(); };
-          return h('li', {
-            class: `opt tt-row${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), tabindex: 0,
-            onclick: VIEW ? null : pickTime,
-            onkeydown: (e) => { if (!VIEW && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pickTime(); } },
-          },
-          h('span', { class: 'radio', 'aria-hidden': 'true' }),
-          h('div', { class: 'opt-main' },
-            h('div', { class: 'tt-times' }, h('b', null, fmtHM(parseIsoJst(firstRideDep(t)))), ' 출발 → ', fmtHM(parseIsoJst(t.arr)), ' 도착'),
-            h('div', { class: 'opt-meta' }, [board?.from && `${koOf(cleanName(board.from, 'station'), 'station', board.fromCoord) || board.from} 승차`,
-              t.transfers ? `환승 ${t.transfers}회` : '환승 없음'].filter(Boolean).join(' · '))),
-          h('div', { class: 'opt-dur' }, String(t.durationMin), h('small', null, '분')));
-        });
-        lines.push(legLine('alts-line', null, railPiece('link'), h('div', { class: `alts${open ? ' open' : ''}` }, toggle,
-          open && h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '이 경로의 열차' }, rows),
-          open && b.routeTime && h('button', { type: 'button', class: 'linklike', onclick: () => { delete b.routeTime; saveState(); render(); } }, '가장 빨리 도착하는 편으로 되돌리기'))));
-      }
       const entry = cache[leg.key];
       const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));

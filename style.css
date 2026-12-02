@@ -875,3 +875,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .pill-mark.sq { width: auto; min-width: 17px; padding: 0 2px; border-radius: 3px; font-size: 8px; }
 /* an inline-block with overflow hidden sits on its bottom edge, like the <img> marks next to it */
 .pill-mark { display: inline-block; overflow: hidden; line-height: 15px; text-align: center; vertical-align: -3px; }
+
+/* day tabs: Chrome draws its own thick scrollbar with arrows when scrollbar-width is set, which made
+   the strip taller than the + button. Keep the slim 6px bar (webkit), thin only where that is the
+   only way (Firefox), and line the + button up with the tab row, not with the row plus scrollbar. */
+.tabs, .map-days { scrollbar-width: auto; }
+.tabs::-webkit-scrollbar, .map-days::-webkit-scrollbar { display: block; height: 6px; }
+.tabs::-webkit-scrollbar-button, .map-days::-webkit-scrollbar-button { display: none; }
+.tabs::-webkit-scrollbar-track, .map-days::-webkit-scrollbar-track { background: transparent; }
+.tabs::-webkit-scrollbar-thumb, .map-days::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+@supports not selector(::-webkit-scrollbar) { .tabs, .map-days { scrollbar-width: thin; } }
+.tabs-row { align-items: flex-start; }
+.tab-add { height: 36px; }

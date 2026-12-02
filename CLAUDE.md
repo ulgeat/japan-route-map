@@ -314,3 +314,18 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 도에이 역은 ODPT 공개 자료에 가나가 없고 영문명(Hakusan)이 있어 `data/toei.json` 역 6번째 칸에 넣고 로마자로 읽는다.
 - 가나 읽기에서 おお·とお의 두 번째 オ는 쓰지 않는다(오도리, 오사카).
 - 千葉는 표기법(어두 ち → 지)과 달리 한국에서 흔히 쓰는 **치바**로 적는다(사용자 요청). 사전, 가나(단어 첫 チバ), 저장된 이름·위키백과·OSM name:ko 모두 `N.fixKo`로 지바 → 치바. 도쿄·교토 등 다른 어두 규칙은 그대로.
+
+## v121~v122
+
+- v121: 옛 캐시 정리 정규식(`tw\d?`)이 현재 키 `tw8`까지 지워 새로고침마다 전부 재조회하던 버그 수정. 정리 대상은 `tw|tw[2-7]`만. 출발 시각이 아직 없는 대중교통 구간은 앞 구간이 올 때까지 조회하지 않는다(`ensureRoutes`의 `earlierComing`). 캐시 키·형식을 바꾸면 브라우저에서 새로고침·일차 전환 후 GET /plan 수를 꼭 센다(OPTIONS 사전 요청은 빼고).
+- v122: 공유 링크(`#s=<id>`, `#share=<code>`)는 내 일정에 합치지 않고 **링크별 공간**으로 연다: 저장 키 `jrm:v1:ws:s-<id>` / `jrm:v1:ws:h-<해시>`(`openSharedSpace`, `stateKey`). 해시는 주소에 남겨 새로고침해도 같은 공간. 배너(#wsBanner)에 "내 일정에 복사"(새 id로 내 일정에 추가) / "내 일정으로". 열린 탭에 링크를 붙여 넣으면 hashchange로 다시 시작.
+- v122: `lineBetween`이 이름이 달라도 한글 읽기가 같으면 같은 역으로 본다(피드 難波 = OSM なんば). 공통 노선이 없으면(두 노선을 이어 달리는 열차) 같은 운영사의 두 노선 이름으로 붙인다(`南海空港線・南海本線` 등).
+- v122: 날짜 탭 가로 스크롤바: Chrome은 `scrollbar-width`가 지정되면 화살표 달린 굵은 기본 스크롤바를 그려 + 버튼과 높이가 어긋났다. webkit 6px 막대, + 버튼은 탭 줄 윗선(36px)에 맞춤.
+
+## 다음 세션 인계 (2026-12-03 기준, v122)
+
+- 사이트: https://ulgeat.github.io/japan-route-map/ (main 브랜치 = 배포). 커밋 작성자 `ulgeat <352942044+ulgeat@users.noreply.github.com>`, 트레일러 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. 사용자 이메일은 커밋·외부 요청에 넣지 않는다.
+- 사용자에게는 항상 한국어로 답한다(영어·일본어 금지). 테스트는 Google 지도 요청을 막고 OpenFreeMap으로(공유 Demo Key 한도). 노드에서 Transitous를 부를 때는 User-Agent를 붙여야 한다(없으면 403).
+- **사용자가 할 일(대기 중)**: Cloudflare Worker(jrm-navitime)에 `worker/navitime-proxy.js`를 다시 붙여 배포하고, `GEMINI_API_KEY` 비밀값(aistudio.google.com) 또는 Workers AI 바인딩(`AI`)을 추가해야 지도 라벨 번역(`/translate`)이 켜진다. 설정했다고 하면 실제 번역이 KV에 쌓이는지 확인할 것.
+- 간사이 공항 → 난바 파크스 "경로 없음"은 v122 코드로는 재현되지 않았다(여러 날짜·시각 모두 4~5개 후보). 가장 유력한 원인은 v117~v120의 새로고침 재조회 버그로 Transitous 요청이 몰린 것. 다시 생기면 그 구간 카드의 오류 문구와 장소 좌표를 받아 재현할 것. 간사이 공항을 Google 장소로 고르면 섬 가운데 좌표라 역까지 30분 넘게 걷는 경로가 나온다(개선 여지).
+- 감사 자료: `C:\Users\chris\japan-route-map-audit` (보고서 2개 + `.audit/` 저장 응답). 재현 스크립트 복사본은 세션 임시 폴더에 있었으므로 새 세션에서는 `.audit/harness.mjs`의 root를 실제 저장소로 바꿔 쓰면 된다.

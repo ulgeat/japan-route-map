@@ -207,7 +207,10 @@
   let mapView = null;
 
   const activeDay = () => state.days.find((d) => d.id === state.activeDayId) || state.days[0];
-  const saveState = () => { if (!VIEW) store(LS_STATE, state); };
+  // A shared link (#s=… / #share=…) opens in its own space: its days are kept under their own key, so
+  // the visitor's itinerary is untouched and every link is a separate plan (edits stay on this device).
+  let stateKey = LS_STATE, SHARED_WS = false;
+  const saveState = () => { if (!VIEW) store(stateKey, state); };
   const saveSettings = () => store(LS_SETTINGS, { ...S, googleKey: S.googleKey === CFG.googleKey ? '' : S.googleKey });
 
   function newDay(n, date) {
@@ -650,11 +653,27 @@
   };
   function lineBetween(fromJa, fromPt, toJa, toPt, company, color) {
     if (!stationsData || !fromJa || !toJa) return null;
-    const near = (ja, pt) => stationsData.stations.filter((st) => stKey(st[0]) === stKey(ja)
-      && haversine({ lat: st[3], lng: st[4] }, { lat: pt[0], lng: pt[1] }) < 600);
+    // same name, or the same reading written otherwise (feed 難波, OpenStreetMap なんば → 난바)
+    const reading = (x) => { const k = N.ko(stKey(x)); return k && !N.hasJapanese(k) ? k.replace(/\s+/g, '') : null; };
+    const near = (ja, pt) => {
+      const key = stKey(ja), ko = reading(ja);
+      return stationsData.stations.filter((st) => haversine({ lat: st[3], lng: st[4] }, { lat: pt[0], lng: pt[1] }) < 600
+        && (stKey(st[0]) === key || (ko && reading(st[0]) === ko)));
+    };
     const a = new Set(near(fromJa, fromPt).flatMap((st) => st[5]));
-    const shared = [...new Set(near(toJa, toPt).flatMap((st) => st[5]))].filter((i) => a.has(i)).map((i) => stationsData.lines[i]);
-    if (!shared.length) return null;
+    const toLines = [...new Set(near(toJa, toPt).flatMap((st) => st[5]))];
+    const shared = toLines.filter((i) => a.has(i)).map((i) => stationsData.lines[i]);
+    if (!shared.length) {
+      // a train running through two lines of one operator (南海: 関西空港 on the airport line → 難波 on
+      // the main line) shares no single line: name it after both lines of that operator
+      const opKey = (L) => jrCompany(L.op);
+      const fromL = [...a].map((i) => stationsData.lines[i]), toL = toLines.map((i) => stationsData.lines[i]);
+      const pairs = fromL.flatMap((f) => toL.filter((t) => opKey(t) === opKey(f)).map((t) => [f, t]));
+      if (!pairs.length) return null;
+      const close = ([f]) => (hexDist(f.c, color) < 90 ? 0 : 1);
+      const [f, t] = pairs.sort((x, y) => close(x) - close(y))[0];
+      return { n: `${f.n}・${t.n}`, op: f.op, ref: '', c: f.c || t.c, through: true };
+    }
     const jr = /^JR/.test(company || '') ? shared.filter((L) => /旅客鉄道|JR/.test(L.op) || /^JR/.test(L.n)) : shared;
     const pool = jr.length ? jr : shared;
     const close = (L) => (hexDist(L.c, color) < 90 ? 0 : 1);
@@ -3935,6 +3954,7 @@
   }
 
   function bindUI() {
+    $('#wsCopy').addEventListener('click', () => { if (confirm('이 공유 일정을 내 일정에 날짜 탭으로 추가할까요?')) copySharedToMine(); });
     bindTimetable();
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
@@ -4161,38 +4181,59 @@
   const sharedKey = (k) => k.replace(/^tw[2-7]\|/, `${TRANSIT_KEY}|`);
   const legacyTransit = (k) => /^tw[2-7]\|/.test(k);
 
-  async function importShared() {
+  // a short stable name for a #share=<code> link (the code itself can be thousands of characters)
+  function linkHash(str) {
+    let h1 = 0x811c9dc5, h2 = 0x01000193;
+    for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2246822519); }
+    return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
+  }
+  async function openSharedSpace() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);
     const k = /^#s=([A-Za-z0-9]{6,20})$/.exec(location.hash);
-    if (!m && !k) return;
-    history.replaceState(null, '', location.pathname + location.search);
-    let data;
-    try {
-      if (k) {
-        if (!CFG.naviProxy) throw new Error('no store');
-        const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/share/${k[1]}`);
-        if (!res.ok) throw new Error(`${res.status}`);
-        data = await res.json();
-      } else data = await unpackShare(m[1]);
-    } catch { alert('공유 링크를 열 수 없습니다. 링크가 잘못됐거나 만료됐을 수 있습니다.'); return; }
-    const probe = { version: 1, days: data.days };
-    if (!validState(probe)) { alert('공유 링크에 일정이 없습니다.'); return; }
-    const names = data.days.map((d) => d.title).join(', ');
-    if (!confirm(`공유받은 일정 ${data.days.length}일치(${names})를 내 일정에 추가할까요?
-지금 있는 일정은 그대로 둡니다.`)) return;
-    // fresh ids so they never collide with the recipient's own days and stops
-    const added = data.days.map((d) => ({ ...d, id: uid('d'), stops: d.stops.map((p) => ({ ...p, id: uid('s') })) }));
-    const onlyEmpty = state.days.length === 1 && !state.days[0].stops.length;
-    state.days = onlyEmpty ? added : [...state.days, ...added];
-    state.activeDayId = added[0].id;
-    saveState();
-    // routes that came with the link: keep the recipient's own copy if they already have one
-    for (const [k, packed] of Object.entries(data.routes || {})) {
-      if (legacyTransit(k)) continue; // not per departure (and from before the time fix): fetched again
-      const key = sharedKey(k);
-      if (cache[key]) continue;
-      try { cachePut(key, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }
+    if (!m && !k) return false;
+    const key = `${LS_STATE}:ws:${k ? `s-${k[1]}` : `h-${linkHash(m[1])}`}`;
+    const kept = load(key, null);
+    let data = null;
+    if (!validState(kept)) {
+      try {
+        if (k) {
+          if (!CFG.naviProxy) throw new Error('no store');
+          const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/share/${k[1]}`);
+          if (!res.ok) throw new Error(`${res.status}`);
+          data = await res.json();
+        } else data = await unpackShare(m[1]);
+      } catch { data = null; }
+      if (!data || !validState({ version: 1, days: data.days })) {
+        alert('공유 링크를 열 수 없습니다. 링크가 잘못됐거나 만료됐을 수 있습니다.');
+        history.replaceState(null, '', location.pathname + location.search);
+        return false;
+      }
     }
+    stateKey = key;
+    SHARED_WS = true;
+    // opened before on this device: as left (with the visitor's own changes); else as shared
+    state = validState(kept) ? kept : { version: 1, activeDayId: data.days[0].id, days: data.days };
+    saveState();
+    for (const [rk, packed] of Object.entries(data?.routes || {})) {
+      if (legacyTransit(rk)) continue; // not per departure (and from before the time fix): fetched again
+      const ck = sharedKey(rk);
+      if (cache[ck]) continue;
+      try { cachePut(ck, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }
+    }
+    document.body.classList.add('shared-space');
+    $('#wsBanner').hidden = false;
+    return true;
+  }
+  // "내 일정에 복사": the shared days added to the visitor's own itinerary (fresh ids), then go there
+  function copySharedToMine() {
+    const mine = load(LS_STATE, null);
+    const own = validState(mine) ? mine : { version: 1, activeDayId: null, days: [] };
+    const added = state.days.map((d) => ({ ...clone(d), id: uid('d'), stops: d.stops.map((p) => ({ ...clone(p), id: uid('s') })) }));
+    const onlyEmpty = own.days.length <= 1 && !own.days[0]?.stops.length;
+    own.days = onlyEmpty ? added : [...own.days, ...added];
+    own.activeDayId = added[0].id;
+    store(LS_STATE, own);
+    location.href = location.pathname + location.search;
   }
 
   function importFromLink() {
@@ -4256,6 +4297,9 @@
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
     window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); });
     bindUI();
+    // a shared / view / transfer link pasted into a tab that already runs the app only changes the
+    // hash, which starts nothing: start over so the link is opened
+    window.addEventListener('hashchange', () => { if (/^#(s|share|v|view|import)=/.test(location.hash)) location.reload(); });
     state = load(LS_STATE, null);
     if (!validState(state)) {
       try { state = MOCK ? await mockSeed() : null; } catch (e) { console.warn(e); state = null; }
@@ -4264,7 +4308,7 @@
     }
     if (!(await openViewLink())) {
       importFromLink();
-      await importShared();
+      await openSharedSpace();
     }
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));

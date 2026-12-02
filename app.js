@@ -1467,7 +1467,43 @@
       // Stations: OpenFreeMap's own transit layer looks for class "rail" but the tiles say "railway",
       // so stations never show. Draw them: a dot from z12, "아사쿠사역 (浅草)" from z13, exits from z17.
       const vec = Object.entries(this.map.getStyle().sources).find(([, v]) => v.type === 'vector')?.[0];
-      if (vec) {
+      const sd = await loadStations();
+      if (sd) {
+        if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
+        // up to 6 line codes per station, each in its line colour ("G TS"); more show as "+n"
+        const features = sd.stations.map((st, i) => {
+          const props = { i, ja: st[0] };
+          const ko = st[1] || N.ko(st[0], learned);
+          if (ko && !N.hasJapanese(ko)) props.ko = ko.replace(/〈.*〉$/, '');
+          const ls = stationLines(st);
+          ls.slice(0, 6).forEach((L, k) => { props[`r${k}`] = L.ref || '■'; props[`c${k}`] = L.c || '#888888'; });
+          if (ls.length > 6) props.more = ` +${ls.length - 6}`;
+          return { type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [st[4], st[3]] } };
+        });
+        this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features } });
+        const slot = (k) => [k ? ' ' : '', {}, ['coalesce', ['get', `r${k}`], ''], { 'text-color': ['coalesce', ['get', `c${k}`], '#000000'] }];
+        this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: 'jrm-stations', minzoom: 12,
+          layout: {
+            'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.7, 16, 1.05],
+            'icon-padding': 4, 'text-optional': true,
+            'text-field': ['step', ['zoom'], '',
+              14, ['format', ['case', ['has', 'ko'], ['concat', ['get', 'ko'], '역'], ['concat', ['get', 'ja'], '駅']], {}, '\n', {},
+                ['get', 'ja'], { 'font-scale': 0.78 }, '\n', {}, ...[0, 1, 2, 3, 4, 5].flatMap(slot),
+                ['coalesce', ['get', 'more'], ''], {}]],
+            'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 14, 11, 16, 13.5],
+            'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 10,
+          },
+          paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+        this.map.on('click', 'jrm-station-label', (e) => {
+          const st = sd.stations[e.features?.[0]?.properties?.i];
+          if (!st) return;
+          const ko = st[1] || N.ko(st[0], learned);
+          showPlace({ name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true });
+        });
+        this.map.on('mouseenter', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = 'pointer'; });
+        this.map.on('mouseleave', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = ''; });
+      }
+      if (vec && !sd) {
         const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['match', ['get', 'subclass'], ['station', 'subway', 'tram_stop'], true, false]];
         const jaName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
         if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
@@ -1486,6 +1522,8 @@
           },
           paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6,
             'text-opacity': ['step', ['zoom'], 0, 14, 1] } });
+      }
+      if (vec) {
         this.map.addLayer({ id: 'jrm-exits', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 17,
           filter: ['all', ['==', ['get', 'class'], 'entrance'], ['==', ['get', 'subclass'], 'subway_entrance']],
           layout: { 'text-field': ['coalesce', ['get', 'name:jrm'], ['get', 'ref'], ['get', 'name']], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5 },
@@ -2569,7 +2607,7 @@
   let placeShown = null;
 
   async function placeDetails(p) {
-    if (MOCK || !S.googleKey || VIEW) return null;
+    if (MOCK || !S.googleKey || VIEW || p.noDetails) return null;
     let id = p.placeId && !p.placeId.startsWith('mock-') ? p.placeId : null;
     if (!id) {
       // stops added by coordinates (or before place IDs were kept): find the place by name right there
@@ -2613,6 +2651,7 @@
   }
 
   async function showPlace(p, stopNo = null, prefetched = null) {
+    if (!stationsData) loadStations().then(() => { if (placeShown?.p === p) renderPlaceCard(); });
     if (isPhone()) setSheet('peek');
     // stops are opened from the day on screen, so that day and the stop number say which visit this is
     const dayNo = stopNo ? state.days.findIndex((d) => d.id === state.activeDayId) + 1 : null;
@@ -2629,6 +2668,77 @@
     placeShown = null;
     renderPlaceCard();
     mapView?.showTemp?.(null);
+  }
+
+  // ── stations: which lines stop there (data/stations.json, built from OpenStreetMap) ──
+  let stationsData = null, stationsLoading = null;
+  function loadStations() {
+    stationsLoading ||= fetch(`data/stations.json?v=${SELF_VERSION || 0}`).then((r) => r.json())
+      .then((d) => (stationsData = d)).catch((e) => { console.warn('stations data', e); stationsLoading = null; return null; });
+    return stationsLoading;
+  }
+  const stKey = (x) => String(x || '').normalize('NFKC').replace(/[〈<(（\[].*$/, '').replace(/(駅|역)$/, '').replace(/\s+/g, '').trim();
+  // the station a place card is about: one given by the map, or a station of the same name within 300 m
+  function stationFor(p, d) {
+    if (p.station) return p.station;
+    if (!stationsData) return null;
+    const names = [p.name, d?.displayName?.text].filter(Boolean);
+    const looksStation = names.some((n) => /(역|駅)(\s|$|\()/.test(n)) || /역|station/i.test(d?.primaryTypeDisplayName?.text || '');
+    if (!looksStation) return null;
+    const keys = names.map(stKey);
+    let best = null, bestD = 300;
+    for (const st of stationsData.stations) {
+      const dist = haversine(p, { lat: st[3], lng: st[4] });
+      if (dist < bestD && keys.some((k) => k === stKey(st[0]) || (st[1] && k === stKey(st[1])))) { best = st; bestD = dist; }
+    }
+    return best;
+  }
+  // lines of a station, one per line (the data can list a line twice under two operator spellings)
+  function stationLines(st) {
+    const seen = new Set(), out = [];
+    for (const i of st[5]) {
+      const L = stationsData.lines[i];
+      const k = L.ref && L.c ? `${L.ref}|${L.c.toLowerCase()}` : L.n;
+      if (!seen.has(k)) { seen.add(k); out.push(L); }
+    }
+    return out;
+  }
+  const lineStep = (L) => ({ line: L.n, company: L.op, color: L.c || '#888', fromNo: L.ref ? { s: L.ref } : null });
+  function lineBadge(L) {
+    const st = lineStep(L), src = lineIcon(st);
+    return src ? iconOr(src, L.ref || L.n, 'lmark-img', () => drawnMark(st)) : drawnMark(st);
+  }
+  // official station-layout pages: a search on each operator's own site finds the right page
+  const OPERATOR_SITES = [
+    [/東京地下鉄|東京メトロ/, 'tokyometro.jp', '도쿄메트로'], [/東京都交通局|都営/, 'kotsu.metro.tokyo.jp', '도에이'],
+    [/東日本旅客鉄道|JR東日本/, 'jreast.co.jp', 'JR 동일본'], [/東海旅客鉄道|JR東海/, 'jr-central.co.jp', 'JR 도카이'],
+    [/東武/, 'tobu.co.jp', '도부'], [/京成/, 'keisei.co.jp', '게이세이'], [/京王/, 'keio.co.jp', '게이오'], [/小田急/, 'odakyu.jp', '오다큐'],
+    [/東急/, 'tokyu.co.jp', '도큐'], [/西武/, 'seibu-group.co.jp', '세이부'], [/京浜急行|京急/, 'keikyu.co.jp', '게이큐'],
+    [/相模鉄道|相鉄/, 'sotetsu.co.jp', '소테쓰'], [/東京モノレール/, 'tokyo-monorail.co.jp', '도쿄 모노레일'], [/ゆりかもめ/, 'yurikamome.co.jp', '유리카모메'],
+    [/首都圏新都市鉄道|つくばエクスプレス/, 'mir.co.jp', '쓰쿠바 익스프레스'], [/東京臨海高速鉄道|りんかい/, 'twr.co.jp', '린카이선'],
+  ];
+  function yardLinks(st, lines) {
+    const out = [], seen = new Set();
+    for (const L of lines) {
+      const site = OPERATOR_SITES.find(([re]) => re.test(L.op));
+      const label = site ? site[2] : L.op;
+      if (seen.has(label)) continue;
+      seen.add(label);
+      const q = `${st[0]}駅 構内図${site ? ` site:${site[1]}` : ` ${L.op}`}`;
+      out.push(h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(q)}`, target: '_blank', rel: 'noopener' }, icon('search'), `${label} 구내도`));
+    }
+    return out;
+  }
+  function stationSection(st) {
+    const lines = stationLines(st);
+    if (!lines.length) return null;
+    return h('div', { class: 'pc-station' },
+      h('div', { class: 'pc-sec' }, '지나는 노선'),
+      h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L),
+        h('span', { class: 'ln' }, koOf(cleanName(L.n, 'line'), 'line') || L.n),
+        h('span', { class: 'op' }, companyKo(L.op))))),
+      h('div', { class: 'pc-sec' }, '역 구내도 (공식 사이트)'),
+      h('div', { class: 'pc-yard' }, yardLinks(st, lines)));
   }
 
   // Every visit of a place across the days: "1일차 2번, 3일차 1번"
@@ -2684,6 +2794,7 @@
             h('ol', null, hours.map((line, i) => h('li', { class: i === today ? 'today' : '' }, line))))),
         d?.nationalPhoneNumber && h('li', null, h('span', { class: 'pc-k' }, '전화'), h('a', { href: `tel:${d.nationalPhoneNumber}` }, d.nationalPhoneNumber)),
         d?.websiteUri && h('li', null, h('span', { class: 'pc-k' }, '웹'), h('a', { href: d.websiteUri, target: '_blank', rel: 'noopener', class: 'pc-web', title: d.websiteUri }, siteLabel(d.websiteUri), icon('ext')))),
+      stationFor(p, d) && stationSection(stationFor(p, d)),
       h('div', { class: 'pc-links' },
         h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext')),
         h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(d?.displayName?.text || p.name)}`, target: '_blank', rel: 'noopener' }, icon('search'), 'Google 검색')),

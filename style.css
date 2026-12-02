@@ -777,3 +777,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 }
 #map.ml .maplibregl-ctrl-attrib { font-size: 10px; }
 #map.ml .pin { transform: none; }
+
+/* station section of the place card: lines that stop there, official layout pages */
+.pc-station { margin: 10px 0 4px; padding-top: 10px; border-top: 1px solid var(--border); }
+.pc-sec { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
+.pc-lines { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pc-lines li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.pc-lines .lmark-img, .pc-lines .lmark { flex: none; width: 22px; height: 22px; }
+.pc-lines .ln { font-weight: 600; }
+.pc-lines .op { color: var(--muted); font-size: 12px; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.pc-yard { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12.5px; }
+.pc-yard a { color: var(--text-2); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.pc-yard a svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; }

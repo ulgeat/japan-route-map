@@ -243,7 +243,14 @@ window.JRMOdpt = (() => {
     // Toei subway fare by first boarding → last alighting on the subway; each bus ride pays its own
     const rail = rides.filter((r) => !r.bus);
     const busFare = rides.filter((r) => r.bus).reduce((sum, r) => sum + (r.busFare || 0), 0);
-    const railFare = rail.length ? D.fare.get(`${rail[0].stops[0]}-${rail.at(-1).stops.at(-1)}`) || null : { ic: 0, ticket: 0 };
+    // Subway ↔ Toden / Nippori-Toneri Liner are separate fare systems with no through fare in the data:
+    // then each ride pays its own (still unknown if one of those is missing)
+    const pairFare = (a, b) => D.fare.get(`${a}-${b}`) || null;
+    const perRide = () => {
+      const fs = rail.map((r) => pairFare(r.stops[0], r.stops.at(-1)));
+      return fs.every(Boolean) ? fs.reduce((t, f) => ({ ic: t.ic + f.ic, ticket: t.ticket + f.ticket }), { ic: 0, ticket: 0 }) : null;
+    };
+    const railFare = rail.length ? pairFare(rail[0].stops[0], rail.at(-1).stops.at(-1)) || (rail.length > 1 ? perRide() : null) : { ic: 0, ticket: 0 };
     const fare = railFare ? { ic: railFare.ic + busFare, ticket: railFare.ticket + busFare } : null;
     return { legs, dep: legs[0].dep, arr: legs.at(-1).arr, fare, hasBus: rides.some((r) => r.bus) };
   }

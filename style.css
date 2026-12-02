@@ -734,6 +734,8 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .view-only #searchForm, .view-only .topbar-actions, .view-only .topbar .actions, .view-only #addDayBtn,
 .view-only .map-day.add, .view-only .stop-actions, .view-only #dayHeader .icon-btn.del, .view-only .leg-links .linklike { display: none !important; }
 .view-only #dayHeader input, .view-only #itinerary input { pointer-events: none; }
+/* a long note can still be scrolled through (it is read-only, see stopRow) */
+.view-only #itinerary input.note { pointer-events: auto; }
 .view-only #itinerary input.note[value=""], .view-only #itinerary input.note:placeholder-shown { display: none; }
 .view-only .day-title { border-color: transparent; }
 .mode-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); padding: 4px 8px; background: var(--surface-2); border-radius: 6px; }
@@ -762,6 +764,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .ttype { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; vertical-align: 1px;
   font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--surface-2); }
 .ttype.fast { color: #b3261e; background: rgba(229, 57, 53, .12); }
+@media (prefers-color-scheme: dark) { .ttype.fast { color: #ff8a80; background: rgba(229, 57, 53, .18); } }
+/* the chosen route needs a limited-express / shinkansen ticket */
+.leg-sum .paid { color: #b3261e; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .leg-sum .paid { color: #ff8a80; } }
 .getoff { margin-top: 3px; font-size: 12px; color: var(--text-2); }
 .getoff b { font-weight: 600; color: var(--text); }
 
@@ -769,7 +775,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .mode-ico.bus { background: #1f9d55; color: #fff; }
 .pill.bus { display: inline-flex; align-items: center; gap: 3px; }
 .pill.bus svg { width: 12px; height: 12px; fill: currentColor; }
-.bus-no { display: inline-block; padding: 0 6px; border-radius: 4px; color: #fff; font-size: 12.5px; vertical-align: 1px; }
+.bus-no { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12.5px; vertical-align: 1px; }
 
 /* OpenFreeMap (MapLibre) fallback map: no 90% zoom trick (it breaks MapLibre's pointer maths) */
 @media (max-width: 599px) {

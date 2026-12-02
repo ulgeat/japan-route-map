@@ -89,10 +89,8 @@
   const fmtLocalIso = (ms) => new Date(ms).toISOString().slice(0, 19);
   const fmtIsoJst = (ms) => fmtLocalIso(ms) + '+09:00';
   const fmtHM = (ms) => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
-  function todayStr() {
-    const d = new Date();
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  }
+  // today in Japan, wherever the browser is
+  const todayStr = () => new Date(Date.now() + JST).toISOString().slice(0, 10);
   function addDays(dateStr, n) {
     const d = new Date(jstMs(dateStr, '00:00') + n * 86400e3);
     return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
@@ -146,7 +144,8 @@
   function unpackCache(c) {
     const out = {};
     for (const [k, v] of Object.entries(c || {})) {
-      if (/^(transit|t5|t10|tall|tw|tw2|tw3|tw4|tw5|tw6)\|/.test(k)) continue; // superseded by 'tw5' entries (Transitous, timetable ids from the named JR feed)
+      if (/^(transit|t5|t10|tall|tw\d?)\|/.test(k)) continue; // superseded by 'tw8' entries (per departure, Transitous times in Japan time)
+      if (k.startsWith('tw8|') && Date.now() - (v?.savedAt || 0) > 14 * 86400e3) continue; // timetables change: ask again after two weeks
       try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
     }
     return out;
@@ -218,18 +217,38 @@
       address: p.address || '', stayMin: p.stayMin ?? 60, note: '', legMode: p.legMode || 'walk', // new stops default to walking; change per leg in the card
     };
   }
+  // Coordinates written as strings ("35.68", hand-edited or converted files) become numbers first;
+  // anything else that isn't a real coordinate fails the check instead of breaking later.
+  const coordOk = (v, max) => typeof v === 'number' && isFinite(v) && Math.abs(v) <= max;
   function validState(s) {
-    return s && s.version === 1 && Array.isArray(s.days) && s.days.length > 0 &&
-      s.days.every((d) => d && d.id && Array.isArray(d.stops) &&
-        d.stops.every((p) => p && p.id && isFinite(p.lat) && isFinite(p.lng)));
+    if (!s || s.version !== 1 || !Array.isArray(s.days) || !s.days.length) return false;
+    for (const d of s.days) for (const p of (d && Array.isArray(d.stops) ? d.stops : [])) {
+      if (!p) continue;
+      for (const k of ['lat', 'lng']) if (typeof p[k] === 'string' && p[k].trim() !== '' && isFinite(+p[k])) p[k] = +p[k];
+    }
+    return s.days.every((d) => d && d.id && Array.isArray(d.stops) &&
+      (d.date == null || d.date === '' || /^\d{4}-\d\d-\d\d$/.test(d.date)) &&
+      (d.startTime == null || d.startTime === '' || /^\d\d:\d\d$/.test(d.startTime)) &&
+      d.stops.every((p) => p && p.id && coordOk(p.lat, 90) && coordOk(p.lng, 180)));
   }
 
   // cache
-  // 't10' = transit entry holding up to 10 candidates; older single/5-candidate entries are dropped on load
-  const cacheKey = (mode, a, b) => `${mode === 'transit' ? 'tw7' : mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  // Transit answers are timetables, so they are kept per departure ('tw8|A|B|2026-12-03T09:00'): the same
+  // pair twice a day (hotel → station at 9:00 and at 18:00) has two entries instead of one that is
+  // refetched back and forth. Walk / drive don't depend on the time.
+  const TRANSIT_KEY = 'tw8';
+  const pairKey = (mode, a, b) => `${mode === 'transit' ? TRANSIT_KEY : mode}|${(+a.lat).toFixed(5)},${(+a.lng).toFixed(5)}|${(+b.lat).toFixed(5)},${(+b.lng).toFixed(5)}`;
+  const cacheKey = (mode, a, b, depMs) => pairKey(mode, a, b) + (mode === 'transit' && depMs != null ? `|${fmtLocalIso(depMs).slice(0, 16)}` : '');
+  const TIMES_PER_PAIR = 4;
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
+    // keep the latest few departures of one pair
+    const pair = /^(tw8\|[^|]+\|[^|]+)\|/.exec(key)?.[1];
+    if (pair) {
+      const same = Object.keys(cache).filter((k) => k.startsWith(`${pair}|`)).sort((x, y) => (cache[y].savedAt || 0) - (cache[x].savedAt || 0));
+      same.slice(TIMES_PER_PAIR).forEach((k) => delete cache[k]);
+    }
     for (let tries = 0; tries < 20; tries++) {
       if (store(LS_CACHE, packCache(cache))) return;
       // over quota: drop the oldest quarter and retry
@@ -530,7 +549,28 @@
     const m = /^(.*?[\u3040-\u30ff\u3400-\u9fff〉）)][^\s]*)\s+[A-Za-z\u00c0-\u024f(][^\u3040-\u30ff\u3400-\u9fff]*$/.exec(t);
     return (m ? m[1] : t).trim();
   };
-  const stopNo = (code) => { const m = /^([A-Z]{1,3})-?(\d+)$/.exec(String(code || '').normalize('NFKC')); return m ? { s: m[1], n: m[2] } : null; };
+  // "M06", "A-20", and branch codes with a lower-case letter as signed ("Mb03": Marunouchi branch)
+  const stopNo = (code) => { const m = /^([A-Z][A-Za-z]{0,2})-?(\d+)$/.exec(String(code || '').normalize('NFKC')); return m ? { s: m[1], n: m[2] } : null; };
+  // the feed's name for a numbered train, without the noise: "エアポート153号（新千歳空港―札幌）%0a（札幌―手稲）"
+  // → エアポート153号 (a newline escaped as %0a, then the sections it runs). Duplicated operator prefixes
+  // ("東武東武スカイツリーライン") are folded.
+  const OP_PREFIXES = '東武|東急|京王|小田急|西武|京急|京成|相鉄|名鉄|近鉄|阪急|阪神|南海|京阪|JR';
+  const DUP_PREFIX = new RegExp(`^(${OP_PREFIXES})(?=(${OP_PREFIXES}))`);
+  const cleanLine = (x) => {
+    const s = String(x || '').split(/%0a|[\r\n]/i)[0].replace(/\s*[(（][^()（）]*[―ー－~〜-][^()（）]*[)）]\s*$/, '').trim();
+    const m = DUP_PREFIX.exec(s);
+    return m && m[1] === m[2] ? s.slice(m[1].length) : s;
+  };
+  // the per-trip feed (jp-japan-rail) files private railways' limited expresses under "JR"
+  const TRAIN_OPERATORS = [[/ラピート|サザン|こうや|りんかん|泉北ライナー/, '南海電気鉄道'], [/スカイライナー|モーニングライナー|イブニングライナー|シティライナー/, '京成電鉄'],
+    [/ロマンスカー|はこね|えのしま|さがみ|モーニングウェイ|ホームウェイ/, '小田急電鉄'], [/スペーシア|リバティ|けごん|きぬ|りょうもう|アーバンパークライナー/, '東武鉄道'],
+    [/ラビュー|ちちぶ|むさし|小江戸|拝島ライナー/, '西武鉄道'], [/ひのとり|アーバンライナー|しまかぜ|あをによし|伊勢志摩ライナー|さくらライナー/, '近畿日本鉄道'],
+    [/ミュースカイ/, '名古屋鉄道'], [/京王ライナー/, '京王電鉄'], [/モーニング・?ウィング|イブニング・?ウィング/, '京浜急行電鉄']];
+  // a ride that needs a ticket on top of the fare (shinkansen, limited expresses, reserved liners)
+  // Names only, never a plain line: 日暮里・舎人ライナー, ゆりかもめ and 湘南新宿ライン are ordinary fares.
+  const PAID_TRAINS = /新幹線|特急|ラピート|はるか|成田エクスプレス|ロマンスカー|スペーシア|リバティ|ラビュー|ひのとり|アーバンライナー|しまかぜ|ミュースカイ|サンダーバード|ひたち\d|ときわ\d|あずさ\d|かいじ\d|踊り子\d|くろしお|ソニック\d|カムイ|ライラック|すずらん\d|北斗\d|おおぞら|とかち\d|スカイライナー|(モーニング|イブニング|ホーム|シティ|TJ|拝島|京王|泉北)ライナー/;
+  const PAID_TYPES = /新幹線|特急|ライナー/;
+  const isPaid = (s) => !!s && !s.bus && (s.highspeed || PAID_TYPES.test(String(s.trainType || '').normalize('NFKC')) || PAID_TRAINS.test(String(s.line || '').normalize('NFKC')));
   // Transitous gives every stop as "光が丘 Hikarigaoka": when the Japanese has no Korean yet, read the
   // romaji (→ 히카리가오카) and remember it with the other learned names
   let learnTimer = null;
@@ -552,7 +592,9 @@
     JS: '#e21f26', JA: '#00ac9a', JE: '#c9242f', JH: '#80c241', JJ: '#00b261', JL: '#868587', JM: '#f15a22', JN: '#ffd400', JI: '#00b48d' };
   const cssHex = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(c || '')); return m ? `#${m[1]}` : null; };
   // OpenStreetMap writes the operator's legal name; the feeds and the marks use the brand
-  const jrCompany = (op) => (/東日本旅客鉄道/.test(op || '') ? 'JR東日本' : /東海旅客鉄道/.test(op || '') ? 'JR東海' : op);
+  const JR_BRANDS = [[/東日本旅客鉄道/, 'JR東日本'], [/東海旅客鉄道/, 'JR東海'], [/西日本旅客鉄道/, 'JR西日本'], [/北海道旅客鉄道/, 'JR北海道'],
+    [/九州旅客鉄道/, 'JR九州'], [/四国旅客鉄道/, 'JR四国'], [/大阪市高速電気軌道/, 'Osaka Metro']];
+  const jrCompany = (op) => JR_BRANDS.find(([re]) => re.test(op || ''))?.[1] || op;
   // From the named feed in the same answer, per line symbol (JO …): colour, track shapes, station numbers
   let transitRefs = new Map();
   function collectRefs(json) {
@@ -596,21 +638,32 @@
     return uturns >= 2 || len(geo) > len(stopsLine) * 1.6 + 1000;
   }
   // the line two stations share (OpenStreetMap station data), preferring the operator given
-  function lineBetween(fromJa, fromPt, toJa, toPt, company) {
+  // (the feed's own colour, when it has one, tells lines through the same two stations apart:
+  // Osaka Metro red = 御堂筋線)
+  const hexDist = (p, q) => {
+    const a = cssHex(p), b = cssHex(q);
+    if (!a || !b) return Infinity;
+    const x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16);
+    return Math.hypot((x >> 16) - (y >> 16), ((x >> 8) & 255) - ((y >> 8) & 255), (x & 255) - (y & 255));
+  };
+  function lineBetween(fromJa, fromPt, toJa, toPt, company, color) {
     if (!stationsData || !fromJa || !toJa) return null;
     const near = (ja, pt) => stationsData.stations.filter((st) => stKey(st[0]) === stKey(ja)
       && haversine({ lat: st[3], lng: st[4] }, { lat: pt[0], lng: pt[1] }) < 600);
     const a = new Set(near(fromJa, fromPt).flatMap((st) => st[5]));
     const shared = [...new Set(near(toJa, toPt).flatMap((st) => st[5]))].filter((i) => a.has(i)).map((i) => stationsData.lines[i]);
     if (!shared.length) return null;
-    const jr = /^JR/.test(company || '') ? shared.filter((L) => /東日本|JR/.test(L.op) || /^JR/.test(L.n)) : shared;
-    return (jr.length ? jr : shared).sort((x, y) => (y.ref ? 1 : 0) - (x.ref ? 1 : 0))[0];
+    const jr = /^JR/.test(company || '') ? shared.filter((L) => /旅客鉄道|JR/.test(L.op) || /^JR/.test(L.n)) : shared;
+    const pool = jr.length ? jr : shared;
+    const close = (L) => (hexDist(L.c, color) < 90 ? 0 : 1);
+    return pool.sort((x, y) => close(x) - close(y) || (y.ref ? 1 : 0) - (x.ref ? 1 : 0))[0];
   }
 
   const SLACK_M = 80; // a stop this much farther on foot still counts as "about as near"
   const walkMinFor = (m) => Math.max(1, Math.round((m * 1.3) / 80)); // street detour, 80 m/min
   const DROP_SLACK_M = 120, DROP_LATE_MIN = 3;
-  function dropNeedlessRides(it, a, b) {
+  // (depMs: the asked departure — a new walk never starts before it)
+  function dropNeedlessRides(it, a, b, depMs = -Infinity) {
     const pt = (p) => ({ lat: p.lat, lng: p.lon });
     const rides = () => it.legs.map((l, i) => (l.mode === 'WALK' ? -1 : i)).filter((i) => i >= 0);
     const walkLeg = (from, to, t0, t1) => ({ mode: 'WALK', from: { ...from }, to: { ...to }, startTime: new Date(t0).toISOString(), endTime: new Date(t1).toISOString(),
@@ -635,6 +688,7 @@
       const start = it.legs[0].mode === 'WALK' ? it.legs[0].from : first.from;
       if (haversine(a, pt(second.from)) <= haversine(a, pt(first.from)) + DROP_SLACK_M) {
         const t1 = Date.parse(second.startTime), t0 = t1 - walkMinFor(haversine(a, pt(second.from))) * MIN;
+        if (t0 < depMs) return;
         it.legs = [walkLeg(start, second.from, t0, t1), ...it.legs.slice(r[1])];
         it.startTime = new Date(t0).toISOString();
         continue;
@@ -643,7 +697,7 @@
     }
   }
 
-  function trimBacktrack(it, a, b) {
+  function trimBacktrack(it, a, b, depMs = -Infinity) {
     const legs = it.legs || [];
     const pt = (p) => ({ lat: p.lat, lng: p.lon });
     // boarding: the first ride, reached by a walk from the origin
@@ -652,7 +706,10 @@
       const ride = legs[i], walk = legs[0];
       const base = haversine(a, pt(ride.from));
       let k = -1;
-      ride.intermediateStops.forEach((st, j) => { if (st.departure && haversine(a, pt(st)) <= base + SLACK_M) k = j; });
+      ride.intermediateStops.forEach((st, j) => {
+        if (st.departure && st.pickupType !== 'NOT_ALLOWED' && haversine(a, pt(st)) <= base + SLACK_M
+          && Date.parse(st.departure) - walkMinFor(haversine(a, pt(st))) * MIN >= depMs) k = j;
+      });
       if (k >= 0) {
         const st = ride.intermediateStops[k];
         const dep = Date.parse(st.departure), w = walkMinFor(haversine(a, pt(st)));
@@ -676,7 +733,7 @@
     if (r >= 0 && legs.at(-1).mode === 'WALK' && legs[r].mode !== 'WALK' && legs[r].intermediateStops?.length) {
       const ride = legs[r], walk = legs.at(-1);
       const base = haversine(b, pt(ride.to));
-      const k = ride.intermediateStops.findIndex((st) => st.arrival && haversine(b, pt(st)) <= base + SLACK_M);
+      const k = ride.intermediateStops.findIndex((st) => st.arrival && st.dropoffType !== 'NOT_ALLOWED' && haversine(b, pt(st)) <= base + SLACK_M);
       if (k >= 0) {
         const st = ride.intermediateStops[k];
         const arr = Date.parse(st.arrival), w = walkMinFor(haversine(b, pt(st)));
@@ -733,12 +790,27 @@
           stopsCount: (l.intermediateStops?.length ?? 0) + 1, dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
         });
       } else {
-        let line = jaPart(l.routeLongName || l.displayName || l.routeShortName);
+        let line = cleanLine(jaPart(l.routeLongName || l.displayName || l.routeShortName));
         let inferred = null, op = company, fromNo = stopNo(l.from.stopCode), toNo = stopNo(l.to.stopCode);
-        let ttStop = l.from.stopId || null, ttRoute = l.routeId || null, ttDir = l.directionId ?? null;
-        if (/^\d+$/.test(String(l.routeShortName || line).normalize('NFKC')) && !l.routeLongName) {
+        // a stop shared by several lines carries one line's code (東京 "JU01" on a 東海道線 ride, JT):
+        // keep a number only when it belongs to this ride's line symbol (M06 on the Mb branch is fine)
+        const refSym = /^[A-Z][A-Za-z]{0,2}$/.test(String(l.routeShortName || '')) ? String(l.routeShortName) : null;
+        const fits = (no) => !no || !refSym || refSym.startsWith(no.s) || no.s.startsWith(refSym);
+        if (!fits(fromNo)) fromNo = null;
+        if (!fits(toNo)) toNo = null;
+        let ttStop = l.from.stopId || null, ttRoute = l.routeId || null, ttDir = l.directionId ?? null, ttTrip = null;
+        // the per-trip feed gives every train its own route id: its timetable is "trains of this
+        // operator and colour from this stop that call at the stop we get off at" (timetable.html trip mode)
+        const perTrip = /^jp-japan-rail_/.test(l.routeId || '');
+        if (perTrip) {
+          ttRoute = null; ttDir = null;
+          ttTrip = { via: l.to.stopId || '', agency: l.agencyName || '', rc: l.routeColor || '' };
+          if (/^JR$/.test(company)) op = TRAIN_OPERATORS.find(([re]) => re.test(line))?.[1] || op;
+        }
+        const numbered = /^\d+$/.test(String(l.routeShortName || line).normalize('NFKC')) && !l.routeLongName;
+        if (numbered) {
           // a route number, not a name: the line both stations share, dressed like the named feed's
-          inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company);
+          inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company, l.routeColor);
           op = jrCompany(inferred?.op || company);
           line = inferred ? (/^JR/.test(op) && !/^JR/.test(inferred.n) ? `JR${inferred.n}` : inferred.n) : `${op || 'JR'} 열차`;
           const ref = inferred?.ref, info = ref && transitRefs.get(ref);
@@ -746,14 +818,14 @@
           if (!pts && info) pts = shapeAlong(info.shapes, [l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
           fromNo ||= stopNo(info?.codes.get(fromName));
           toNo ||= stopNo(info?.codes.get(toName));
-          // timetable from the named twin (this feed numbers every trip as its own route)
-          ttStop = info?.stops.get(fromName) || null;
-          ttRoute = ttStop ? info.routeId : null;
+          // timetable from the named twin when the answer has one (Tokyo), else the trip mode above
+          const twinStop = info?.stops.get(fromName);
+          if (twinStop && info.routeId) { ttStop = twinStop; ttRoute = info.routeId; ttTrip = null; }
         }
-        if (inferred || /^\d+$/.test(String(l.routeShortName || ''))) {
+        if (inferred && ttRoute && !ttTrip) {
           // the twin's direction: a named trip of the same line passing both stations, in our order or not
           ttDir = null;
-          const info = inferred?.ref && transitRefs.get(inferred.ref);
+          const info = transitRefs.get(inferred.ref);
           for (const t of info?.trips || []) {
             const i = t.order.indexOf(fromName), j = t.order.indexOf(toName);
             if (i < 0 || j < 0 || t.dir == null) continue;
@@ -763,13 +835,17 @@
         }
         pts ||= stopsLine;
         if (/東京都交通局|都営/.test(company) && /^(浅草|三田|新宿|大江戸)線$/.test(line)) line = `都営${line}`;
+        const highspeed = l.mode === 'HIGHSPEED_RAIL';
+        let trainType = tm ? tm[1] : highspeed ? '新幹線' : '';
+        // named limited expresses of the per-trip feed come without a type: say they are 特急
+        if (!trainType && perTrip && PAID_TRAINS.test(line)) trainType = '特急';
         steps.push({
-          kind: 'rail', move: l.mode === 'SUBWAY' ? 'local_train' : 'local_train', line, company: op, color, dest,
-          trainType: tm ? tm[1] : '', timetable: true,
+          kind: 'rail', move: highspeed ? 'superexpress_train' : 'local_train', line, company: op, color, dest,
+          trainType, timetable: true, ...(highspeed ? { highspeed: true } : {}),
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
           fromNo, toNo,
-          sym: inferred?.ref || null, inferred: !!inferred || /^\d+$/.test(String(l.routeShortName || "")),
-          stopId: ttStop, routeId: ttRoute, dirId: ttDir, // for the timetable page
+          sym: inferred?.ref || null, inferred: numbered,
+          stopId: ttStop, routeId: ttRoute, dirId: ttDir, ...(ttTrip ? { ttTrip } : {}), // for the timetable page
           dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
         });
       }
@@ -778,14 +854,16 @@
     const rides = steps.filter((x) => x.kind === 'rail');
     return {
       provider: 'transitous', bus: rides.some((x) => x.bus), durationMin: Math.round((Date.parse(it.endTime) - Date.parse(it.startTime)) / MIN),
-      distanceM: null, transfers: Math.max(0, rides.length - 1), fare: null,
+      distanceM: null, transfers: Math.max(0, rides.length - 1 - it.legs.filter((l) => l.mode !== 'WALK' && l.interlineWithPreviousLeg).length), fare: null,
       requestedDep: fmtLocalIso(depMs), dep: fmtIsoJst(Date.parse(it.startTime)), arr: fmtIsoJst(Date.parse(it.endTime)), steps, paths,
     };
   }
   // One candidate per route; its departures (earliest first) in .times = [{ dep, arr, durationMin, steps }].
   // The shapes are the same for every departure, so only the first keeps paths.
   // same lines in the same order (bus: same route number) = one route, whichever station or minute
-  const routeKey = (o) => o.steps.filter((x) => x.kind === 'rail').map((x) => (x.bus ? `bus:${x.route}` : x.line)).join('>');
+  // A numbered train is one departure of its service: エアポート147号 and エアポート165号 are the same route.
+  const routeKey = (o) => o.steps.filter((x) => x.kind === 'rail')
+    .map((x) => (x.bus ? `bus:${x.route}` : x.highspeed ? `新幹線:${x.from}>${x.to}` : String(x.line || '').replace(/\d+号$/, ''))).join('>');
   // Only absurd routes are dropped (over 2.5× the best one and an hour longer); the rest are listed
   // shortest first.
   const tooSlow = (o, fastest) => o.durationMin > fastest * 2.5 && o.durationMin > fastest + 60;
@@ -793,7 +871,7 @@
     const grouped = groupRoutes(options);
     const fastest = Math.min(...grouped.map((o) => o.durationMin ?? Infinity));
     return grouped.filter((o) => !isFinite(fastest) || o.durationMin == null || !tooSlow(o, fastest))
-      .sort((x, y) => (x.durationMin ?? 1e9) - (y.durationMin ?? 1e9));
+      .sort((x, y) => (arriveMin(x) ?? 1e9) - (arriveMin(y) ?? 1e9) || (x.durationMin ?? 1e9) - (y.durationMin ?? 1e9));
   }
   function groupRoutes(options) {
     const groups = new Map();
@@ -817,20 +895,33 @@
   }
   const firstRideDep = (r) => r.steps.find((x) => x.kind === 'rail')?.dep || r.dep;
 
+  // Transitous speaks real UTC ("…T00:05:00Z" = 09:05 in Japan); the app keeps Japan wall-clock as
+  // UTC (jstMs). Convert at the boundary: −9 h on the way out, +9 h on every time that comes back.
+  const ISO_Z = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z$/;
+  function utcToWall(x) {
+    if (Array.isArray(x)) return x.map(utcToWall);
+    if (x && typeof x === 'object') { for (const k of Object.keys(x)) x[k] = utcToWall(x[k]); return x; }
+    return typeof x === 'string' && ISO_Z.test(x) ? new Date(Date.parse(x) + JST).toISOString() : x;
+  }
+  const PLAN_PARAMS = { numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK' };
   async function fetchTransitous(a, b, depMs) {
-    const q = new URLSearchParams({
-      fromPlace: `${a.lat},${a.lng}`, toPlace: `${b.lat},${b.lng}`, time: new Date(depMs).toISOString(),
-      numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK',
-    });
+    const plan = (extra = {}) => fetchJson(`${TRANSITOUS}?${new URLSearchParams({
+      fromPlace: `${a.lat},${a.lng}`, toPlace: `${b.lat},${b.lng}`, time: new Date(depMs - JST).toISOString(), ...PLAN_PARAMS, ...extra,
+    })}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
     await loadStations();
-    const json = await fetchJson(`${TRANSITOUS}?${q}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
+    let json = await plan();
+    // nothing within the default 15-minute walk at either end (교토역 → 기요미즈데라): allow longer walks
+    if (!json.itineraries?.some((it) => it.legs?.some((l) => l.mode !== 'WALK'))) {
+      json = await plan({ maxPreTransitTime: '2700', maxPostTransitTime: '2700' });
+    }
+    utcToWall(json);
     const seen = new Set();
     let options = [];
     transitRefs = collectRefs(json);
     for (const it of json.itineraries || []) {
       if (!it.legs?.some((l) => l.mode !== 'WALK')) continue;
-      dropNeedlessRides(it, a, b);
-      trimBacktrack(it, a, b);
+      dropNeedlessRides(it, a, b, depMs);
+      trimBacktrack(it, a, b, depMs);
       const o = normalizeTransitous(it, a, b, depMs);
       // the same trip can come twice from overlapping feeds
       const sig = o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}@${x.dep}`).join('>');
@@ -838,7 +929,9 @@
       seen.add(sig); options.push(o);
     }
     // the numbered JR feed repeats trips the named feed has: keep the named one when the stations match
-    const stationsKey = (o) => o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.from}>${x.to}`).join('|');
+    // (same line as well: a shinkansen between the same two stations is no twin of the Yamanote line)
+    const stationsKey = (o) => o.steps.filter((x) => x.kind === 'rail')
+      .map((x) => `${x.sym || x.fromNo?.s || x.toNo?.s || x.line}@${x.from}>${x.to}`).join('|');
     const named = new Set(options.filter((o) => !o.steps.some((x) => x.inferred)).map(stationsKey));
     options = options.filter((o) => !o.steps.some((x) => x.inferred) || !named.has(stationsKey(o)));
     if (!options.length) return null;
@@ -849,20 +942,26 @@
   }
 
   async function fetchTransit(a, b, depMs) {
+    let err = null;
     if (S.useTransitous && !MOCK) {
       try {
         const r = await fetchTransitous(a, b, depMs);
         if (r) return r;
-      } catch (e) { console.warn('Transitous failed, using the other routers', e); }
+      } catch (e) { console.warn('Transitous failed, using the other routers', e); err = e; }
     }
-    let base = null, err = null;
+    let base = null;
     if (S.useOdpt && window.JRMOdpt) {
-      try { base = await odptRoute(a, b, depMs, { bus: false }); } catch (e) { console.warn('ODPT routing failed, using NAVITIME', e); }
+      try { base = await odptRoute(a, b, depMs, { bus: false }); } catch (e) { console.warn('ODPT routing failed', e); err ||= e; }
     }
-    // (NAVITIME is no longer used: Transitous covers it with real timetables)
+    // (NAVITIME is no longer used: Transitous covers it with real timetables. The ?mock=1 demo still
+    // answers from its NAVITIME fixture where the Toei data has nothing, as README describes.)
+    if (!base && MOCK) {
+      try { base = await fetchNavitime(a, b, depMs); } catch (e) { err ||= e; }
+    }
     const bus = await busOptions(a, b, depMs);
     if (!base) {
-      if (!bus.length) throw err || new Error('경로를 찾지 못했습니다');
+      // a failed request says what failed; an answer without routes says why there may be none
+      if (!bus.length) throw err ? new Error(`경로 조회 실패: ${err.message}`) : new Error('대중교통 경로를 찾지 못했습니다. 정류장·역까지 45분 넘게 걸어야 하거나, 이 날짜의 시간표 자료가 없는 구간일 수 있습니다.');
       base = { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options: [] };
     }
     base.options = groupByRoute([...base.options, ...bus]);
@@ -940,8 +1039,18 @@
     const d = new Date(depMs);
     const dateStr = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
     const dayStart = jstMs(dateStr, '00:00');
-    const journeys = R.plan(a, b, Math.round((depMs - dayStart) / MIN), dateStr, { accessM: ODPT_ACCESS_M, bus })
-      .filter((j) => !bus || j.hasBus);
+    const depMin = Math.round((depMs - dayStart) / MIN);
+    let journeys = R.plan(a, b, depMin, dateStr, { accessM: ODPT_ACCESS_M, bus });
+    // before 03:00 the last trains still run on the day before's timetable (as 24:19 …): ask that day
+    // too, at depMin + 24 h, and put its times back on this day's clock
+    if (depMin < 180) {
+      const shift = (j) => ({ ...j, dep: j.dep - 1440, arr: j.arr - 1440, legs: j.legs.map((l) => ({ ...l, dep: l.dep - 1440, arr: l.arr - 1440 })) });
+      const late = R.plan(a, b, depMin + 1440, addDays(dateStr, -1), { accessM: ODPT_ACCESS_M, bus }).map(shift);
+      const all = [...late, ...journeys];
+      const first = Math.min(...all.map((j) => j.arr));
+      journeys = all.filter((j) => j.arr <= first + 90);
+    }
+    journeys = journeys.filter((j) => !bus || j.hasBus);
     if (!journeys.length) return null;
     const toIso = (m) => fmtIsoJst(dayStart + m * MIN);
     const num = (code) => { const m = /^([A-Z]+)-?(\d+)$/.exec(code || ''); return m ? { s: m[1], n: m[2] } : null; };
@@ -1039,8 +1148,10 @@
   }
   // Identity of a candidate (remembers the user's pick): each ride's line, where it boards and alights,
   // and the total time, so candidates that share lines but differ in timing stay separately selectable.
-  const routeSig = (route) => (route.steps.filter((s) => s.kind === 'rail')
-    .map((s) => `${s.line}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk') + `#${route.durationMin ?? ''}`;
+  // Trips of one route are grouped, so lines and stations are enough; without the minutes a pick also
+  // survives a changed departure time (picks saved with "#minutes" still match).
+  const routeSig = (route) => route.steps.filter((s) => s.kind === 'rail')
+    .map((s) => `${s.highspeed ? '新幹線' : String(s.line || '').replace(/\d+号$/, '')}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk';
   // NAVITIME counts from the requested departure, so a route whose first train leaves 10 minutes after
   // you reach the platform reads 10 minutes longer than Google, which shifts the departure instead.
   // startWait = minutes spent waiting for the first train; rideMin = travel time without it.
@@ -1052,6 +1163,13 @@
     return Math.max(0, Math.round((parseIsoJst(r.steps[i].dep) - parseIsoJst(ready)) / MIN));
   }
   const rideMin = (r) => (r.durationMin == null ? null : r.durationMin - startWait(r));
+  // minutes from the asked departure to arrival, waiting included: a train 101 minutes later that rides
+  // 4 minutes shorter is not the better choice (every candidate of a leg was asked for the same time)
+  function arriveMin(r) {
+    if (r.arr && r.requestedDep) { const v = (parseIsoJst(r.arr) - parseIsoJst(r.requestedDep)) / MIN; if (isFinite(v)) return Math.round(v); }
+    return rideMin(r);
+  }
+  const paidRoute = (r) => r.steps.some(isPaid);
   // when to leave so the first train is caught without waiting
   function leaveMs(r, shiftMs) {
     if (!r.dep) return null;
@@ -1063,21 +1181,23 @@
   // Toei/Metro riding, then the shorter ride.
   function defaultOption(options) {
     if (options.length < 2) return 0;
-    const fastest = Math.min(...options.map((o) => rideMin(o) ?? Infinity));
+    const fastest = Math.min(...options.map((o) => arriveMin(o) ?? Infinity));
     const hasRail = (o) => o.steps.some((x) => x.kind === 'rail');
-    const near = options.map((o, i) => i).filter((i) => (rideMin(options[i]) ?? Infinity) <= fastest + SUBWAY_SLACK_MIN);
+    const near = options.map((o, i) => i).filter((i) => (arriveMin(options[i]) ?? Infinity) <= fastest + SUBWAY_SLACK_MIN);
     const key = (o) => [
       hasRail(o) ? 0 : 1,                          // a walk-only candidate only if nothing else is close
+      paidRoute(o) ? 1 : 0,                        // no shinkansen / limited-express ticket when a plain train is close
       o.transfers ?? 9,
       S.subwayPref ? -subwayShare(o) : 0,
-      rideMin(o) ?? Infinity,
+      arriveMin(o) ?? Infinity,
     ];
     const better = (a, b) => { for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] < b[k]; return false; };
     return near.reduce((best, i) => (better(key(options[i]), key(options[best])) ? i : best), near[0] ?? 0);
   }
   function pickOption(options, pickedSig) {
     if (pickedSig) {
-      const i = options.findIndex((o) => routeSig(o) === pickedSig);
+      const want = String(pickedSig).replace(/#[^#]*$/, '').replace(/\d+号(?=@)/g, '');
+      const i = options.findIndex((o) => routeSig(o) === want);
       if (i >= 0) return { idx: i, manual: true };
     }
     return { idx: defaultOption(options), manual: false };
@@ -1261,6 +1381,7 @@
   const learned = load(LS_NAMES, {});
   const nameQueue = new Map(); // ja → { kind: 'station' | 'line' | 'company', coord }
   let nameTimer = null;
+  const nameFailed = new Set(); // lookups that hit a network error: not again this session
   const normJa = (s) => String(s).normalize('NFKC').trim().replace(/駅$/, '');
 
   function koName(ja) {
@@ -1269,7 +1390,7 @@
   function wantName(ja, kind, coord) {
     if (!ja || !N.hasJapanese(ja) || koName(ja) != null) return;
     const k = normJa(ja);
-    if (k in learned || nameQueue.has(k)) return;
+    if (k in learned || nameQueue.has(k) || nameFailed.has(k)) return;
     nameQueue.set(k, { kind, coord });
     clearTimeout(nameTimer);
     nameTimer = setTimeout(runNameLookup, 300);
@@ -1346,17 +1467,19 @@
     const batch = [...nameQueue].slice(0, 40); // Wikipedia accepts 50 titles per query
     batch.forEach(([k]) => nameQueue.delete(k));
     if (!batch.length) return;
-    let wiki = {};
-    try { wiki = await wikiKo(batch); } catch (e) { console.warn('Wikipedia lookup failed', e); }
+    // a miss is remembered ('') only when every lookup answered: after a network error the name is
+    // tried again next time instead of staying Japanese for good
+    let wiki = {}, offline = false;
+    try { wiki = await wikiKo(batch); } catch (e) { console.warn('Wikipedia lookup failed', e); offline = true; }
     for (const [ja, { kind, coord }] of batch) {
-      let ko = wiki[ja] || null;
+      let ko = wiki[ja] || null, failed = offline;
       if (!ko) {
-        try { ko = await wikiSearchKo(ja, kind); } catch (e) { console.warn('Wikipedia search failed', e); }
+        try { ko = await wikiSearchKo(ja, kind); } catch (e) { console.warn('Wikipedia search failed', e); failed = true; }
       }
       if (!ko && kind === 'station' && S.googleKey && !MOCK && !VIEW) {
         try { ko = await placesStationKo(ja, coord); } catch (e) { console.warn('Places name lookup failed', e); }
       }
-      learned[ja] = ko || '';
+      if (ko || !failed) learned[ja] = ko || ''; else nameFailed.add(ja);
     }
     store(LS_NAMES, learned);
     scheduleRender();
@@ -1387,11 +1510,14 @@
     return parts.some((p) => p.ja && p.ko != null) ? N.joinParts(parts, (p) => p.ko ?? p.ja) : null;
   }
 
+  // "日本橋(大阪府)" is 닛폰바시, not Tokyo's 니혼바시: a name kept with its prefecture is looked up whole
+  // before the bracket is dropped
+  const regionalKo = (ja) => { const full = jaShow(ja || '').trim(); return /\(.+\)$/.test(full) ? N.exact(full) || learned[full] || null : null; };
   function jk(ja, kind, coord, cls = '') {
     if (!ja) return null;
     const s = cleanName(ja, kind);
     if (!N.hasJapanese(s)) return h('span', { class: cls }, s);
-    const ko = koOf(s, kind, coord);
+    const ko = (kind === 'station' && regionalKo(ja)) || koOf(s, kind, coord);
     return ko && ko !== s
       ? h('span', { class: cls }, ko, h('span', { class: 'ja' }, ` (${s})`))
       : h('span', { class: cls }, s);
@@ -1460,14 +1586,21 @@
 
   function resolveLeg(a, b, depMs) {
     const mode = effectiveMode(a, b);
-    const key = cacheKey(mode, a, b);
-    const entry = cache[key] || null;
+    const key = cacheKey(mode, a, b, depMs);
+    // a view link made before routes were kept per departure carries them under the bare pair
+    const entry = cache[key] || (VIEW ? cache[pairKey(mode, a, b)] : null) || null;
     // Transit entries hold several candidates; b.routePick remembers the one the user chose.
     let options = entry?.options || (entry ? [entry] : []);
-    if (!S.useBus && options.some((o) => !o.bus)) options = options.filter((o) => !o.bus);
+    // bus off: no bus candidates, even when every candidate has one (then the leg says so)
+    let busOnly = false;
+    if (!S.useBus && !VIEW && options.some((o) => o.bus)) {
+      const plain = options.filter((o) => !o.bus);
+      busOnly = !plain.length;
+      options = plain;
+    }
     const pick = options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
     const route = withTime(options[pick.idx] || null, b);
-    const status = route ? 'ok' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
+    const status = route ? 'ok' : busOnly ? 'fail' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
     if (route && depMs != null) {
       if ((route.provider === 'navitime' || route.provider === 'odpt' || route.provider === 'transitous') && route.arr && route.requestedDep) {
@@ -1478,7 +1611,8 @@
         arrMs = depMs + route.durationMin * MIN;
       }
     }
-    return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error: failures.get(key) || '' };
+    const error = busOnly ? '버스를 타는 경로만 있습니다. 설정에서 버스 후보를 켜면 볼 수 있습니다.' : failures.get(key) || '';
+    return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error };
   }
 
   function computeSchedule(day) {
@@ -1519,12 +1653,6 @@
       return;
     }
     for (const leg of sched.legs) {
-      const entry = cache[leg.key];
-      if ((entry?.provider === 'odpt' || entry?.provider === 'transitous') && leg.depMs != null && !inflight.has(leg.key)
-        && Math.abs(parseIsoJst(entry.requestedDep) - leg.depMs) >= MIN) {
-        delete cache[leg.key];
-        leg.status = 'pending';
-      }
       if (leg.status === 'ok') refreshBus(leg);
       if (leg.status !== 'pending') continue;
       const reason = canFetch(leg.mode);
@@ -1648,7 +1776,7 @@
       // distances are divided by that zoom to get map pixels
       const z = isPhone() ? parseFloat(getComputedStyle(this.el).zoom) || 1 : 1;
       this.map.fitBounds(b, isPhone()
-        ? { top: 130 / z, left: 30 / z, right: 30 / z, bottom: ($('#panel').getBoundingClientRect().height + 24) / z }
+        ? { top: 130 / z, left: 30 / z, right: 30 / z, bottom: sheetPad(this.el) / z }
         : 56);
     }
     focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }
@@ -1855,6 +1983,20 @@
     return style;
   }
 
+  // the area the station data covers: 0.1° cells holding a station, and their neighbours
+  function stationCover(sd) {
+    const C = 0.1, cells = new Set();
+    for (const st of sd.stations) {
+      const y = Math.floor(st[3] / C), x = Math.floor(st[4] / C);
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) cells.add(`${y + a},${x + b}`);
+    }
+    const polys = [...cells].map((k) => {
+      const [y, x] = k.split(',').map(Number), s = y * C, w = x * C, n = s + C, e = w + C;
+      return [[[w, s], [e, s], [e, n], [w, n], [w, s]]];
+    });
+    return { type: 'MultiPolygon', coordinates: polys };
+  }
+
   class MapLibreView {
     constructor(el) { this.el = el; this.markers = []; this.fitKey = ''; this.model = null; }
     async init() {
@@ -1880,6 +2022,30 @@
       // so stations never show. Draw them: a dot from z12, "아사쿠사역 (浅草)" from z13, exits from z17.
       const vec = Object.entries(this.map.getStyle().sources).find(([, v]) => v.type === 'vector')?.[0];
       const sd = await loadStations();
+      // Every station from the map tiles, in Korean where the tile worker knows it; where the station data
+      // (OpenStreetMap lines, operator logos) covers the area, that layer above it shows them instead.
+      if (vec) {
+        const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['match', ['get', 'subclass'], ['station', 'subway', 'tram_stop'], true, false]];
+        const jaName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
+        if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
+        // one mark per station: icons collide with each other, so the several features of one station
+        // (one per line) show once; the name is optional, so a crowded spot keeps the square only
+        const cover = sd && stationCover(sd);
+        this.map.addLayer({ id: 'jrm-station-tiles', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 13,
+          filter: cover ? ['all', isStation, ['!', ['within', cover]]] : isStation,
+          layout: {
+            'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.8, 16, 1.05],
+            'icon-padding': 4, 'text-optional': true,
+            'text-field': ['case', ['has', 'name:jrm'],
+              ['format', ['case', ['==', ['slice', ['get', 'name:jrm'], ['-', ['length', ['get', 'name:jrm']], 1]], '역'],
+                ['get', 'name:jrm'], ['concat', ['get', 'name:jrm'], '역']], {}, '\n', {}, jaName, { 'font-scale': 0.78 }],
+              ['concat', jaName, '駅']],
+            'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 13.5],
+            'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'],
+          },
+          paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6,
+            'text-opacity': ['step', ['zoom'], 0, 14, 1] } });
+      }
       if (sd) {
         if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
         // under the name: the logos of the companies whose trains stop there (up to 4)
@@ -1914,26 +2080,6 @@
         this.map.on('mouseenter', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = 'pointer'; });
         this.map.on('mouseleave', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = ''; });
       }
-      if (vec && !sd) {
-        const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['match', ['get', 'subclass'], ['station', 'subway', 'tram_stop'], true, false]];
-        const jaName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
-        if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
-        // one mark per station: icons collide with each other, so the several features of one station
-        // (one per line) show once; the name is optional, so a crowded spot keeps the square only
-        this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 13, filter: isStation,
-          layout: {
-            'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.8, 16, 1.05],
-            'icon-padding': 4, 'text-optional': true,
-            'text-field': ['case', ['has', 'name:jrm'],
-              ['format', ['case', ['==', ['slice', ['get', 'name:jrm'], ['-', ['length', ['get', 'name:jrm']], 1]], '역'],
-                ['get', 'name:jrm'], ['concat', ['get', 'name:jrm'], '역']], {}, '\n', {}, jaName, { 'font-scale': 0.78 }],
-              ['concat', jaName, '駅']],
-            'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 13.5],
-            'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'],
-          },
-          paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6,
-            'text-opacity': ['step', ['zoom'], 0, 14, 1] } });
-      }
       if (vec) {
         this.map.addLayer({ id: 'jrm-exits', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 17,
           filter: ['all', ['==', ['get', 'class'], 'entrance'], ['==', ['get', 'subclass'], 'subway_entrance']],
@@ -1944,7 +2090,7 @@
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
       // route lines go over the map and its labels, but under the station marks and names (and exits),
       // so a station on the route stays readable
-      const under = this.map.getLayer('jrm-station-label') ? 'jrm-station-label' : undefined;
+      const under = ['jrm-station-tiles', 'jrm-station-label'].find((id) => this.map.getLayer(id));
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } }, under);
       this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
@@ -1985,7 +2131,7 @@
       if (pts.length === 1) { this.map.jumpTo({ center: [pts[0][1], pts[0][0]], zoom: 15 }); return; }
       const lats = pts.map((p) => p[0]), lngs = pts.map((p) => p[1]);
       this.map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], {
-        padding: isPhone() ? { top: 130, left: 30, right: 30, bottom: $('#panel').getBoundingClientRect().height + 24 } : 56,
+        padding: isPhone() ? { top: 130, left: 30, right: 30, bottom: sheetPad(this.el) } : 56,
         animate: false, maxZoom: 16,
       });
     }
@@ -2208,7 +2354,10 @@
   // the minutes; ↑/↓ step by 1 hour or 5 minutes; Enter or leaving both boxes applies. An empty
   // minute box means :00. With allowEmpty, clearing both boxes returns '' (automatic departure).
   // Out-of-range values (25시, 70분) are rejected and the old value comes back.
-  function timeInput({ value, fk, label, allowEmpty = false, onValue }) {
+  // fixSame: the shown value is only a suggestion (an automatic departure), so typing that same time
+  // still fixes it
+  function timeInput({ value, fk, label, allowEmpty = false, fixSame = false, onValue }) {
+    let typed = false;
     const [h0, m0] = value ? value.split(':') : ['', ''];
     const box = (part, init) => h('input', {
       class: `hm hm-${part}`, type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: 2, spellcheck: 'false',
@@ -2231,10 +2380,11 @@
       if (!/^\d{1,2}$/.test(hs) || (ms && !/^\d{1,2}$/.test(ms)) || H > 23 || M > 59) { reject(); return; }
       const v = `${pad(H)}:${pad(M)}`;
       hh.value = pad(H); mm.value = pad(M);
-      if (v !== value) onValue(v);
+      if (v !== value || (fixSame && typed)) onValue(v);
     };
-    // apply only when focus leaves the pair, not when moving from hour to minute
-    const onBlur = () => setTimeout(() => { if (!wrap.contains(document.activeElement)) commit(); }, 0);
+    // apply only when focus leaves the pair, not when moving from hour to minute — and not when a
+    // re-render (a route arriving) replaced the inputs while the hour was half typed
+    const onBlur = () => setTimeout(() => { if (wrap.isConnected && !wrap.contains(document.activeElement)) commit(); }, 0);
     const step = (el, d, max) => {
       const n = el.value.trim() === '' ? 0 : Number(el.value);
       if (Number.isNaN(n)) return;
@@ -2248,10 +2398,12 @@
         else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
           const up = e.key === 'ArrowUp' ? 1 : -1;
+          typed = true;
           if (el === hh) step(hh, up, 23); else step(mm, up * 5, 59);
         } else if (e.key === 'Backspace' && el === mm && mm.value === '') { hh.focus(); }
       });
     }
+    for (const el of [hh, mm]) el.addEventListener('input', () => { typed = true; });
     hh.addEventListener('input', () => {
       hh.value = hh.value.replace(/\D/g, '');
       if (hh.value.length === 2 || Number(hh.value) > 2) mm.focus(); // "3" can only be 3시
@@ -2270,7 +2422,10 @@
     const set = (field, rerender) => (e) => { day[field] = e.target.value; saveState(); if (rerender) render(); else renderTabs(); };
     const okLegs = sched.legs.filter((l) => l.route);
     const moveMin = okLegs.reduce((s, l) => s + (rideMin(l.route) || 0), 0);
-    const fare = okLegs.reduce((s, l) => s + (l.route.fare || 0), 0);
+    // fares: only rides cost money; a ride with no fare data is "unknown", not 0
+    const fareLegs = okLegs.filter((l) => l.route.fare != null || l.route.steps?.some((x) => x.kind === 'rail'));
+    const fare = fareLegs.reduce((s, l) => s + (l.route.fare || 0), 0);
+    const fareUnknown = fareLegs.filter((l) => l.route.fare == null).length;
     const failed = sched.legs.filter((l) => l.status === 'fail').length;
     const pending = sched.legs.filter((l) => l.status === 'loading' || l.status === 'pending').length;
     const last = sched.stops.at(-1);
@@ -2290,8 +2445,11 @@
       day.stops.length > 1 && h('div', { class: 'day-stats' },
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
-        stat('운임', fare ? fare.toLocaleString('ko-KR') : '–', fare ? '엔' : ''),
-        stat(failed ? '경로 없음' : '일정 끝', failed ? `${failed}` : last?.arr != null ? fmtHM(last.arr) : '?', failed ? '구간' : '')),
+        h('div', { class: 'stat', title: fare && fareUnknown ? `운임 정보가 없는 구간 ${fareUnknown}개는 빠진 금액입니다` : null },
+          h('div', { class: 'stat-label' }, fare && fareUnknown ? '확인된 운임' : '운임'),
+          h('div', { class: 'stat-value' }, fare ? fare.toLocaleString('ko-KR') : '–', fare ? h('small', null, fareUnknown ? `엔 +${fareUnknown}구간 미확인` : '엔') : null)),
+        stat('일정 끝', pending ? '…' : last?.arr != null ? timeEl(last.arr, day, '') : '?'),
+        failed > 0 && stat('경로 없음', `${failed}`, '구간')),
     ].filter(Boolean));
   }
 
@@ -2320,7 +2478,7 @@
       h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각. 지우면 자동 계산' : '자동 계산(도착 + 1시간). 시각을 고르면 고정, 지우면 다시 자동' },
         h('span', { class: 'dep-label' }, '출발'),
         timeInput({
-          value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), fk: `dep-${s.id}`, label: '출발 시각', allowEmpty: true,
+          value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), fk: `dep-${s.id}`, label: '출발 시각', allowEmpty: true, fixSame: !s.depTime,
           onValue: (v) => { s.depTime = v; saveState(); render(); },
         })),
       t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`));
@@ -2339,7 +2497,7 @@
         s.address && h('div', { class: 'stop-addr' }, s.address),
         depField,
         h('input', {
-          class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모',
+          class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
           oninput: (e) => { s.note = e.target.value; saveState(); },
         })));
   }
@@ -2368,6 +2526,8 @@
     [/銀座線/, 'G'], [/丸ノ内線/, 'M'], [/日比谷線/, 'H'], [/東西線/, 'T'], [/千代田線/, 'C'], [/有楽町線/, 'Y'],
     [/半蔵門線/, 'Z'], [/南北線/, 'N'], [/副都心線/, 'F'], [/都営浅草線/, 'A'], [/都営三田線/, 'I'], [/都営新宿線/, 'S'],
     [/都営大江戸線/, 'E'], [/山手線/, 'JY'], [/中央線快速/, 'JC'], [/中央・?総武線|総武線各駅/, 'JB'], [/京浜東北線/, 'JK'],
+    [/総武緩行線|総武線各駅停車/, 'JB'], [/根岸線/, 'JK'], [/宇都宮線|高崎線|上野東京ライン/, 'JU'], [/横浜線/, 'JH'], [/南武線/, 'JN'],
+    [/武蔵野線/, 'JM'], [/鶴見線/, 'JI'], [/常磐線各駅停車|常磐緩行線/, 'JL'], [/JR中央線|青梅線|五日市線/, 'JC'],
     [/埼京線/, 'JA'], [/湘南新宿ライン/, 'JS'], [/京葉線/, 'JE'], [/常磐線/, 'JJ'], [/東海道線/, 'JT'], [/横須賀線|総武快速線/, 'JO'],
     [/ゆりかもめ/, 'U'], [/りんかい線/, 'R'], [/つくばエクスプレス/, 'TX'], [/東京モノレール/, 'MO'],
     // private railways (station-number prefixes)
@@ -2499,7 +2659,7 @@
     // "品川駅高輪口" → 시나가와역 다카나와 출구
     const ex = /^(.+?)駅(.+口)$/.exec(n);
     if (ex) { const st = koPlace(ex[1]), g = ok(N.gateKo(ex[2], learned)); if (st && g) return `${st}역 ${g}`; }
-    const whole = ok(koOf(cleanName(n, 'station'), 'station'));
+    const whole = ok(regionalKo(n)) || ok(koOf(cleanName(n, 'station'), 'station'));
     if (whole) return whole;
     for (const [suf, ko] of PLACE_ENDS) {
       if (n.length > suf.length && n.endsWith(suf)) { const head = koPlace(n.slice(0, -suf.length)); if (head) return `${head}${ko}`; }
@@ -2511,8 +2671,11 @@
     // common endings read as words: 渋谷駅前 → 시부야역 앞, スカイツリー駅入口 → … 역 입구
     const END = [[/えきまえ$/, '역 앞'], [/えきいりぐち$/, '역 입구'], [/えきにしぐち$/, '역 서쪽 출구'],
       [/えきひがしぐち$/, '역 동쪽 출구'], [/えきみなみぐち$/, '역 남쪽 출구'], [/えききたぐち$/, '역 북쪽 출구'], [/えき$/, '역']];
+    // some readings carry the ward in brackets, a few cut short: "いなりじんじゃまえ（えどがわく）"
+    kana = kana ? String(kana).normalize('NFKC').replace(/\s*\(.*$/, '').trim() : kana;
     const end = kana && END.find(([re]) => re.test(kana));
-    const ko = kana ? (end ? N.kanaToHangul(kana.replace(end[0], '')) + end[1] : N.kanaToHangul(kana)) : koPlace(ja);
+    const head = kana ? N.kanaToHangul(end ? kana.replace(end[0], '') : kana) : null;
+    const ko = head != null ? head + (end ? end[1] : '') : koPlace(ja);
     return ko ? h('span', null, ko, ' ', h('span', { class: 'ja' }, `(${ja})`), ' 정류장') : h('span', null, ja, ' 정류장');
   }
 
@@ -2541,11 +2704,12 @@
     区間準急: '구간준급', 区間急行: '구간급행', 区間快速: '구간쾌속', 通勤快速: '통근쾌속', 通勤急行: '통근급행', 通勤特急: '통근특급',
     特別快速: '특별쾌속', 新快速: '신쾌속', 快速急行: '쾌속급행', 快速特急: '쾌속특급', 快特: '쾌특', エアポート快特: '에어포트 쾌특',
     通勤準急: '통근준급', 有料特急: '유료특급', ライナー: '라이너', 新幹線: '신칸센', 寝台特急: '침대특급',
+    特快: '특쾌', 中央特快: '주오 특쾌', 青梅特快: '오메 특쾌', 通勤特快: '통근 특쾌',
   };
   // Whole names first; otherwise piece by piece: known words translated, katakana read
   // ("有料スカイライナー" → 유료 스카이라이너, "アクセス特急" → 액세스 특급).
   const TRAIN_WORDS = [['有料', '유료'], ['臨時', '임시'], ['直通', '직통'], ['区間', '구간'], ['通勤', '통근'], ['特別', '특별'],
-    ['快速', '쾌속'], ['快特', '쾌특'], ['特急', '특급'], ['急行', '급행'], ['準急', '준급'], ['普通', '보통'], ['各駅停車', '각역정차'], ['各停', '각역정차'], ['新', '신']];
+    ['快速', '쾌속'], ['快特', '쾌특'], ['特快', '특쾌'], ['新幹線', '신칸센'], ['特急', '특급'], ['急行', '급행'], ['準急', '준급'], ['普通', '보통'], ['各駅停車', '각역정차'], ['各停', '각역정차'], ['新', '신']];
   // train names and loanwords as Koreans write them (the kana rules give "스카이라이나", "아쿠세스")
   const TRAIN_LOANS = [['スカイライナー', '스카이라이너'], ['モーニングライナー', '모닝 라이너'], ['イブニングライナー', '이브닝 라이너'],
     ['ホームライナー', '홈 라이너'], ['ライナー', '라이너'], ['アクセス', '액세스'], ['エアポート', '에어포트'], ['エクスプレス', '익스프레스'],
@@ -2575,7 +2739,7 @@
     return N.hasJapanese(out) ? N.ko(n, learned) || out : out;
   };
   // what a train type means for the rider (tooltip)
-  const trainTypeTip = (ja) => (/有料|ライナー/.test(ja)
+  const trainTypeTip = (ja) => (/有料|ライナー|特急|新幹線/.test(ja)
     ? `${trainTypeKo(ja)}: 승차권 외에 특급권(좌석 지정권)이 필요한 열차`
     : trainTypeKo(ja));
   // "中・後" → 가운데·뒤쪽 칸, "1・2" → 1·2호차, "前" → 앞쪽 칸
@@ -2593,10 +2757,19 @@
   function rideTimes(leg, s, b, part) {
     const r = leg.route;
     // Transitous rides: the button opens the station's full timetable for this line in a new tab
-    if (part === 'button' && s.stopId && s.routeId) {
+    if (part === 'button' && s.stopId && (s.routeId || s.ttTrip?.via)) {
       const shifted = s.dep ? parseIsoJst(s.dep) + (leg.shiftMs || 0) : null;
-      const q = new URLSearchParams({ stop: s.stopId, route: s.routeId, date: shifted != null ? fmtIsoJst(shifted).slice(0, 10) : '',
-        at: shifted != null ? fmtHM(shifted) : '', name: s.from || '', line: s.bus ? `${busCompanyKo(s)} ${busRouteKo(s.route)}` : s.line || '', color: s.color || '' });
+      // a timetable's day runs 03:00–03:00: a 00:30 train is on the day before's page, at "24:30"
+      let date = '', at = '';
+      if (shifted != null) {
+        date = fmtIsoJst(shifted - 3 * 3600e3).slice(0, 10);
+        const m = Math.round((shifted - jstMs(date, '00:00')) / MIN);
+        at = `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+      }
+      const q = new URLSearchParams({ stop: s.stopId, date, at, name: s.from || '', line: s.bus ? `${busCompanyKo(s)} ${busRouteKo(s.route, s.company)}` : s.line || '', color: s.color || '' });
+      if (s.routeId) q.set('route', s.routeId);
+      // per-trip feed: trains of this operator and colour that call where we get off
+      else for (const [k, v] of Object.entries(s.ttTrip)) if (v) q.set(k, v);
       if (s.dirId != null) q.set('dir', s.dirId);
       q.set('embed', '1');
       // the same marks as the route card: official line mark, station number (S 09)
@@ -2613,7 +2786,7 @@
         }
       }
       return h('button', { type: 'button', class: 'tt-btn', title: '이 역의 이 노선 하루 시간표',
-        onclick: () => openTimetable(`timetable.html?${q}`, `${koPlace(s.from) || s.from || ''} · ${s.bus ? busRouteKo(s.route) : (koOf(cleanName(s.line, 'line'), 'line') || s.line)}`) }, '시간표');
+        onclick: () => openTimetable(`timetable.html?${q}`, `${koPlace(s.from) || s.from || ''} · ${s.bus ? busRouteKo(s.route, s.company) : (koOf(cleanName(s.line, 'line'), 'line') || s.line)}`) }, '시간표');
     }
     return null;
     // (the earlier inline list of departures, kept unused below)
@@ -2654,8 +2827,8 @@
       return legLine('step is-rail is-bus', h('div', { class: 't-ride' }, time, busMark()), railPiece('rail', s.color),
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
-            h('div', { class: 'step-title' }, `${busCompanyKo(s)} `, h('b', { class: 'bus-no', style: `background:${s.color}` }, busRouteKo(s.route)),
-              busRouteKo(s.route) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`), h('span', { class: 'ride-tags' }, rideTimes(leg, s, b, 'button'))),
+            h('div', { class: 'step-title' }, `${busCompanyKo(s)} `, h('b', { class: 'bus-no', style: `background:${s.color};color:${inkFor(s.color)}` }, busRouteKo(s.route, s.company)),
+              busRouteKo(s.route, s.company) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`), h('span', { class: 'ride-tags' }, rideTimes(leg, s, b, 'button'))),
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, busStopLabel(s.from, s.fromKana)),
               h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), busStopLabel(s.to, s.toKana))),
@@ -2673,7 +2846,7 @@
               h('span', { class: 'st' }, airportLabel(s.from)),
               h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), airportLabel(s.to))),
             h('div', { class: 'step-sub' }, meta.join(' · ')),
-            h('div', { class: 'step-sub' }, '탑승 수속·보안 검색 시간은 따로 잡으세요 · ', flightsLink(s, tdep)))));
+            h('div', { class: 'step-sub' }, '탑승 수속·보안 검색 시간은 따로 잡으세요', flightsLink(s, tdep) && ' · ', flightsLink(s, tdep)))));
     }
     if (s.kind === 'rail') {
       const meta = [`${s.min ?? '?'}분`];
@@ -2688,7 +2861,7 @@
             h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name'),
               // train type and the timetable button side by side at the right end of the title row
               h('span', { class: 'ride-tags' },
-                s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType)),
+                s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー|新幹線/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType)),
                 rideTimes(leg, s, b, 'button'))),
             // badge + station name stay together so a wrap never separates them
             h('div', { class: 'step-stations' },
@@ -2750,15 +2923,17 @@
     品: '시나가와', 池: '이케부쿠로', 王: '오지', 草: '아사쿠사', 里: '닛포리', 亀: '가메이도', 秋: '아키하바라', 海: '임해', 黒: '메구로', 反: '고탄다',
     田: '다마치', 茶: '오차노미즈', 早: '와세다', 白: '시로카네', 虹: '레인보', 梅: '우메지마', 有: '아리아케', 臨: '임시', 深: '후카가와', 両: '료고쿠',
     急: '급행', 直: '직행', 学: '학교', 出: '출입', 葛: '가사이', 平: '히라이', 新: '신', 西: '니시', 南: '미나미', 北: '기타', 中: '나카', 武: '무사시노' };
-  function busRouteKo(r) {
+  // (Toei route letters only: another city's bus "上" is not 우에노)
+  function busRouteKo(r, company) {
     const t = String(r || '').normalize('NFKC');
+    if (company && !/都営|東京都交通局/.test(company)) return t;
     const m = /^([㐀-鿿])(.*)$/.exec(t);
     return m && BUS_PREFIX[m[1]] ? `${BUS_PREFIX[m[1]]}${m[2]}` : t;
   }
   const busCompanyKo = (s) => (/都営|東京都交通局/.test(s.company || '') || !s.company ? '도에이 버스' : (koOf(cleanName(s.company, 'company'), 'company') || '버스'));
 
   function linePill(s) {
-    if (s.bus) return h('span', { class: 'pill bus', title: `${busCompanyKo(s)} ${busRouteKo(s.route)} (${s.route || ''})`, style: `background:${s.color};color:#fff` }, icon('bus'), busRouteKo(s.route) || '버스');
+    if (s.bus) return h('span', { class: 'pill bus', title: `${busCompanyKo(s)} ${busRouteKo(s.route, s.company)} (${s.route || ''})`, style: `background:${s.color};color:${inkFor(s.color)}` }, icon('bus'), busRouteKo(s.route, s.company) || '버스');
     if (s.flight) {
       const a = airportOf(s.from), b = airportOf(s.to);
       return h('span', { class: 'pill flight', title: '항공편', style: `background:${FLIGHT_COLOR};color:#fff` },
@@ -2766,8 +2941,10 @@
     }
     const { short, full } = shortLine(s);
     const sym = lineSymbol(s);
+    // white face with line-colour letters; a light line colour (総武線 yellow) gets dark letters instead
+    const mark = () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${inkFor(s.color) === '#fff' ? s.color : '#1c1d21'}` }, sym);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
-      sym && (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${s.color}` }, sym)) : h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${s.color}` }, sym)), short);
+      sym && (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', mark) : mark()), short);
   }
 
   function optionBadges(options) {
@@ -2780,12 +2957,13 @@
       return xs.filter((v) => v === lo).length > Math.max(1, Math.floor(options.length / 2)) ? null : lo;
     };
     const hasRail = (o) => o.steps.some((s) => s.kind === 'rail');
-    const fast = best(options.map((o) => rideMin(o)));
+    const fast = best(options.map((o) => arriveMin(o)));
     const xfer = best(options.map((o) => (hasRail(o) ? o.transfers : null)));
     const cheap = best(options.map((o) => o.fare || null));
     return options.map((o) => {
       const tags = [];
-      if (fast != null && rideMin(o) === fast) tags.push('가장 빠름');
+      if (fast != null && arriveMin(o) === fast) tags.push('가장 빠름');
+      if (paidRoute(o)) tags.push(o.steps.some((x) => x.highspeed) ? '신칸센' : '특급권 필요');
       if (xfer != null && hasRail(o) && o.transfers === xfer) tags.push('환승 최소');
       if (cheap != null && o.fare === cheap) tags.push('가장 저렴');
       if (hasRail(o) && subwayShare(o) === 1) tags.push('지하철만');
@@ -2879,17 +3057,18 @@
       const wait = startWait(r);
       const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && (r.steps.some((x) => x.kind === 'rail') && r.steps.filter((x) => x.kind === 'rail').every((x) => x.timetable)
         ? h('span', { class: 'est tt', title: 'NAVITIME 실제 시간표 기준' }, '시간표')
-        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'transitous' && h('span', { class: 'est tt', title: '실제 시간표 (Transitous, 공개 GTFS 데이터). 운임은 NAVITIME 경로에서 확인' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
+        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'transitous' && h('span', { class: 'est tt', title: '실제 시간표 (Transitous, 공개 GTFS 데이터). 운임 정보는 없습니다' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
-      const fastest = Math.min(...leg.options.map((o) => rideMin(o) ?? Infinity));
-      if (isFinite(fastest) && rideMin(r) != null && rideMin(r) > fastest + SUBWAY_SLACK_MIN) {
+      const fastest = Math.min(...leg.options.map((o) => arriveMin(o) ?? Infinity));
+      if (isFinite(fastest) && arriveMin(r) != null && arriveMin(r) > fastest + SUBWAY_SLACK_MIN) {
         sum.push(h('button', {
           type: 'button', class: 'slower', title: '경로 후보 보기',
           onclick: () => { openAlts.add(leg.key); render(); },
-        }, `가장 빠른 경로보다 ${Math.round(rideMin(r) - fastest)}분 느림`));
+        }, `가장 빨리 가는 경로보다 ${Math.round(arriveMin(r) - fastest)}분 늦게 도착`));
       }
+      if (paidRoute(r)) sum.push(h('span', { class: 'paid', title: '승차권 외에 특급권(신칸센은 신칸센 특급권)이 따로 필요합니다' }, '특급권 필요'));
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
           `운임 ${fmtYen(r.fare)}`));
@@ -3312,12 +3491,16 @@
     }
     return best;
   }
-  // lines of a station, one per line (the data can list a line twice under two operator spellings)
+  // lines of a station, one per line: the data can list a line twice under two operator spellings
+  // (東武大師線 / 東武鉄道大師線), so the name without the operator is the key. Not the symbol and
+  // colour: branches share them (京王線 and 相模原線, スカイツリーライン and 大師線) and are lines of their own.
+  const LINE_OPS = /^(東日本旅客鉄道|JR東日本|JR|東京地下鉄|東京メトロ|東京都交通局|都営|東武鉄道|東武|京王電鉄|京王|京成電鉄|京成|小田急電鉄|小田急|東急電鉄|東急|西武鉄道|西武|京浜急行電鉄|京急|相模鉄道|相鉄)\s*/;
   function stationLines(st) {
     const seen = new Set(), out = [];
     for (const i of st[5]) {
       const L = stationsData.lines[i];
-      const k = L.ref && L.c ? `${L.ref}|${L.c.toLowerCase()}` : L.n;
+      const bare = String(L.n || '').normalize('NFKC').replace(LINE_OPS, '');
+      const k = /^(線|ライン)$/.test(bare) ? L.n : bare;
       if (!seen.has(k)) { seen.add(k); out.push(L); }
     }
     return out;
@@ -3488,6 +3671,8 @@
     const dlg = $('#settingsDlg');
     if (dlg.returnValue !== 'save') return;
     const prevKey = S.googleKey, prevMapId = S.mapId;
+    const routing = () => [S.useTransitous, S.useOdpt, S.useBus].join();
+    const prevRouting = routing();
     for (const el of $('#settingsForm').elements) {
       if (!el.name || !(el.name in S)) continue;
       S[el.name] = el.type === 'checkbox' ? el.checked : el.value.trim();
@@ -3497,6 +3682,11 @@
     S.autoWalkM = Number(S.autoWalkM) || 0;
     saveSettings();
     failures.clear();
+    // transit answers depend on which routers (and buses) were on: fetch them again
+    if (routing() !== prevRouting) {
+      for (const k of Object.keys(cache)) if (k.startsWith(`${TRANSIT_KEY}|`)) delete cache[k];
+      store(LS_CACHE, packCache(cache));
+    }
     if (gmapsPromise && (S.googleKey !== prevKey || S.mapId !== prevMapId)) { location.reload(); return; }
     if (S.googleKey && !gmapsPromise) startGoogleMap();
     render();
@@ -3530,6 +3720,9 @@
   //    the top of the list lowers it again;
   //  • tapping the map lowers it to peek.
   const isPhone = () => window.matchMedia('(max-width: 599px)').matches;
+  // map padding under the sheet; with the sheet full there is no room left, so keep a strip of map
+  // (fitBounds fails when the paddings add up to more than the map)
+  const sheetPad = (mapEl) => Math.max(0, Math.min($('#panel').getBoundingClientRect().height + 24, (mapEl?.clientHeight || viewH()) - 130 - 120));
   const SHEET_ORDER = ['peek', 'half', 'full'];
   // heights follow the visible app area (100dvh), which on iOS Safari ends above the bottom toolbar
   const viewH = () => $('.layout')?.clientHeight || window.innerHeight;
@@ -3547,6 +3740,7 @@
     panel.style.setProperty('--sheet-h', `${sheetPx(st)}px`);
     panel.dataset.sheet = st;
     if (st !== 'full') panel.scrollTop = 0;
+    else if (isPhone() && !$('#placeCard')?.hidden) closePlace(); // it would float over the list
   }
 
   function bindSheet() {
@@ -3590,10 +3784,17 @@
         target = SHEET_ORDER.reduce((a, b) => (Math.abs(sheetPx(b) - h) < Math.abs(sheetPx(a) - h) ? b : a));
       }
       drag = null;
+      dragEnd = Date.now();
       setSheet(target);
     };
+    let dragEnd = 0;
     panel.addEventListener('touchend', finish);
     panel.addEventListener('touchcancel', finish);
+    // tapping or clicking the handle steps up, from full back to peek (not the click a drag ends with)
+    $('#sheetHandle').addEventListener('click', () => {
+      if (!isPhone() || Date.now() - dragEnd < 400) return;
+      setSheet(SHEET_ORDER[(SHEET_ORDER.indexOf(sheetState) + 1) % SHEET_ORDER.length]);
+    });
     // keyboard access to the handle: Enter/Space steps up, from full back to peek
     $('#sheetHandle').addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -3703,8 +3904,15 @@
   // and is removed from the address bar as soon as it is read. Keys still sit in the link itself,
   // so the dialog says to send it only to yourself.
   const PUBLIC_URL = 'https://ulgeat.github.io/japan-route-map/'; // where links made on localhost point
-  const SHARED_SETTINGS = ['googleKey', 'mapId', 'rapidKey', 'rapidHost', 'naviBase', 'order', 'walkSpeed', 'unuse', 'autoWalkM', 'subwayPref'];
-  const b64url = (str) => btoa(String.fromCharCode(...new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const SHARED_SETTINGS = ['googleKey', 'mapId', 'rapidKey', 'rapidHost', 'naviBase', 'order', 'walkSpeed', 'unuse', 'autoWalkM', 'subwayPref',
+    'useTransitous', 'useOdpt', 'useBus'];
+  // bytes → binary string in slices: spreading a whole long itinerary into one call overflows the stack
+  function binStr(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return bin;
+  }
+  const b64url = (str) => btoa(binStr(new TextEncoder().encode(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64url = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
 
   function transferLink(withState) {
@@ -3743,13 +3951,7 @@
   // spend API calls on them.
   function routesFor(days) {
     const out = {};
-    for (const d of days) {
-      for (let i = 1; i < d.stops.length; i++) {
-        const a = d.stops[i - 1], b = d.stops[i];
-        const key = cacheKey(effectiveMode(a, b), a, b);
-        if (cache[key]) out[key] = mapRoutes(cache[key], packRoute);
-      }
-    }
+    for (const d of days) for (const leg of computeSchedule(d).legs) if (cache[leg.key]) out[leg.key] = mapRoutes(cache[leg.key], packRoute);
     return out;
   }
   async function storeShare(days) {
@@ -3764,19 +3966,22 @@
 
   // View-only payload: each leg's mode fixed and only its chosen route, plus the Korean names learned
   // for them, so the viewer needs no API at all.
+  // The route is the one on screen (bus setting, pick and departure applied), keyed by its departure,
+  // so one pair on two days keeps both choices.
   function viewPayload(srcDays) {
     const days = clone(srcDays), routes = {};
     for (const d of days) {
-      for (let i = 1; i < d.stops.length; i++) {
-        const a = d.stops[i - 1], b = d.stops[i];
-        const mode = effectiveMode(a, b);
-        b.legMode = mode;
-        const key = cacheKey(mode, a, b), e = cache[key];
-        if (!e) continue;
-        const entry = e.options ? { ...e, naviAdded: true, options: [e.options[pickOption(e.options, b.routePick).idx]] } : e;
+      const legs = computeSchedule(d).legs;
+      legs.forEach((leg, i) => {
+        const b = d.stops[i + 1];
+        b.legMode = leg.mode;
         delete b.routePick;
-        routes[key] = mapRoutes(entry, packRoute);
-      }
+        delete b.routeTime;
+        const e = cache[leg.key];
+        if (!e || !leg.route) return;
+        const { times, ...shown } = leg.route; // the other departures stay home
+        routes[leg.key] = mapRoutes(e.options ? { ...e, naviAdded: true, options: [shown] } : shown, packRoute);
+      });
     }
     const blob = JSON.stringify(routes), names = {};
     for (const [ja, ko] of Object.entries(learned)) if (ko && blob.includes(ja)) names[ja] = ko;
@@ -3784,6 +3989,7 @@
   }
   async function packJson(obj) {
     const json = JSON.stringify(obj);
+    if (!window.CompressionStream) return 'j' + b64url(json);
     const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
     let bin = '';
     new Uint8Array(buf).forEach((b) => { bin += String.fromCharCode(b); });
@@ -3863,8 +4069,10 @@
     return true;
   }
 
-  // links made before the 'tw4' transit key carry their routes under 'tw2' / 'tw3'
-  const sharedKey = (k) => k.replace(/^tw[2-6]\|/, 'tw7|');
+  // links made before routes were kept per departure carry them under the bare pair ('tw2'…'tw7');
+  // a view link still shows them (resolveLeg falls back to the pair)
+  const sharedKey = (k) => k.replace(/^tw[2-7]\|/, `${TRANSIT_KEY}|`);
+  const legacyTransit = (k) => /^tw[2-7]\|/.test(k);
 
   async function importShared() {
     const m = /^#share=([zj][A-Za-z0-9_-]+)$/.exec(location.hash);
@@ -3893,6 +4101,7 @@
     saveState();
     // routes that came with the link: keep the recipient's own copy if they already have one
     for (const [k, packed] of Object.entries(data.routes || {})) {
+      if (legacyTransit(k)) continue; // not per departure (and from before the time fix): fetched again
       const key = sharedKey(k);
       if (cache[key]) continue;
       try { cachePut(key, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }

@@ -26,6 +26,10 @@ window.JRMNames = (() => {
     '電気街口': '전기가 출구', '昭和通り口': '쇼와도리 출구', 'ハチ公口': '하치코 출구', '八重洲口': '야에스 출구',
     '丸の内口': '마루노우치 출구', '丸の内北口': '마루노우치 북쪽 출구', '丸の内南口': '마루노우치 남쪽 출구',
     '八重洲北口': '야에스 북쪽 출구', '八重洲南口': '야에스 남쪽 출구', '雷門': '가미나리몬',
+    // same kanji, other city, other reading: the feed keeps the prefecture in brackets
+    '日本橋(大阪府)': '닛폰바시', '日本橋(大阪)': '닛폰바시', '京橋(大阪府)': '교바시', '大久保(兵庫県)': '오쿠보',
+    '札幌市交通局': '삿포로시 교통국', '福岡市交通局': '후쿠오카시 교통국', '仙台市交通局': '센다이시 교통국',
+    '広島電鉄': '히로시마 전철(히로덴)', '沖縄都市モノレール': '오키나와 도시 모노레일(유이레일)', '名古屋鉄道': '메이테쓰(나고야 철도)',
   };
 
   // Words matched longest-first inside a name. A leading space marks a word that starts a new
@@ -35,7 +39,7 @@ window.JRMNames = (() => {
     'JR': 'JR ', '東京メトロ': '도쿄메트로 ', '都営': '도에이 ', '大阪メトロ': '오사카메트로 ',
     'Osaka Metro': '오사카메트로 ', '京都市営地下鉄': '교토 시영지하철 ', '横浜市営地下鉄': '요코하마 시영지하철 ',
     '地下鉄': '지하철 ', '市営': '시영 ', '鉄道': ' 철도', '電鉄': ' 전철', '交通局': ' 교통국',
-    '新幹線': ' 신칸센', '本線': '본선', '線': '선', 'ライン': ' 라인',
+    '新幹線': ' 신칸센', '特快': ' 특쾌', '本線': '본선', '線': '선', 'ライン': ' 라인',
     '各駅停車': ' 완행', '普通': ' 보통', '快速': ' 쾌속', '新快速': ' 신쾌속', '特別快速': ' 특별쾌속',
     '区間快速': ' 구간쾌속', '通勤快速': ' 통근쾌속', '急行': ' 급행', '準急': ' 준급', '特急': ' 특급',
     '外回り': ' 외선순환', '内回り': ' 내선순환', '環状': '간조', '空港': ' 공항', '方面': ' 방면',
@@ -340,5 +344,7 @@ window.JRMNames = (() => {
     return kana ? kanaToHangul(kana) : null;
   }
 
-  return { ko, gateKo, kanaToHangul, hasJapanese, koParts, joinParts, romajiKo };
+  // only a whole-name entry ("日本橋(大阪府)" → 닛폰바시), never pieced together
+  const exact = (ja) => EXACT[String(ja || '').normalize('NFKC').trim()] || null;
+  return { ko, exact, gateKo, kanaToHangul, hasJapanese, koParts, joinParts, romajiKo };
 })();

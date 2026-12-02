@@ -8,11 +8,11 @@
   <style>
     :root {
       --bg: #f6f5f2; --surface: #ffffff; --surface-2: #f1f1ee; --border: #e3e1dc; --text: #1c1d21; --text-2: #4a4d52; --muted: #8a8d91;
-      --accent: #c8102e; --line: #888;
+      --accent: #c8102e; --line: #888; --ink: #fff; --fast: #b3261e;
       --font: "Pretendard", system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
     }
     @media (prefers-color-scheme: dark) {
-      :root { --bg: #141518; --surface: #1c1d21; --surface-2: #24262b; --border: #33353b; --text: #ececee; --text-2: #c2c4c9; --muted: #8b8e94; }
+      :root { --bg: #141518; --surface: #1c1d21; --surface-2: #24262b; --border: #33353b; --text: #ececee; --text-2: #c2c4c9; --muted: #8b8e94; --fast: #ff8a80; }
     }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); }
@@ -25,7 +25,7 @@
       display: grid; place-items: center; font: 800 16px/1 var(--font); letter-spacing: -0.03em; }
     .lring.sq { width: auto; min-width: 44px; padding: 0 4px; border-radius: 9px; }
     .lbus { width: 38px; height: 38px; border-radius: 10px; background: var(--line); display: grid; place-items: center; }
-    .lbus svg { width: 24px; height: 24px; fill: #fff; }
+    .lbus svg { width: 24px; height: 24px; fill: var(--ink); }
     /* station number: S 09 */
     .stno { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box;
       width: 30px; height: 30px; margin-right: 8px; border: 2.5px solid var(--line); border-radius: 50%; background: #fff; color: #1c1d21;
@@ -46,14 +46,14 @@
     td { border-top: 1px solid var(--border); padding: 6px 10px; vertical-align: top; }
     tr:first-child td { border-top: 0; }
     td.h { width: 52px; text-align: center; font-weight: 800; font-size: 16px; background: var(--surface-2); font-variant-numeric: tabular-nums; }
-    tr.now td.h { background: var(--line); color: #fff; }
+    tr.now td.h { background: var(--line); color: var(--ink); }
     .mins { display: flex; flex-wrap: wrap; gap: 4px 4px; }
     .m { position: relative; min-width: 40px; padding: 2px 4px 1px; border-radius: 6px; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; line-height: 1.25; }
     .m small { display: block; font-size: 10px; color: var(--muted); line-height: 1.2; white-space: nowrap; }
-    .m.fast { color: #b3261e; }
+    .m.fast { color: var(--fast); }
     .m.past { opacity: 0.45; }
-    .m.mine { background: var(--line); color: #fff; font-weight: 700; }
-    .m.mine small { color: #fff; opacity: 0.85; }
+    .m.mine { background: var(--line); color: var(--ink); font-weight: 700; }
+    .m.mine small { color: var(--ink); opacity: 0.85; }
     .msg { color: var(--muted); padding: 24px 0; text-align: center; }
     .foot { margin-top: 14px; color: var(--muted); font-size: 11.5px; }
     .foot a { color: inherit; }
@@ -91,7 +91,7 @@
     <div id="table"><p class="msg">시간표 불러오는 중…</p></div>
     <p class="foot">실제 시간표 기준 (Transitous, 공개 GTFS 데이터). 지연·운휴는 반영되지 않습니다.</p>
   </main>
-  <script src="names.js?v=110"></script>
-  <script src="timetable.js?v=110"></script>
+  <script src="names.js?v=117"></script>
+  <script src="timetable.js?v=117"></script>
 </body>
 </html>

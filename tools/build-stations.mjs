@@ -1,13 +1,19 @@
-// Builds data/stations.json: rail stations of the Tokyo area with the lines that stop there, from
-// OpenStreetMap (© OpenStreetMap contributors, ODbL) via the Overpass API.
+// Builds data/stations.json: rail stations of the big city areas (Kanto, Kansai, Sapporo, Nagoya,
+// Fukuoka, Sendai, Hiroshima, Naha) with the lines that stop there, from OpenStreetMap
+// (© OpenStreetMap contributors, ODbL) via the Overpass API.
 //
-//   node tools/build-stations.mjs <kanto.json>
+//   node tools/build-stations.mjs <kanto.json> [<osaka.json> …]
 //
-// <kanto.json> is the Overpass answer to:
+// Each file is the Overpass answer for one box (S,W,N,E), e.g. Kanto 35.30,139.20,36.05,140.20:
 //   [out:json][timeout:240];
-//   rel(35.30,139.20,36.05,140.20)[type=route][route~"^(subway|train|light_rail|monorail|tram)$"]->.r;
-//   .r out body; node(r.r); out body;
-//   node(35.30,139.20,36.05,140.20)[railway~"^(station|halt)$"]; out body;
+//   rel(<box>)[type=route][route~"^(subway|train|light_rail|monorail|tram)$"]->.r;
+//   .r out body; node(r.r)(<box>); out body;
+//   node(<box>)[railway~"^(station|halt)$"]; out body;
+// The answers are merged (an element in two boxes counts once). Boxes used for the other areas:
+//   sapporo 42.75,140.95,43.25,141.75  nagoya 34.80,136.60,35.35,137.15  fukuoka 33.45,130.25,33.75,130.55
+//   sendai 38.10,140.70,38.40,141.05   hiroshima 34.20,132.20,34.50,132.55  naha 26.15,127.60,26.30,127.80
+//   osaka 34.55,135.35,34.85,135.65    kyoto 34.85,135.60,35.10,135.85      kobe 34.62,135.05,34.85,135.35
+//   osaka_s 34.30,135.15,34.55,135.60  nara 34.55,135.65,34.75,135.90
 //
 // Output:
 //   lines:    [{ n: "東京メトロ銀座線", op: "東京地下鉄", ref: "G", c: "#FF9500", ko? }]
@@ -20,7 +26,9 @@ import path from 'node:path';
 
 const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const outFile = path.join(here, '..', 'data', 'stations.json');
-const src = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const seenEl = new Set();
+const src = { elements: process.argv.slice(2).flatMap((f) => JSON.parse(fs.readFileSync(f, 'utf8')).elements)
+  .filter((e) => { const k = `${e.type}${e.id}`; if (seenEl.has(k)) return false; seenEl.add(k); return true; }) };
 const nfkc = (s) => String(s || '').normalize('NFKC').trim();
 
 const nodes = new Map();
@@ -37,9 +45,10 @@ const stationKey = (s) => nfkc(s).replace(/[〈<(（\[].*$/, '').replace(/駅$/,
 
 // ── lines ──
 const SERVICE = /^(快特|特急|急行|快速|準急|通勤|エアポート|アクセス特急|ライナー|直通)|直通|乗り入れ|-.*-/;
-const LINEISH = /線|ライン|モノレール|ゆりかもめ|エクスプレス|ライナー|新交通|ニューシャトル|アーバンパーク|シーサイド|ディズニーリゾート/;
+const LINEISH = /線|ライン|モノレール|レール|ニュートラム|ゆりかもめ|エクスプレス|ライナー|新交通|ニューシャトル|アーバンパーク|シーサイド|ディズニーリゾート/;
 // one spelling per operator
-const OPS = { 東京メトロ: '東京地下鉄', 'JR東日本': '東日本旅客鉄道', '東日本旅客鉄道株式会社': '東日本旅客鉄道', 都営地下鉄: '東京都交通局', 東急: '東急電鉄', 京急: '京浜急行電鉄' };
+const OPS = { 東京メトロ: '東京地下鉄', 'JR東日本': '東日本旅客鉄道', '東日本旅客鉄道株式会社': '東日本旅客鉄道', 都営地下鉄: '東京都交通局', 東急: '東急電鉄', 京急: '京浜急行電鉄',
+  'JR西日本': '西日本旅客鉄道', 'JR東海': '東海旅客鉄道', 'JR北海道': '北海道旅客鉄道', 'JR九州': '九州旅客鉄道', 'Osaka Metro': '大阪市高速電気軌道', 大阪メトロ: '大阪市高速電気軌道', 名古屋市: '名古屋市交通局' };
 const lines = [], lineIdx = new Map();
 const stopsOfLine = new Map(); // lineIdx → Set(nodeId)
 for (const r of src.elements) {
@@ -49,7 +58,8 @@ for (const r of src.elements) {
   if (!op || op.includes(';')) continue;
   const full = nfkc(t['name:ja'] || t.name);
   // '…線 各駅停車', '…線 快速', '…ライン(宇都宮=>…', '…線JC' → the line itself
-  const base = full.split(/\s*[:：]\s*/)[0].replace(/\s*[(（].*$/, '')
+  const base = full.split(/\s*[:：]\s*/)[0].replace(/\s*[(（].*$/, '').replace(/\s+\S*\s*(=>|→|⇒|->).*$/, '')
+    .replace(/^名古屋市営(地下鉄)?(\d+号線)?(?=.+線)/, '')
     .replace(/\s*(各駅停車|各停|普通|快速急行|快速|急行|準急|特急|通勤快速|上り|下り|内回り|外回り)$/, '').replace(/([線ン])[A-Z]{1,3}$/, '$1').trim();
   const ref = nfkc(t.ref).split(/[;,]/)[0];
   if (!base || SERVICE.test(base) || !LINEISH.test(base)) continue;

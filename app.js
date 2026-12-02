@@ -720,6 +720,9 @@
         fare: pickIcFare(t.fare),
         // unit_2 = limited-express / liner ticket (Skyliner 1,300), charged on top of the fare
         surcharge: typeof t.fare?.unit_2 === 'number' && t.fare.unit_2 > 0 ? t.fare.unit_2 : null,
+        getoff: walk ? '' : t.getoff || '',          // "中・後", "1・2": cars near the exit / transfer
+        trainType: walk ? '' : t.type || '',         // 普通, 快速, 特急 …
+        timetable: !walk && link?.is_timetable === 'true',
       });
       fallbackPaths.push({ coords: [ptCoord(p, a), ptCoord(n, b)], color: color || COLORS.walk, style: walk ? 'dashed' : 'solid' });
     });
@@ -1737,6 +1740,26 @@
       : drawnBadge(no, color);
   }
 
+  // 普通 → 보통 … (the type NAVITIME gives each ride)
+  const TRAIN_TYPES = {
+    普通: '보통', 各駅停車: '각역정차', 各停: '각역정차', 快速: '쾌속', 急行: '급행', 準急: '준급', 特急: '특급',
+    区間準急: '구간준급', 区間急行: '구간급행', 区間快速: '구간쾌속', 通勤快速: '통근쾌속', 通勤急行: '통근급행', 通勤特急: '통근특급',
+    特別快速: '특별쾌속', 新快速: '신쾌속', 快速急行: '쾌속급행', 快速特急: '쾌속특급', 快特: '쾌특', エアポート快特: '에어포트 쾌특',
+    通勤準急: '통근준급', 有料特急: '유료특급', ライナー: '라이너', 新幹線: '신칸센', 寝台特急: '침대특급',
+  };
+  const trainTypeKo = (ja) => {
+    const n = String(ja || '').normalize('NFKC').trim();
+    return TRAIN_TYPES[n] || (n ? N.ko(n, learned) || n : '');
+  };
+  // "中・後" → 가운데·뒤쪽 칸, "1・2" → 1·2호차, "前" → 앞쪽 칸
+  function getoffKo(ja) {
+    const parts = String(ja || '').normalize('NFKC').split(/[・·,、]/).map((x) => x.trim()).filter(Boolean);
+    if (!parts.length) return '';
+    if (parts.every((x) => /^\d+$/.test(x))) return `${parts.join('·')}호차`;
+    const POS = { 前: '앞쪽', 中: '가운데', 後: '뒤쪽', 後ろ: '뒤쪽', 中央: '가운데' };
+    return `${parts.map((x) => POS[x] || x).join('·')} 칸`;
+  }
+
   function stepLine(leg, s, b) {
     const shifted = (iso) => (iso && leg.depMs != null ? parseIsoJst(iso) + leg.shiftMs : null);
     const tdep = shifted(s.dep);
@@ -1764,7 +1787,8 @@
       return legLine('step is-rail', h('div', { class: 't-ride' }, time, lineMark(s)), railPiece('rail', s.color),
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
-            h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name')),
+            h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name'),
+              s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー/.test(s.trainType) ? ' fast' : ''}`, title: s.trainType }, trainTypeKo(s.trainType))),
             // badge + station name stay together so a wrap never separates them
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, stationBadge(s.fromNo, s.color, s), jk(s.from || leg.a.name, 'station', s.fromCoord)),
@@ -1773,7 +1797,9 @@
             h('div', { class: 'step-sub' },
               meta.join(' · '),
               s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
-              s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)))));
+              s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)),
+            s.getoff && h('div', { class: 'getoff', title: `내리는 역에서 출구·환승 통로가 가까운 칸 (${s.getoff})` },
+              '내릴 때 편한 위치 ', h('b', null, getoffKo(s.getoff))))));
     }
     // Walking and driving read like a ride: a mode icon left of the rail, a bold title, details below.
     const modeIcon = (kind) => h('span', { class: 'mode-ico', 'aria-hidden': 'true' }, icon(kind === 'drive' ? 'car' : 'walk'));
@@ -1934,7 +1960,9 @@
     if (leg.status === 'ok') {
       const navi = r.provider === 'navitime';
       const wait = startWait(r);
-      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && h('span', { class: 'est' }, '추정'), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
+      const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && (r.steps.some((x) => x.kind === 'rail') && r.steps.filter((x) => x.kind === 'rail').every((x) => x.timetable)
+        ? h('span', { class: 'est tt', title: 'NAVITIME 실제 시간표 기준' }, '시간표')
+        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
       if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden

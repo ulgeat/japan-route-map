@@ -1332,6 +1332,104 @@
     }
   }
 
+  // ── OpenFreeMap (MapLibre GL) ──
+  // Used when Google Maps can't load (the shared Demo Key's 100 map loads a day run out, or no key).
+  // OpenFreeMap: free vector tiles from OpenStreetMap, no key, no request limit.
+  // Labels: Korean name when the tiles have one (wards, stations, big roads), Japanese under it.
+  const ML_VER = '5.24.1';
+  let mlPromise = null;
+  function loadMapLibre() {
+    mlPromise ||= new Promise((resolve, reject) => {
+      document.head.append(h('link', { rel: 'stylesheet', href: `https://cdn.jsdelivr.net/npm/maplibre-gl@${ML_VER}/dist/maplibre-gl.css` }));
+      const sc = h('script', { src: `https://cdn.jsdelivr.net/npm/maplibre-gl@${ML_VER}/dist/maplibre-gl.js` });
+      sc.onload = () => resolve(window.maplibregl);
+      sc.onerror = () => { mlPromise = null; reject(new Error('OpenFreeMap 지도를 불러오지 못했습니다.')); };
+      document.head.append(sc);
+    });
+    return mlPromise;
+  }
+  const KO_LABEL = ['case', ['has', 'name:ko'],
+    ['format', ['get', 'name:ko'], {}, '\n', {}, ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']], { 'font-scale': 0.8 }],
+    ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']]];
+
+  class MapLibreView {
+    constructor(el) { this.el = el; this.markers = []; this.fitKey = ''; this.model = null; }
+    async init() {
+      const ml = await loadMapLibre();
+      this.el.replaceChildren();
+      this.el.classList.add('ml');
+      this.map = new ml.Map({
+        container: this.el, style: 'https://tiles.openfreemap.org/styles/liberty',
+        center: [139.76, 35.68], zoom: 12, attributionControl: { compact: true },
+      });
+      if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
+      this.map.on('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
+      await new Promise((resolve, reject) => {
+        this.map.once('load', resolve);
+        this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });
+      });
+      for (const l of this.map.getStyle().layers) {
+        if (l.type === 'symbol' && l.layout?.['text-field'] && !/shield|one_way|housenumber/.test(l.id)) this.map.setLayoutProperty(l.id, 'text-field', KO_LABEL);
+      }
+      this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
+      this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } });
+      this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(5) } });
+      this.map.addLayer({ id: 'jrm-dots', type: 'line', source: 'jrm-paths', filter: ['!=', ['get', 'style'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
+          'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } });
+      if (this.model) this.draw(this.model);
+    }
+    destroy() { this.clear(); this.temp?.(); this.map?.remove(); this.el.classList.remove('ml'); this.el.replaceChildren(); }
+    center() { const c = this.map.getCenter(); return { lat: c.lat, lng: c.lng }; }
+    clear() { this.markers.forEach((m) => m.remove()); this.markers = []; }
+    draw(model) {
+      this.model = model;
+      if (!this.map?.getSource('jrm-paths')) return;
+      this.clear();
+      this.map.getSource('jrm-paths').setData({ type: 'FeatureCollection', features: model.paths.filter((p) => p.coords.length > 1).map((p) => ({
+        type: 'Feature', properties: { color: p.color, style: p.style || 'solid' },
+        geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
+      })) });
+      pinGroups(model.stops).forEach((m) => {
+        const el = pinEl(m.label);
+        el.title = m.title;
+        el.addEventListener('click', (e) => { e.stopPropagation(); model.onStop(m.idx); });
+        this.markers.push(new window.maplibregl.Marker({ element: el }).setLngLat([m.lng, m.lat]).addTo(this.map));
+      });
+      if (model.fitKey !== this.fitKey) {
+        this.fitKey = model.fitKey;
+        this.fit(model.stops.map((st) => [st.lat, st.lng]));
+      }
+    }
+    fit(pts) {
+      if (!pts.length) return;
+      this.map.resize(); // the container may have changed size since the map was created
+      if (pts.length === 1) { this.map.jumpTo({ center: [pts[0][1], pts[0][0]], zoom: 15 }); return; }
+      const lats = pts.map((p) => p[0]), lngs = pts.map((p) => p[1]);
+      this.map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], {
+        padding: isPhone() ? { top: 130, left: 30, right: 30, bottom: $('#panel').getBoundingClientRect().height + 24 } : 56,
+        animate: false, maxZoom: 16,
+      });
+    }
+    focus(st) { this.map.easeTo({ center: [st.lng, st.lat], zoom: Math.max(15, this.map.getZoom()) }); }
+    clearCard() {
+      const w = this.el.clientWidth;
+      if (w >= 700) this.map.panBy([-Math.min(220, Math.round(w / 4)), 0]);
+    }
+    showTemp(p) {
+      this.temp?.();
+      this.temp = null;
+      if (!p) return;
+      const mk = new window.maplibregl.Marker({ element: h('div', { class: 'pin temp', title: p.name }, '+') }).setLngLat([p.lng, p.lat]).addTo(this.map);
+      this.temp = () => mk.remove();
+      this.focus(p);
+    }
+  }
+
   // Lightweight SVG preview used until (or unless) Google Maps loads.
   class SvgMapView {
     constructor(el) {
@@ -1413,12 +1511,28 @@
     n.hidden = !text;
   }
 
-  function googleMapFailed(msg) {
+  // Google can't show a map (quota, key, network): OpenFreeMap instead; the SVG preview if that fails too
+  let fallbackStarted = false;
+  async function startFallbackMap(msg) {
+    if (fallbackStarted) return;
+    fallbackStarted = true;
     try { mapView?.destroy(); } catch { /* half-built map */ }
-    mapView = new SvgMapView($('#map'));
-    showMapNote(msg);
+    mapView = null;
+    try {
+      const v = new MapLibreView($('#map'));
+      mapView = v;           // draws as soon as its style loads
+      render();
+      await v.init();
+      showMapNote('');
+    } catch (e) {
+      console.warn('OpenFreeMap failed', e);
+      try { mapView?.destroy(); } catch { /* ignore */ }
+      mapView = new SvgMapView($('#map'));
+      showMapNote(msg);
+    }
     render();
   }
+  function googleMapFailed(msg) { startFallbackMap(msg); }
 
   async function startGoogleMap() {
     try {
@@ -1432,9 +1546,8 @@
       showMapNote('');
       render();
     } catch (e) {
-      if (!mapView) mapView = new SvgMapView($('#map'));
-      showMapNote(`${e.message} 아래는 간이 미리보기입니다.`);
-      render();
+      console.warn('Google Maps failed', e);
+      startFallbackMap(`${e.message} 아래는 간이 미리보기입니다.`);
     }
   }
 
@@ -2989,7 +3102,8 @@
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));
     if (S.googleKey) startGoogleMap();
-    else showMapNote(MOCK ? '목업 모드 · 간이 미리보기 지도입니다. Google 키를 넣으면 실제 지도가 나옵니다.' : 'Google 키를 넣으면 실제 지도가 표시됩니다.');
+    else if (MOCK) showMapNote('목업 모드 · 간이 미리보기 지도입니다. Google 키를 넣으면 실제 지도가 나옵니다.');
+    else startFallbackMap('Google 키를 넣으면 Google 지도가 표시됩니다.');
     render();
   }
 

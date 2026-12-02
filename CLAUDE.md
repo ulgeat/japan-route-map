@@ -260,5 +260,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 ## Maps Demo Key 한도
 
-- 하루 지도 로드(Maps JavaScript 2D) 한도가 있다. 다 쓰면 콘솔에 "Maps Demo Key limit reached"가 뜨고 `gm_authFailure`가 호출된다 → app.js `googleMapFailed`가 간이 SVG 지도로 바꾼다.
+- 하루 지도 로드(Maps JavaScript 2D) 한도가 있다. 다 쓰면 콘솔에 "Maps Demo Key limit reached"가 뜨고 `gm_authFailure`가 호출된다 → app.js `startFallbackMap`이 OpenFreeMap(MapLibre GL, 키·한도 없음)으로 바꾸고, 그것도 실패하면 간이 SVG 지도. Google 키가 없을 때도 OpenFreeMap.
+- OpenFreeMap 타일의 `name:ko`는 구·역·큰 도로·강 정도에만 있다(도쿄 z14 타일에서 이름 있는 것의 약 10%). 라벨은 한국어가 있으면 한국어+일본어, 없으면 일본어.
+- headless Chrome의 `--virtual-time-budget`에서는 MapLibre 스타일이 끝까지 로드되지 않는다. MapLibre 검증은 puppeteer-core로 실시간 실행.
 - 검증 스크린샷을 실제 지도로 여러 번 찍으면 공유 키 한도를 빠르게 쓴다. 지도와 무관한 검증은 키 없이(`?mock=1` 또는 키 없는 설정) 한다.

@@ -862,3 +862,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .pin-tip .pt-lines { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .pin-tip .pt-lines .lmark-img, .pin-tip .pt-lines .lmark { width: 20px; height: 20px; margin: 0; }
 .pin-tip .pt-more { margin-top: 4px; font-size: 11px; color: var(--muted); }
+/* drawn line mark in a pill (lines with no official mark file, e.g. Seibu SS): same box, size and
+   baseline as the official .pill-icon images — white face, line-colour letters */
+.pill-mark { width: 15px; min-width: 15px; height: 15px; padding: 0; margin-right: 4px; border-radius: 50%;
+  font: 800 8.5px/1 var(--font); letter-spacing: -0.04em; vertical-align: -3px; }
+.pill-mark.sq { width: auto; min-width: 17px; padding: 0 2px; border-radius: 3px; font-size: 8px; }
+/* an inline-block with overflow hidden sits on its bottom edge, like the <img> marks next to it */
+.pill-mark { display: inline-block; overflow: hidden; line-height: 15px; text-align: center; vertical-align: -3px; }

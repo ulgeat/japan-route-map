@@ -2767,7 +2767,7 @@
     const { short, full } = shortLine(s);
     const sym = lineSymbol(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
-      sym && (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', () => h('span', { class: 'pill-mark', style: `color:${s.color}` }, sym)) : h('span', { class: 'pill-mark', style: `color:${s.color}` }, sym)), short);
+      sym && (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${s.color}` }, sym)) : h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${s.color}` }, sym)), short);
   }
 
   function optionBadges(options) {

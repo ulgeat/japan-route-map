@@ -53,6 +53,7 @@
     up: '<path d="m6 15 6-6 6 6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     plane: '<path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>', // Material Icons flight (Apache 2.0)
@@ -2266,6 +2267,15 @@
     mapView?.showTemp?.(null);
   }
 
+  // Every visit of a place across the days: "1일차 2번, 3일차 1번"
+  function visitsOf(p) {
+    const same = (st) => (p.placeId && st.placeId ? st.placeId === p.placeId
+      : Math.abs(st.lat - p.lat) < 1e-5 && Math.abs(st.lng - p.lng) < 1e-5);
+    const out = [];
+    state.days.forEach((d, di) => d.stops.forEach((st, si) => { if (same(st)) out.push(`${di + 1}일차 ${si + 1}번`); }));
+    return out;
+  }
+
   function renderPlaceCard() {
     const card = $('#placeCard');
     if (!placeShown) { card.hidden = true; card.replaceChildren(); return; }
@@ -2303,7 +2313,8 @@
         d?.nationalPhoneNumber && h('li', null, h('span', { class: 'pc-k' }, '전화'), h('a', { href: `tel:${d.nationalPhoneNumber}` }, d.nationalPhoneNumber)),
         d?.websiteUri && h('li', null, h('span', { class: 'pc-k' }, '웹'), h('a', { href: d.websiteUri, target: '_blank', rel: 'noopener' }, d.websiteUri.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')))),
       h('div', { class: 'pc-links' },
-        h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext'))),
+        h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext')),
+        h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(d?.displayName?.text || p.name)}`, target: '_blank', rel: 'noopener' }, icon('search'), 'Google 검색')),
       placeShown.error && h('p', { class: 'pc-err' }, `상세 정보를 불러오지 못했습니다: ${placeShown.error}`));
     card.replaceChildren(
       h('div', { class: 'pc-head' },
@@ -2317,9 +2328,14 @@
           icon(collapsed ? 'down' : 'up')),
         h('button', { type: 'button', class: 'icon-btn', title: '닫기', 'aria-label': '닫기', onclick: closePlace }, icon('x'))),
       body,
-      h('div', { class: 'pc-actions' }, placeShown.stopNo
-        ? h('div', { class: 'pc-instop' }, `일정 ${placeShown.stopNo}번 장소`)
-        : !VIEW && h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가')));
+      h('div', { class: 'pc-actions' }, (() => {
+        const visits = visitsOf(p);
+        if (placeShown.stopNo) return h('div', { class: 'pc-instop' }, `${(visits.length ? visits : [`${placeShown.stopNo}번`]).join(', ')} 장소`);
+        return [
+          visits.length > 0 && h('div', { class: 'pc-instop' }, `이미 일정에 있음 · ${visits.join(', ')}`),
+          !VIEW && h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가'),
+        ];
+      })()));
     card.hidden = false;
   }
 

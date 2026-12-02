@@ -2252,7 +2252,9 @@
 
   async function showPlace(p, stopNo = null, prefetched = null) {
     if (isPhone()) setSheet('peek');
-    const cur = placeShown = { p, d: null, loading: true, stopNo };
+    // stops are opened from the day on screen, so that day and the stop number say which visit this is
+    const dayNo = stopNo ? state.days.findIndex((d) => d.id === state.activeDayId) + 1 : null;
+    const cur = placeShown = { p, d: null, loading: true, stopNo, dayNo };
     renderPlaceCard();
     if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
     mapView?.clearCard?.();
@@ -2337,8 +2339,8 @@
         h('button', { type: 'button', class: 'icon-btn', title: '닫기', 'aria-label': '닫기', onclick: closePlace }, icon('x'))),
       body,
       h('div', { class: 'pc-actions' }, (() => {
+        if (placeShown.stopNo) return h('div', { class: 'pc-instop' }, `${placeShown.dayNo}일차 ${placeShown.stopNo}번 장소`);
         const visits = visitsOf(p);
-        if (placeShown.stopNo) return h('div', { class: 'pc-instop' }, `${(visits.length ? visits : [`${placeShown.stopNo}번`]).join(', ')} 장소`);
         return [
           visits.length > 0 && h('div', { class: 'pc-instop' }, `이미 일정에 있음 · ${visits.join(', ')}`),
           !VIEW && h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가'),
@@ -2828,7 +2830,11 @@
       const flag = `jrm:reloaded:${latest}`;
       if (sessionStorage.getItem(flag)) return;
       sessionStorage.setItem(flag, '1');
-      location.reload();
+      // a plain reload can get the old page back from the browser cache (GitHub Pages caches it for
+      // 10 minutes, Safari keeps it); a new query string always fetches the new one
+      const q = new URLSearchParams(location.search);
+      q.set('v', latest);
+      location.replace(`${location.pathname}?${q}${location.hash}`);
     } catch { /* offline: keep running what we have */ }
   }
 
@@ -2837,6 +2843,9 @@
     $('#verBadgeM').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     checkForUpdate();
     setInterval(checkForUpdate, 5 * 60e3);
+    // phones pause timers in background tabs: check again whenever the page comes back
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); });
     bindUI();
     state = load(LS_STATE, null);
     if (!validState(state)) {

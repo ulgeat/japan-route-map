@@ -547,6 +547,38 @@
     learnTimer = setTimeout(() => store(LS_NAMES, learned), 500);
   }
 
+  // JR East line colours (station signs), for a numbered-feed ride with no named twin in the answer
+  const JR_COLORS = { JY: '#80c241', JK: '#00b2e5', JB: '#ffd400', JC: '#f15a22', JO: '#0067c0', JT: '#f68b1e', JU: '#f68b1e',
+    JS: '#e21f26', JA: '#00ac9a', JE: '#c9242f', JH: '#80c241', JJ: '#00b261', JL: '#868587', JM: '#f15a22', JN: '#ffd400', JI: '#00b48d' };
+  const cssHex = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(c || '')); return m ? `#${m[1]}` : null; };
+  // OpenStreetMap writes the operator's legal name; the feeds and the marks use the brand
+  const jrCompany = (op) => (/東日本旅客鉄道/.test(op || '') ? 'JR東日本' : /東海旅客鉄道/.test(op || '') ? 'JR東海' : op);
+  // From the named feed in the same answer, per line symbol (JO …): colour, track shapes, station numbers
+  let transitRefs = new Map();
+  function collectRefs(json) {
+    const refs = new Map();
+    for (const it of json.itineraries || []) for (const l of it.legs || []) {
+      const ref = String(l.routeShortName || '').normalize('NFKC');
+      if (l.mode === 'WALK' || !/^[A-Z]{1,3}$/.test(ref)) continue;
+      const r = refs.get(ref) || refs.set(ref, { color: null, shapes: [], codes: new Map() }).get(ref);
+      r.color ||= cssHex(l.routeColor);
+      if (l.legGeometry?.points) r.shapes.push(decodePolyline(l.legGeometry.points, l.legGeometry.precision || 6).map(([x, y]) => [round5(x), round5(y)]));
+      for (const p of [l.from, ...(l.intermediateStops || []), l.to]) if (p?.stopCode && p.name) r.codes.set(jaPart(p.name), p.stopCode);
+    }
+    return refs;
+  }
+  // the piece of a known track between two stations (either direction), if both lie on it
+  function shapeAlong(shapes, a, b) {
+    const d = (p, q) => haversine({ lat: p[0], lng: p[1] }, { lat: q[0], lng: q[1] });
+    for (const sh of shapes) {
+      let ia = -1, ib = -1, da = Infinity, db = Infinity;
+      sh.forEach((p, i) => { const x = d(p, a), y = d(p, b); if (x < da) { da = x; ia = i; } if (y < db) { db = y; ib = i; } });
+      if (da > 300 || db > 300 || ia === ib) continue;
+      return ia < ib ? sh.slice(ia, ib + 1) : sh.slice(ib, ia + 1).reverse();
+    }
+    return null;
+  }
+
   // A shape that doubles back: far longer than the ride through its stops, or turning around
   function badShape(geo, stopsLine) {
     const len = (pts) => pts.reduce((t, p, i) => (i ? t + haversine({ lat: pts[i - 1][0], lng: pts[i - 1][1] }, { lat: p[0], lng: p[1] }) : 0), 0);
@@ -587,15 +619,16 @@
         paths.push({ coords: geo.length > 1 ? geo : [[l.from.lat, l.from.lon], [l.to.lat, l.to.lon]], color: COLORS.walk, style: 'dashed' });
         return;
       }
-      const color = l.routeColor ? `#${l.routeColor}` : (l.mode === 'BUS' ? '#1f9d55' : COLORS.rail);
+      let color = l.routeColor ? `#${l.routeColor}` : (l.mode === 'BUS' ? '#1f9d55' : COLORS.rail);
       const company = jaPart(l.agencyName);
       const head = String(l.headsign || '').normalize('NFKC');
       const tm = /^\((.+?)\s+[A-Za-z][^)]*\)\s*/.exec(head);
       const dest = jaPart(tm ? head.slice(tm[0].length) : head);
       const stopsLine = [[l.from.lat, l.from.lon], ...(l.intermediateStops || []).map((x) => [x.lat, x.lon]), [l.to.lat, l.to.lon]];
-      const pts = geo.length > 1 && !badShape(geo, stopsLine) ? geo : stopsLine;
+      let pts = geo.length > 1 && !badShape(geo, stopsLine) ? geo : null;
       if (l.mode === 'BUS') {
         const route = (l.routeShortName || l.displayName || '').normalize('NFKC');
+        pts ||= stopsLine;
         steps.push({
           kind: 'rail', move: 'bus', bus: true, line: `${company} ${route}`, route, company, color, dest,
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
@@ -604,19 +637,25 @@
         });
       } else {
         let line = jaPart(l.routeLongName || l.displayName || l.routeShortName);
-        let inferred = null;
+        let inferred = null, op = company, fromNo = stopNo(l.from.stopCode), toNo = stopNo(l.to.stopCode);
         if (/^\d+$/.test(String(l.routeShortName || line).normalize('NFKC')) && !l.routeLongName) {
-          // a route number, not a name: the line both stations share
+          // a route number, not a name: the line both stations share, dressed like the named feed's
           inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company);
-          line = inferred ? inferred.n : `${company || 'JR'} 열차`;
+          op = jrCompany(inferred?.op || company);
+          line = inferred ? (/^JR/.test(op) && !/^JR/.test(inferred.n) ? `JR${inferred.n}` : inferred.n) : `${op || 'JR'} 열차`;
+          const ref = inferred?.ref, info = ref && transitRefs.get(ref);
+          color = info?.color || JR_COLORS[ref] || cssHex(inferred?.c) || color;
+          if (!pts && info) pts = shapeAlong(info.shapes, [l.from.lat, l.from.lon], [l.to.lat, l.to.lon]);
+          fromNo ||= stopNo(info?.codes.get(fromName));
+          toNo ||= stopNo(info?.codes.get(toName));
         }
+        pts ||= stopsLine;
         if (/東京都交通局|都営/.test(company) && /^(浅草|三田|新宿|大江戸)線$/.test(line)) line = `都営${line}`;
         steps.push({
-          kind: 'rail', move: l.mode === 'SUBWAY' ? 'local_train' : 'local_train', line, company: inferred ? inferred.op : company,
-          color: inferred?.c ? (inferred.c.startsWith('#') ? inferred.c : `#${inferred.c}`) : color, dest,
+          kind: 'rail', move: l.mode === 'SUBWAY' ? 'local_train' : 'local_train', line, company: op, color, dest,
           trainType: tm ? tm[1] : '', timetable: true,
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
-          fromNo: stopNo(l.from.stopCode), toNo: stopNo(l.to.stopCode),
+          fromNo, toNo,
           sym: inferred?.ref || null, inferred: !!inferred || /^\d+$/.test(String(l.routeShortName || "")),
           stopId: l.from.stopId || null, routeId: l.routeId || null, dirId: l.directionId ?? null, // for the timetable page
           dep: fmtIsoJst(t0), arr: fmtIsoJst(t1), min, distanceM: null, fare: null, surcharge: null,
@@ -675,6 +714,7 @@
     const json = await fetchJson(`${TRANSITOUS}?${q}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
     const seen = new Set();
     let options = [];
+    transitRefs = collectRefs(json);
     for (const it of json.itineraries || []) {
       if (!it.legs?.some((l) => l.mode !== 'WALK')) continue;
       const o = normalizeTransitous(it, a, b, depMs);
@@ -2231,7 +2271,7 @@
   const LINE_ICON_SETS = [
     { re: /東京メトロ|東京地下鉄/, prefix: 'metro', syms: ['G', 'M', 'H', 'T', 'C', 'Y', 'Z', 'N', 'F'] },
     { re: /都営|東京都交通局|日暮里・舎人|都電|さくらトラム/, prefix: 'toei', syms: ['A', 'I', 'S', 'E', 'NT', 'SA'] },
-    { re: /^JR|JR東日本/, prefix: 'jr', syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'] },
+    { re: /^JR|JR東日本|東日本旅客鉄道/, prefix: 'jr', syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'] },
     { re: /京成|成田スカイアクセス/, prefix: 'keisei', syms: ['KS'] },
     { re: /京急|京浜急行/, prefix: 'keikyu', syms: ['KK'] },
     { re: /京王/, prefix: 'keio', syms: ['KO', 'IN'] },

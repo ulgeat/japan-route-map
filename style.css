@@ -811,3 +811,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; }
 .ride-times .dt:hover { border-color: var(--text-2); }
 .ride-times .dt.on { background: var(--text); color: var(--surface); border-color: var(--text); font-weight: 600; }
+/* the "시간표" button sits at the right end of the ride's title row */
+.ride-text { position: relative; }
+.ride-text .tt-btn { position: absolute; top: 0; right: 0; margin: 0; }
+.step-title:has(.tt-btn) { padding-right: 52px; }

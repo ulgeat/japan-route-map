@@ -1601,8 +1601,9 @@
       }
       this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
-      // route lines go under every label (station names, place names) so text along a route stays readable
-      const under = this.map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
+      // route lines go over the map and its labels, but under the station marks and names (and exits),
+      // so a station on the route stays readable
+      const under = this.map.getLayer('jrm-station-label') ? 'jrm-station-label' : undefined;
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } }, under);
       this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],

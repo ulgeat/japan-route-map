@@ -1434,7 +1434,7 @@
   async function addOperatorLogos(map) {
     const ok = new Set();
     await Promise.all([...new Set(OPERATOR_LOGOS.map(([, k]) => k))].map(async (k) => {
-      try { map.addImage(`op-${k}`, await svgImage(`icons/operators/${k}.svg`, 72), { pixelRatio: 3.2 }); ok.add(k); } catch (e) { console.warn('logo', k, e); }
+      try { map.addImage(`op-${k}`, await svgImage(`icons/operators/${k}.svg`, 72), { pixelRatio: 5.2 }); ok.add(k); } catch (e) { console.warn('logo', k, e); }
     }));
     map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
     return ok;
@@ -1561,14 +1561,16 @@
       }
       this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
+      // route lines go under every label (station names, place names) so text along a route stays readable
+      const under = this.map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } });
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } }, under);
       this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(5) } });
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(5) } }, under);
       this.map.addLayer({ id: 'jrm-dots', type: 'line', source: 'jrm-paths', filter: ['!=', ['get', 'style'], 'solid'],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
-          'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } });
+          'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
       if (this.model) this.draw(this.model);
     }
     destroy() { this.clear(); this.temp?.(); this.map?.remove(); this.el.classList.remove('ml'); this.el.replaceChildren(); }

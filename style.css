@@ -798,3 +798,5 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .dep-times .dt:hover { border-color: var(--text-2); }
 .dep-times .dt.on { background: var(--text); color: var(--surface); border-color: var(--text); font-weight: 600; }
 .dep-times .dt:disabled { cursor: default; }
+.tt-row .tt-times { font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.tt-row .tt-times b { font-weight: 700; }

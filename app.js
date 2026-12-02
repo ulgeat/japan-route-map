@@ -574,17 +574,31 @@
   }
   // One candidate per route; its departures (earliest first) in .times = [{ dep, arr, durationMin, steps }].
   // The shapes are the same for every departure, so only the first keeps paths.
-  const routeKey = (o) => o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}|${x.from}|${x.to}`).join('>');
+  // same lines in the same order (bus: same route number) = one route, whichever station or minute
+  const routeKey = (o) => o.steps.filter((x) => x.kind === 'rail').map((x) => (x.bus ? `bus:${x.route}` : x.line)).join('>');
+  // Only absurd routes are dropped (over 2.5× the best one and an hour longer); the rest are listed
+  // shortest first.
+  const tooSlow = (o, fastest) => o.durationMin > fastest * 2.5 && o.durationMin > fastest + 60;
   function groupByRoute(options) {
+    const grouped = groupRoutes(options);
+    const fastest = Math.min(...grouped.map((o) => o.durationMin ?? Infinity));
+    return grouped.filter((o) => !isFinite(fastest) || o.durationMin == null || !tooSlow(o, fastest))
+      .sort((x, y) => (x.durationMin ?? 1e9) - (y.durationMin ?? 1e9));
+  }
+  function groupRoutes(options) {
     const groups = new Map();
     for (const o of options) { const k = routeKey(o); (groups.get(k) || groups.set(k, []).get(k)).push(o); }
     return [...groups.values()].map((list) => {
-      list.sort((x, y) => parseIsoJst(x.dep) - parseIsoJst(y.dep));
-      const first = list[0];
-      if (list.length > 1) first.times = list.map((o) => ({ dep: o.dep, arr: o.arr, durationMin: o.durationMin, steps: o.steps }));
-      return first;
+      // shown by default: the trip that gets there first (then the one leaving first)
+      const best = [...list].sort((x, y) => parseIsoJst(x.arr) - parseIsoJst(y.arr) || parseIsoJst(x.dep) - parseIsoJst(y.dep))[0];
+      if (list.length > 1) {
+        best.times = [...list].sort((x, y) => parseIsoJst(firstRideDep(x)) - parseIsoJst(firstRideDep(y)))
+          .map((o) => ({ dep: o.dep, arr: o.arr, durationMin: o.durationMin, transfers: o.transfers, steps: o.steps, paths: o.paths }));
+      }
+      return best;
     });
   }
+  const openTimes = new Set(); // legs whose timetable list is open (session only)
   // the departure of a grouped route the user picked (b.routeTime = its dep), else the earliest
   function withTime(route, b) {
     if (!route?.times || !b.routeTime) return route;
@@ -623,13 +637,13 @@
     if (S.useOdpt && window.JRMOdpt) {
       try { base = await odptRoute(a, b, depMs, { bus: false }); } catch (e) { console.warn('ODPT routing failed, using NAVITIME', e); }
     }
-    if (!base) { try { base = await fetchNavitime(a, b, depMs); } catch (e) { err = e; } }
+    // (NAVITIME is no longer used: Transitous covers it with real timetables)
     const bus = await busOptions(a, b, depMs);
     if (!base) {
       if (!bus.length) throw err || new Error('경로를 찾지 못했습니다');
       base = { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options: [] };
     }
-    base.options.push(...bus);
+    base.options = groupByRoute([...base.options, ...bus]);
     base.busChecked = true;
     base.busDep = depMs;
     return base;
@@ -662,7 +676,7 @@
     busWork.add(leg.key);
     busOptions(leg.a, leg.b, leg.depMs).then((bus) => {
       if (cache[leg.key] !== entry) return;
-      entry.options = entry.options.filter((o) => !o.bus).concat(bus);
+      entry.options = groupByRoute(entry.options.filter((o) => !o.bus).concat(bus));
       entry.busChecked = true;
       entry.busDep = leg.depMs;
       cachePut(leg.key, entry);
@@ -1274,7 +1288,6 @@
 
   function canFetch(mode) {
     if (MOCK) return '';
-    if (mode === 'transit') return S.rapidKey || naviViaRelay() ? '' : 'RapidAPI 키가 없습니다. 설정에서 NAVITIME 키를 넣으세요.';
     return ''; // walk/drive: Google, or OSM routing without a key
   }
 
@@ -1951,14 +1964,13 @@
 
   function renderWelcome() {
     const box = $('#welcome');
-    const need = !MOCK && (!S.googleKey || !(S.rapidKey || naviViaRelay())) && !S.welcomeDismissed;
+    const need = !MOCK && !S.googleKey && !S.welcomeDismissed;
     if (!need) { box.replaceChildren(); return; }
     box.replaceChildren(h('div', { class: 'welcome' },
-      h('h2', null, '시작하려면 키 두 개가 필요합니다'),
+      h('h2', null, '장소 검색에는 Google 키가 필요합니다'),
       h('p', null, '키는 이 브라우저에만 저장됩니다. 키 없이도 목업 데이터로 화면을 둘러볼 수 있습니다.'),
       h('ol', null,
-        h('li', { class: S.googleKey ? 'done' : '' }, h('b', null, 'Google Maps Platform 키'), ' — 지도, 장소 검색, 도보·자동차 경로', S.googleKey ? ' ✓' : ''),
-        h('li', { class: S.rapidKey ? 'done' : '' }, h('b', null, 'RapidAPI 키'), ' — NAVITIME Route(totalnavi) 구독 후 대중교통 경로', S.rapidKey ? ' ✓' : '')),
+        h('li', { class: S.googleKey ? 'done' : '' }, h('b', null, 'Google Maps Platform 키'), ' — 지도, 장소 검색, 도보·자동차 경로', S.googleKey ? ' ✓' : '')),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn primary small', onclick: openSettings }, '키 입력하기'),
         h('a', { class: 'btn small', href: '?mock=1' }, '목업으로 둘러보기'),
@@ -2328,7 +2340,8 @@
       return legLine('step is-rail is-bus', h('div', { class: 't-ride' }, time, busMark()), railPiece('rail', s.color),
         h('div', { class: 'ride' },
           h('div', { class: 'ride-text' },
-            h('div', { class: 'step-title' }, '도에이 버스 ', h('b', { class: 'bus-no', style: `background:${s.color}` }, s.route || '')),
+            h('div', { class: 'step-title' }, `${busCompanyKo(s)} `, h('b', { class: 'bus-no', style: `background:${s.color}` }, busRouteKo(s.route)),
+              busRouteKo(s.route) !== s.route && h('span', { class: 'ja' }, ` (${s.route})`)),
             h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, busStopLabel(s.from, s.fromKana)),
               h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), busStopLabel(s.to, s.toKana))),
@@ -2413,8 +2426,20 @@
     const n = parseInt(m[1], 16);
     return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 165 ? '#1c1d21' : '#fff';
   }
+  // Bus numbers start with the terminal's initial kanji (宿 = 新宿, 門 = 門前仲町): read it in Korean
+  const BUS_PREFIX = { 都: '도', 宿: '신주쿠', 門: '몬젠나카초', 業: '나리히라바시', 錦: '긴시초', 上: '우에노', 東: '도쿄역', 橋: '신바시', 渋: '시부야',
+    品: '시나가와', 池: '이케부쿠로', 王: '오지', 草: '아사쿠사', 里: '닛포리', 亀: '가메이도', 秋: '아키하바라', 海: '임해', 黒: '메구로', 反: '고탄다',
+    田: '다마치', 茶: '오차노미즈', 早: '와세다', 白: '시로카네', 虹: '레인보', 梅: '우메지마', 有: '아리아케', 臨: '임시', 深: '후카가와', 両: '료고쿠',
+    急: '급행', 直: '직행', 学: '학교', 出: '출입', 葛: '가사이', 平: '히라이', 新: '신', 西: '니시', 南: '미나미', 北: '기타', 中: '나카', 武: '무사시노' };
+  function busRouteKo(r) {
+    const t = String(r || '').normalize('NFKC');
+    const m = /^([㐀-鿿])(.*)$/.exec(t);
+    return m && BUS_PREFIX[m[1]] ? `${BUS_PREFIX[m[1]]}${m[2]}` : t;
+  }
+  const busCompanyKo = (s) => (/都営|東京都交通局/.test(s.company || '') || !s.company ? '도에이 버스' : (koOf(cleanName(s.company, 'company'), 'company') || '버스'));
+
   function linePill(s) {
-    if (s.bus) return h('span', { class: 'pill bus', title: `도에이 버스 ${s.route || ''}`, style: `background:${s.color};color:#fff` }, icon('bus'), s.route || '버스');
+    if (s.bus) return h('span', { class: 'pill bus', title: `${busCompanyKo(s)} ${busRouteKo(s.route)} (${s.route || ''})`, style: `background:${s.color};color:#fff` }, icon('bus'), busRouteKo(s.route) || '버스');
     if (s.flight) {
       const a = airportOf(s.from), b = airportOf(s.to);
       return h('span', { class: 'pill flight', title: '항공편', style: `background:${FLIGHT_COLOR};color:#fff` },
@@ -2474,7 +2499,7 @@
       // boarding station tells apart candidates on the same line ("아사쿠사 승차" vs "혼조아즈마바시 승차")
       const boardJa = rails[0]?.from ? cleanName(rails[0].from, 'station') : null;
       const board = boardJa ? `${koOf(boardJa, 'station', rails[0].fromCoord) || boardJa} 승차` : null;
-      const meta = [span, o.times?.length > 1 ? `외 ${o.times.length - 1}편` : null, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
+      const meta = [span, o.times?.length > 1 ? `이 경로 ${o.times.length}편` : null, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
         walkMin ? `도보 ${walkMin}분` : null, o.fare ? `운임 ${fmtYen(o.fare)}` : null].filter(Boolean);
       const on = i === leg.pick.idx;
       const choose = () => {
@@ -2553,23 +2578,33 @@
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
       if (r.times?.length > 1) {
-        const cur = r.dep;
-        const pickTime = (t, i) => { if (i === 0) delete b.routeTime; else b.routeTime = t.dep; saveState(); render(); };
-        lines.push(legLine('times-line', null, railPiece('link'), h('div', { class: 'dep-times' },
-          h('span', { class: 'dt-label' }, '출발 열차'),
-          r.times.slice(0, 6).map((t, i) => h('button', {
-            type: 'button', class: `dt${t.dep === cur ? ' on' : ''}`, disabled: VIEW,
-            title: `${fmtHM(parseIsoJst(firstRideDep(t)))} 출발 → ${fmtHM(parseIsoJst(t.arr))} 도착 (${t.durationMin}분)`,
-            onclick: () => pickTime(t, i),
-          }, fmtHM(parseIsoJst(firstRideDep(t))))))));
+        const open = openTimes.has(leg.key);
+        const toggle = h('button', {
+          type: 'button', class: 'alts-toggle', 'aria-expanded': String(open),
+          onclick: () => { if (open) openTimes.delete(leg.key); else openTimes.add(leg.key); render(); },
+        }, h('span', { class: 'alts-label' }, open ? '시간표 닫기' : '시간표 확인'), icon('down'),
+        h('span', { class: 'alts-mode' }, `이 경로 ${r.times.length}편 · ${b.routeTime ? '직접 고름' : '가장 빨리 도착하는 편'}`));
+        const rows = open && r.times.map((t) => {
+          const on = t.dep === r.dep;
+          const board = t.steps.find((x) => x.kind === 'rail');
+          const pickTime = () => { b.routeTime = t.dep; openTimes.delete(leg.key); saveState(); render(); };
+          return h('li', {
+            class: `opt tt-row${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), tabindex: 0,
+            onclick: VIEW ? null : pickTime,
+            onkeydown: (e) => { if (!VIEW && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pickTime(); } },
+          },
+          h('span', { class: 'radio', 'aria-hidden': 'true' }),
+          h('div', { class: 'opt-main' },
+            h('div', { class: 'tt-times' }, h('b', null, fmtHM(parseIsoJst(firstRideDep(t)))), ' 출발 → ', fmtHM(parseIsoJst(t.arr)), ' 도착'),
+            h('div', { class: 'opt-meta' }, [board?.from && `${koOf(cleanName(board.from, 'station'), 'station', board.fromCoord) || board.from} 승차`,
+              t.transfers ? `환승 ${t.transfers}회` : '환승 없음'].filter(Boolean).join(' · '))),
+          h('div', { class: 'opt-dur' }, String(t.durationMin), h('small', null, '분')));
+        });
+        lines.push(legLine('alts-line', null, railPiece('link'), h('div', { class: `alts${open ? ' open' : ''}` }, toggle,
+          open && h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '이 경로의 열차' }, rows),
+          open && b.routeTime && h('button', { type: 'button', class: 'linklike', onclick: () => { delete b.routeTime; saveState(); render(); } }, '가장 빨리 도착하는 편으로 되돌리기'))));
       }
       const entry = cache[leg.key];
-      if ((entry?.provider === 'odpt' || entry?.provider === 'transitous') && !entry.naviAdded && !VIEW) {
-        lines.push(legLine('alts-line', null, railPiece('link'), h('button', {
-          type: 'button', class: 'alts-toggle', title: '도에이 시간표 경로와 함께 NAVITIME 경로도 받아 후보에 추가합니다',
-          onclick: (e) => { e.currentTarget.disabled = true; addNavitime(leg); },
-        }, 'NAVITIME 경로도 찾기', h('span', { class: 'alts-mode' }, '호출 1회'))));
-      }
       const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));
@@ -3080,7 +3115,7 @@
       }
       if (el.name === 'rapidKey' && CFG.naviProxy) el.placeholder = '비워 두면 사이트 공유 중계 서버 사용';
     }
-    $('#quotaInfo').textContent = quotaText();
+    if ($('#quotaInfo')) $('#quotaInfo').textContent = quotaText();
     $('#appVer').textContent = SELF_VERSION ? `버전 ${SELF_VERSION}` : '';
     $('#transferMsg').textContent = '';
     $('#transferOut').hidden = true;

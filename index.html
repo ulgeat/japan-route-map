@@ -9,11 +9,11 @@
   <meta name="theme-color" content="#141518" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8102e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=95">
-  <script src="config.js?v=95" defer></script>
-  <script src="names.js?v=95" defer></script>
-  <script src="odpt.js?v=95" defer></script>
-  <script src="app.js?v=95" defer></script>
+  <link rel="stylesheet" href="style.css?v=98">
+  <script src="config.js?v=98" defer></script>
+  <script src="names.js?v=98" defer></script>
+  <script src="odpt.js?v=98" defer></script>
+  <script src="app.js?v=98" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -85,7 +85,7 @@
         <h2>일정 공유</h2>
         <p>링크에는 일정과 찾아 둔 경로만 담기고 키나 설정은 들어가지 않습니다.</p>
       </div>
-      <label class="check share-view"><input type="checkbox" id="shareViewOnly" checked> <span>보기 전용 <em>받은 사람은 보기만 할 수 있습니다. 자기 일정에 추가하거나 고칠 수 없고, 열 때 경로 조회(NAVITIME·Google)를 하지 않습니다. 끄면 받은 사람이 자기 일정에 날짜 탭으로 추가할 수 있습니다.</em></span></label>
+      <label class="check share-view"><input type="checkbox" id="shareViewOnly" checked> <span>보기 전용 <em>받은 사람은 보기만 할 수 있습니다. 자기 일정에 추가하거나 고칠 수 없고, 열 때 경로 조회를 하지 않습니다. 끄면 받은 사람이 자기 일정에 날짜 탭으로 추가할 수 있습니다.</em></span></label>
       <div class="field-row">
         <button type="button" class="btn" id="shareDay">이 날짜만 링크 만들기</button>
         <button type="button" class="btn primary" id="shareAll">전체 일정 링크 만들기</button>
@@ -108,26 +108,11 @@
         <label><span>Map ID</span><input name="mapId" placeholder="DEMO_MAP_ID" spellcheck="false"></label>
       </fieldset>
       <fieldset>
-        <legend>NAVITIME · RapidAPI</legend>
-        <p class="quota" id="quotaInfo"></p>
-        <label><span>RapidAPI 키</span><input name="rapidKey" type="password" spellcheck="false" autocomplete="off"></label>
-        <label><span>Host</span><input name="rapidHost" spellcheck="false"></label>
-        <label><span>프록시 주소 <em>CORS가 막힐 때만</em></span><input name="naviBase" placeholder="https://my-proxy.example.workers.dev" spellcheck="false"></label>
-        <div class="field-row">
-          <label><span>경로 우선순위</span>
-            <select name="order">
-              <option value="time_optimized">시간 우선</option>
-              <option value="fare">운임 우선</option>
-              <option value="transit">환승 적은 순</option>
-            </select>
-          </label>
-          <label><span>도보 속도 km/h</span><input name="walkSpeed" type="number" min="3" max="8" step="0.5" placeholder="기본"></label>
-        </div>
-        <label class="check"><input type="checkbox" name="useTransitous"><span>Transitous 시간표로 먼저 찾기 <em>JR·도쿄메트로·도에이·사철·버스를 실제 시간표로 길찾기 (무료, 키 없음, NAVITIME 호출 없음). 운임은 없어서 필요하면 구간의 "NAVITIME 경로도 찾기"로 확인. 출처: Transitous (공개 GTFS 데이터)</em></span></label>
-        <label class="check"><input type="checkbox" name="useOdpt"><span>도에이 시간표로 먼저 찾기 <em>도에이 지하철·도덴·닛포리 도네리 라이너만으로 갈 수 있는 구간은 실제 시간표로 직접 길찾기 (NAVITIME 호출 없음). 출처: 공공교통 오픈데이터센터(ODPT)·도쿄도 교통국, CC BY 4.0</em></span></label>
-        <label class="check"><input type="checkbox" name="useBus"><span>도에이 버스 후보 추가 <em>도쿄 도에이 버스 시간표로 버스 경로를 찾아 후보에 더합니다 (NAVITIME 호출 없음). 지하철·NAVITIME 후보는 그대로 둡니다. 출처: ODPT·도쿄도 교통국, CC BY 4.0</em></span></label>
+        <legend>대중교통</legend>
+        <label class="check"><input type="checkbox" name="useTransitous"><span>Transitous 시간표로 찾기 <em>JR·도쿄메트로·도에이·사철·버스를 실제 시간표로 길찾기 (무료, 키 없음). 같은 경로는 하나로 묶고 출발 열차를 고를 수 있습니다. 운임 정보는 없습니다. 출처: Transitous (공개 GTFS 데이터)</em></span></label>
+        <label class="check"><input type="checkbox" name="useOdpt"><span>Transitous가 안 될 때 도에이 시간표로 찾기 <em>도에이 지하철·도덴·닛포리 도네리 라이너만으로 갈 수 있는 구간. 출처: 공공교통 오픈데이터센터(ODPT)·도쿄도 교통국, CC BY 4.0</em></span></label>
+        <label class="check"><input type="checkbox" name="useBus"><span>버스 후보 보기 <em>끄면 버스가 들어간 경로를 후보에서 뺍니다</em></span></label>
         <label class="check"><input type="checkbox" name="subwayPref"><span>지하철 우선 <em>도에이·도쿄메트로 비중이 큰 후보를 자동 선택 (가장 빠른 경로보다 10분 넘게 느리면 제외)</em></span></label>
-        <label><span>이용하지 않을 수단 <em>마침표로 구분</em></span><input name="unuse" placeholder="superexpress_train.domestic_flight" spellcheck="false"></label>
       </fieldset>
       <fieldset>
         <legend>자동 모드</legend>

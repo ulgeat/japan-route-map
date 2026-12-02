@@ -46,6 +46,9 @@ function headKo(head, hiraHead) {
   return null;
 }
 function structured(name, hira) {
+  // subway exits: "三ノ輪駅 1番出入口" → 1번 출구, "A4出口" → A4 출구
+  const ex = /([A-Za-z]?\d+[a-z]?)\s*番?\s*(出入口|出口|口)$/.exec(name);
+  if (ex && /(出入口|出口|番口)$/.test(name)) return `${ex[1]}${/^[A-Za-z]/.test(ex[1]) ? '' : '번'} 출구`;
   // 浅草六丁目 → 아사쿠사 6초메 (the reading has the number in kana, so the head is read from names.js)
   const m = /^(.+?)([一二三四五六七八九十]+|\d+)丁目$/.exec(name);
   if (m) {

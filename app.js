@@ -1414,6 +1414,30 @@
         this.map.once('load', resolve);
         this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });
       });
+      // Stations: OpenFreeMap's own transit layer looks for class "rail" but the tiles say "railway",
+      // so stations never show. Draw them: a dot from z12, "아사쿠사역 (浅草)" from z13, exits from z17.
+      const vec = Object.entries(this.map.getStyle().sources).find(([, v]) => v.type === 'vector')?.[0];
+      if (vec) {
+        const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['match', ['get', 'subclass'], ['station', 'subway', 'tram_stop'], true, false]];
+        const jaName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
+        this.map.addLayer({ id: 'jrm-station-dot', type: 'circle', source: vec, 'source-layer': 'poi', minzoom: 12, filter: isStation,
+          paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 3, 16, 6], 'circle-color': '#ffffff',
+            'circle-stroke-color': '#1c1d21', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 12, 1.5, 16, 2.5] } });
+        this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 13, filter: isStation,
+          layout: {
+            'text-field': ['case', ['has', 'name:jrm'],
+              ['format', ['case', ['==', ['slice', ['get', 'name:jrm'], ['-', ['length', ['get', 'name:jrm']], 1]], '역'],
+                ['get', 'name:jrm'], ['concat', ['get', 'name:jrm'], '역']], {}, '\n', {}, jaName, { 'font-scale': 0.78 }],
+              ['concat', jaName, '駅']],
+            'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 13.5],
+            'text-anchor': 'top', 'text-offset': [0, 0.6], 'text-max-width': 8, 'symbol-sort-key': ['get', 'rank'],
+          },
+          paint: { 'text-color': '#1c1d21', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+        this.map.addLayer({ id: 'jrm-exits', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 17,
+          filter: ['all', ['==', ['get', 'class'], 'entrance'], ['==', ['get', 'subclass'], 'subway_entrance']],
+          layout: { 'text-field': ['coalesce', ['get', 'name:jrm'], ['get', 'ref'], ['get', 'name']], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5 },
+          paint: { 'text-color': '#1c1d21', 'text-halo-color': '#ffd400', 'text-halo-width': 2.2 } });
+      }
       this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],

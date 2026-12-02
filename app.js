@@ -584,7 +584,7 @@
       if (k) learned[key] = k;
     }
     clearTimeout(learnTimer);
-    learnTimer = setTimeout(() => store(LS_NAMES, learned), 500);
+    learnTimer = setTimeout(() => { store(LS_NAMES, learned); syncMapNames(); }, 500);
   }
 
   // JR East line colours (station signs), for a numbered-feed ride with no named twin in the answer
@@ -1033,9 +1033,16 @@
     return job;
   }
 
+  let toeiNamesLearned = false;
   async function odptRoute(a, b, depMs, { bus = false } = {}) {
     const R = window.JRMOdpt;
     await R.load();
+    // Toei station names come with their romanised form (白山 Hakusan → 하쿠산): learn the ones the
+    // dictionary lacks, once
+    if (!toeiNamesLearned) {
+      toeiNamesLearned = true;
+      for (let i = 0; R.station(i); i++) { const st = R.station(i); if (st.en) learnFromRomaji(`${st.name} ${st.en}`); }
+    }
     const d = new Date(depMs);
     const dateStr = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
     const dayStart = jstMs(dateStr, '00:00');
@@ -1396,6 +1403,47 @@
     nameTimer = setTimeout(runNameLookup, 300);
   }
 
+  // ── shared translator (the Worker's /translate: Gemini or Workers AI, answers kept in KV) ──
+  // Returns { ja: ko } or null when the site has no translator (then it is not asked again).
+  let translatorOff = !CFG.naviProxy;
+  async function translateNames(items) {
+    if (translatorOff || MOCK || !items.length) return null;
+    try {
+      const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/translate`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items }),
+      });
+      if (res.status === 501 || res.status === 404) { translatorOff = true; return null; }
+      if (!res.ok) return null;
+      return (await res.json()).names || {};
+    } catch (e) { console.warn('translator unavailable', e); return null; }
+  }
+  // Map labels the tile worker could not read: translated in batches, then the tiles are redrawn
+  const mapMissing = new Map();
+  let mapMissingTimer = null, mapAsked = 0;
+  const MAP_ASK_MAX = 3000; // per visit
+  function queueMapNames(list) {
+    if (translatorOff) return;
+    for (const x of list) if (!(x.ja in learned) && !mapMissing.has(x.ja)) mapMissing.set(x.ja, x);
+    clearTimeout(mapMissingTimer);
+    mapMissingTimer = setTimeout(flushMapNames, 1500);
+  }
+  async function flushMapNames() {
+    const batch = [...mapMissing.values()].slice(0, 120);
+    if (!batch.length || mapAsked >= MAP_ASK_MAX) return;
+    batch.forEach((x) => mapMissing.delete(x.ja));
+    mapAsked += batch.length;
+    const got = await translateNames(batch);
+    if (!got) return;
+    const fresh = Object.fromEntries(Object.entries(got).filter(([ja, ko]) => ko && learned[ja] !== ko));
+    if (Object.keys(fresh).length) {
+      Object.assign(learned, fresh);
+      store(LS_NAMES, learned);
+      koWorker?.postMessage({ names: fresh });
+      refreshKoTiles();
+    }
+    if (mapMissing.size) mapMissingTimer = setTimeout(flushMapNames, 1500);
+  }
+
   function wikiTitle(ja, kind) {
     if (kind === 'station') {
       const m = /^(.+?)\((.+)\)$/.exec(ja);
@@ -1476,6 +1524,11 @@
       if (!ko) {
         try { ko = await wikiSearchKo(ja, kind); } catch (e) { console.warn('Wikipedia search failed', e); failed = true; }
       }
+      if (!ko) {
+        // the shared translator (Worker /translate, cached for everyone) before spending a Places call
+        const t = await translateNames([{ ja, kind }]);
+        ko = t?.[ja] ? cleanKo(t[ja], kind) : null;
+      }
       if (!ko && kind === 'station' && S.googleKey && !MOCK && !VIEW) {
         try { ko = await placesStationKo(ja, coord); } catch (e) { console.warn('Places name lookup failed', e); }
       }
@@ -1483,6 +1536,7 @@
     }
     store(LS_NAMES, learned);
     scheduleRender();
+    syncMapNames();
     if (nameQueue.size) nameTimer = setTimeout(runNameLookup, 300);
   }
 
@@ -1826,7 +1880,28 @@
   const OFM_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
   // tiles fetched as jrmko://host/path go through the worker, which adds the Korean names
-  let koWorker = null, koSeq = 0;
+  let koWorker = null, koSeq = 0, koSentNames = 0, koRefreshTimer = null;
+  // Names learned after the map loaded (route cards, the translator) reach the map too: the worker gets
+  // them and the Korean tiles are fetched again (from the browser cache, rewritten with the new names).
+  function refreshKoTiles() {
+    clearTimeout(koRefreshTimer);
+    koRefreshTimer = setTimeout(() => {
+      const map = mapView?.map;
+      if (!map?.getStyle) return;
+      for (const [id, src] of Object.entries(map.getStyle().sources || {})) {
+        if (!src.tiles?.some((u) => u.startsWith('jrmko://'))) continue;
+        try { map.getSource(id)?.setTiles?.(src.tiles); } catch (e) { console.warn('tile refresh failed', e); }
+      }
+    }, 800);
+  }
+  function syncMapNames() {
+    if (!koWorker) return;
+    const n = Object.keys(learned).length;
+    if (n === koSentNames) return;
+    koSentNames = n;
+    koWorker.postMessage({ names: learned });
+    refreshKoTiles();
+  }
   const koWait = new Map();
   function koTiles(ml) {
     if (koWorker) return true;
@@ -1834,12 +1909,14 @@
       koWorker = new Worker(`ko-tiles.js?v=${SELF_VERSION || 0}`);
     } catch (e) { console.warn('Korean tile worker unavailable', e); return false; }
     koWorker.onmessage = ({ data }) => {
+      if (data.missing) { queueMapNames(data.missing); return; }
       const w = koWait.get(data.id);
       if (!w) return;
       koWait.delete(data.id);
       if (data.error) w.reject(new Error(data.error)); else w.resolve({ data: data.data });
     };
     koWorker.postMessage({ names: learned });
+    koSentNames = Object.keys(learned).length;
     ml.addProtocol('jrmko', (params, abort) => new Promise((resolve, reject) => {
       const id = ++koSeq;
       koWait.set(id, { resolve, reject });

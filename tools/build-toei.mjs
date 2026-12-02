@@ -6,7 +6,7 @@
 //                                        RailwayFare.json already in <dir>
 //
 // Output shape (indices refer to `stations` / `lines`):
-//   stations: [[nameJa, lat, lng, code, lineIdx], …]
+//   stations: [[nameJa, lat, lng, code, lineIdx, nameEn], …]
 //   lines:    [{ id, name, code, color }, …]
 //   patterns: [{ line, stops: [stationIdx…], trips: { wk|sa|ho|sh: [[t0, t1, …, destIdx], …] } }]
 //             t = minutes after 00:00 of the service day (may exceed 1440 after midnight)
@@ -50,6 +50,7 @@ for (const s of stationsRaw) {
     Math.round(s['geo:long'] * 1e6) / 1e6,
     s['odpt:stationCode'] || '',
     lineIdx.get(s['odpt:railway']) ?? -1,
+    s['odpt:stationTitle']?.en || '', // the romanised name: the app reads it in Hangul (白山 Hakusan → 하쿠산)
   ]);
 }
 

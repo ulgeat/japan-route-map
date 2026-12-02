@@ -201,6 +201,8 @@ window.JRMNames = (() => {
       if (ch === 'ン') { out = addFinal(out, 4, 'ㄴ'); i++; continue; }
       if (ch === 'ー') { i++; continue; }
       if (ch === 'ウ' && i > 0 && LONG_U.has(lastVowel(out))) { i++; continue; }
+      // おお / とお are one long o, not written twice (大通 おおどおり → 오도리, 大阪 → 오사카)
+      if (ch === 'オ' && i > 0 && (lastVowel(out) === 8 || lastVowel(out) === 12)) { i++; continue; }
       let v = COMBO[s.slice(i, i + 2)], len = 2;
       if (!v) { v = KANA[ch]; len = 1; }
       if (!v) return null;

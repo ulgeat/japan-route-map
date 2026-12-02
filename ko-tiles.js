@@ -2,8 +2,9 @@
 // Web worker for the OpenFreeMap fallback map: rewrites each vector tile so labels can be shown in
 // Korean. For every feature with a Japanese `name` it adds `name:jrm` = its Korean name, taking the
 // Korean from, in order: the tile's own name:ko, names.js (dictionary + kana rules), the tile's
-// hiragana reading (name:ja-Hira), a known ending ("…病院" → "… 병원"). Features it can't read keep
-// the Japanese only. The tile is edited at the protobuf level (Mapbox Vector Tile 2.1): unchanged
+// hiragana reading (name:ja-Hira), a known ending ("…病院" → "… 병원"), the romanised reading
+// (name:ja_rm, name:latin: "Kotobuki 4-chome" → 고토부키 4초메), names the page translated later.
+// Names it still can't read are reported to the page ({ missing }) so it can have them translated. The tile is edited at the protobuf level (Mapbox Vector Tile 2.1): unchanged
 // fields are copied byte for byte, features get one extra tag pair.
 self.window = self;
 importScripts(`names.js${self.location?.search || ''}`); // same version as this worker
@@ -76,10 +77,56 @@ const ENDINGS = [
   ['区役所', '구청'], ['銀行', '은행'], ['商店街', '상점가'], ['通り', '도리'], ['橋', '바시'], ['駅前', '역 앞'], ['駅', '역'], ['ホテル', '호텔'],
 ];
 const WHOLE = { 駐車場: '주차장', 駐輪場: '자전거 주차장', 公衆トイレ: '공중화장실', トイレ: '화장실', コンビニ: '편의점', 交番: '파출소' };
+// Romanised reading → Korean, word by word: "Minami-3-jo-Higashi 3-chome" → 미나미 3조 히가시 3초메,
+// "Ueno Park" → 우에노 공원. Anything that isn't Hepburn (an English description such as "Main hall
+// of the Imperial Domicile") fails as a whole, so no half-read label is made.
+// several-word generic names first ("Elementary School" → 초등학교)
+const EN_PHRASES = [[/junior high school/gi, '중학교'], [/elementary school/gi, '초등학교'], [/high school/gi, '고등학교'],
+  [/memorial hospital/gi, '기념병원'], [/general hospital/gi, '종합병원'], [/post office/gi, '우체국'], [/police box/gi, '파출소'],
+  [/city hall/gi, '시청'], [/ward office/gi, '구청'], [/bus terminal/gi, '버스 터미널'], [/bus stop/gi, '버스 정류장']];
+const EN_WORDS = { kindergarten: '유치원', nursery: '어린이집', school: '학교', university: '대학교', college: '대학', clinic: '의원', library: '도서관',
+  museum: '박물관', station: '역', park: '공원', garden: '정원', gardens: '정원', shrine: '신사', temple: '절', bridge: '다리',
+  river: '강', pond: '연못', hospital: '병원', exit: '출구', entrance: '입구', gate: '문', line: '선', tower: '타워' };
+function latinKo(latin) {
+  const t = String(latin || '').normalize('NFC').trim();
+  if (!t || /[^A-Za-z0-9À-ɏ\s\-'.]/.test(t)) return null;
+  const out = [];
+  let x = t;
+  for (const [re, ko] of EN_PHRASES) x = x.replace(re, ` ${ko} `);
+  const words = x.trim().split(/\s+/);
+  for (let w = 0; w < words.length; w++) {
+    const word = words[w], lower = word.toLowerCase().replace(/\.$/, '');
+    if (/^[가-힣]+$/.test(word)) { if (!out.length) return null; out.push(word); continue; }
+    if (EN_WORDS[lower] != null) {
+      const prev = out.at(-1) || '';
+      // "Sensō-ji Temple", "Meiji Jingū Shrine": the reading already says temple / shrine
+      if ((lower === 'temple' && /(지|데라|인)$/.test(prev)) || (lower === 'shrine' && /(진자|구|진구|샤)$/.test(prev))) continue;
+      if (!out.length) return null; // "Station Hotel …": English, not a reading
+      out.push(EN_WORDS[lower]);
+      continue;
+    }
+    const parts = word.split('-').filter(Boolean);
+    let piece = '';
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i], pl = p.toLowerCase();
+      if (/^\d+$/.test(p)) { piece += `${piece ? ' ' : ''}${p}`; continue; }
+      if (/^ch[oō]me$/.test(pl) && /\d$/.test(piece)) { piece += '초메'; continue; }
+      if (/^j[oō]$/.test(pl) && /\d$/.test(piece)) { piece += '조'; continue; }
+      if (/^(ji|dera|in|gu|jing[uū]|jinja)$/.test(pl) && piece && !/\d$/.test(piece)) { const k = N.romajiKo(pl); if (!k) return null; piece += k; continue; }
+      const k = N.romajiKo(p);
+      if (!k) return null;
+      piece += `${piece ? ' ' : ''}${k}`;
+    }
+    if (piece) out.push(piece);
+  }
+  const ko = out.join(' ').replace(/\s+/g, ' ').trim();
+  return ko && /[가-힣]/.test(ko) ? ko : null;
+}
 const isJa = (s) => N.hasJapanese(s);
 const plain = (s) => { const k = N.ko(s, learned); return k && !isJa(k) ? k : null; };
-function koFor(name, ko, hira) {
+function koFor(name, ko, hira, latin) {
   if (ko && !isJa(ko)) return ko;
+  if (learned[name]) return learned[name];
   if (WHOLE[name]) return WHOLE[name];
   const st = structured(name, hira);
   if (st) return st;
@@ -91,8 +138,15 @@ function koFor(name, ko, hira) {
     const head = plain(name.slice(0, -ja.length));
     if (head) return `${head} ${kor}`;
   }
+  // the romanised reading, for a name whose Japanese is all kanji (except katakana loanwords, where
+  // the "romanisation" is usually the English word)
+  if (latin && !/[ァ-ヺー]{2,}/.test(name)) { const l = latinKo(latin); if (l) return /駅$/.test(name) && !/역$/.test(l) ? `${l}역` : l; }
   return null;
 }
+// names no rule could read, reported once each to the page (layer:class gives the kind)
+const reported = new Set();
+let missing = [];
+const REPORT_LAYERS = /^(poi|place|park|water_name|transportation_name|aerodrome_label|mountain_peak)$/;
 
 // ── protobuf ──
 function readVarint(buf, pos) {
@@ -127,7 +181,9 @@ const dec = new TextDecoder(), enc = new TextEncoder();
 function rewriteLayer(buf, from, to) {
   const fs = fields(buf, from, to);
   const keys = [], values = [];
+  let layerName = '';
   for (const f of fs) {
+    if (f.field === 1) layerName = dec.decode(buf.subarray(f.dataStart, f.dataEnd));
     if (f.field === 3) keys.push(dec.decode(buf.subarray(f.dataStart, f.dataEnd)));
     if (f.field === 4) {
       const vf = fields(buf, f.dataStart, f.dataEnd).find((x) => x.field === 1);
@@ -137,6 +193,7 @@ function rewriteLayer(buf, from, to) {
   const kName = keys.indexOf('name');
   if (kName < 0) return null;
   const kKo = keys.indexOf('name:ko'), kHira = keys.indexOf('name:ja-Hira');
+  const kRm = keys.indexOf('name:ja_rm'), kLatin = keys.indexOf('name:latin'), kClass = keys.indexOf('class');
   const kNew = keys.length; // index of the key we add
   const newValues = [], newValueIdx = new Map();
   const w = new Writer();
@@ -147,13 +204,21 @@ function rewriteLayer(buf, from, to) {
     const tf = ff.find((x) => x.field === 2);
     const tags = [];
     if (tf) { const p = { i: tf.dataStart }; while (p.i < tf.dataEnd) tags.push(readVarint(buf, p)); }
-    let name = null, ko = null, hira = null;
+    let name = null, ko = null, hira = null, rm = null, latin = null, cls = '';
     for (let i = 0; i + 1 < tags.length; i += 2) {
       if (tags[i] === kName) name = values[tags[i + 1]];
       else if (tags[i] === kKo) ko = values[tags[i + 1]];
       else if (tags[i] === kHira) hira = values[tags[i + 1]];
+      else if (tags[i] === kRm) rm = values[tags[i + 1]];
+      else if (tags[i] === kLatin) latin = values[tags[i + 1]];
+      else if (tags[i] === kClass) cls = values[tags[i + 1]] || '';
     }
-    const k = name && isJa(name) ? koFor(name.normalize('NFKC'), ko, hira) : null;
+    const ja = name && isJa(name) ? name.normalize('NFKC') : null;
+    const k = ja ? koFor(ja, ko, hira, rm || latin) : null;
+    if (ja && !k && layerName && REPORT_LAYERS.test(layerName) && !reported.has(ja) && ja.length <= 40) {
+      reported.add(ja);
+      missing.push({ ja, kind: `${layerName}${cls ? `:${cls}` : ''}` });
+    }
     if (!k || k === name) { w.bytes(buf.subarray(f.start, f.end)); continue; }
     const label = k;
     if (!newValueIdx.has(label)) { newValueIdx.set(label, values.length + newValues.length); newValues.push(label); }
@@ -186,13 +251,14 @@ function rewriteTile(u8) {
 
 self.onmessage = async (e) => {
   const { id, url, names } = e.data;
-  if (names) { learned = names; return; }
+  if (names) { learned = { ...learned, ...names }; return; }
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${res.status}`);
     let u8 = new Uint8Array(await res.arrayBuffer());
     try { u8 = rewriteTile(u8); } catch (err) { /* keep the original tile */ }
     self.postMessage({ id, data: u8.buffer }, [u8.buffer]);
+    if (missing.length) { self.postMessage({ missing }); missing = []; }
   } catch (err) {
     self.postMessage({ id, error: String(err.message || err) });
   }

@@ -22,7 +22,7 @@ window.JRMOdpt = (() => {
   const walkMin = (m) => Math.max(1, Math.ceil((m * DETOUR) / WALK_M_PER_MIN));
 
   function prepare(raw, bus) {
-    const stations = raw.stations.map(([name, lat, lng, code, line]) => ({ name, lat, lng, code, line }));
+    const stations = raw.stations.map(([name, lat, lng, code, line, en]) => ({ name, lat, lng, code, line, en: en || null }));
     const lines = raw.lines.slice();
     const patterns = raw.patterns.slice();
     const busCals = [];

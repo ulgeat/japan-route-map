@@ -711,6 +711,8 @@
         line: walk ? '도보' : t.name || s.line_name || '',
         company: t.company?.name || '', color, dest,
         from: ptName(p), to: ptName(n), gateway: n?.gateway || '',
+        // walking out of a station: the exit to take ("14番口"); gateway above is the entrance walked to
+        exit: walk ? p?.gateway || '' : '',
         fromCoord: p?.coord ? [p.coord.lat, p.coord.lon] : null, toCoord: n?.coord ? [n.coord.lat, n.coord.lon] : null,
         // station numbering as on the signs: { s: 'G', n: '19' }
         fromNo: stationNo(p?.numbering?.departure), toNo: stationNo(n?.numbering?.arrival),
@@ -1020,6 +1022,12 @@
     if (!ja) return null;
     const ko = N.gateKo(ja, learned);
     return ko ? h('span', null, ko, h('span', { class: 'ja' }, ` (${jaShow(ja)})`)) : h('span', null, jaShow(ja));
+  }
+  // "14번 출구로 나가기 (14番口)", styled like the yellow exit signs in Japanese stations
+  function exitChip(ja) {
+    const ko = N.gateKo(ja, learned);
+    return h('span', { class: 'exit-chip', title: '이 출구로 나가세요' },
+      `${ko || jaShow(ja)}로 나가기`, ko && h('span', { class: 'ja' }, ` (${jaShow(ja)})`));
   }
   function wayJk(dest) {
     if (!dest) return null;
@@ -1773,7 +1781,8 @@
       const where = s.to || s.gateway;
       return legLine('step is-walk', h('div', { class: 't-ride' }, time, modeIcon('walk')), railPiece('walk'),
         h('div', { class: 'ride-text' },
-          h('div', { class: 'step-title' }, `도보 ${fmtDuration(s.min ?? 0)}`),
+          h('div', { class: 'step-title' }, `도보 ${fmtDuration(s.min ?? 0)}`,
+            s.exit && exitChip(s.exit)),
           (s.distanceM > 0 || where) && h('div', { class: 'step-sub' },
             s.distanceM > 0 && fmtDist(s.distanceM),
             s.to && h('span', null, s.distanceM > 0 ? ' → ' : '→ ', jk(s.to, 'station', s.toCoord)),

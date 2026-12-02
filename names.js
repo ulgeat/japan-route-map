@@ -66,7 +66,7 @@ window.JRMNames = (() => {
     '山手': '야마노테', '中央': '주오', '中目黒': '나카메구로', '中延': '나카노부', '中井': '나카이', '中板橋': '나카이타바시', '中野坂上': '나카노사카우에', '総武': '소부', '京浜東北': '게이힌토호쿠', '埼京': '사이쿄',
     '湘南新宿': '쇼난신주쿠', '上野東京': '우에노도쿄', '東海道': '도카이도', '横須賀': '요코스카',
     '常磐': '조반', '京葉': '게이요', '武蔵野': '무사시노', '南武': '난부', '青梅': '오메', '五日市': '이쓰카이치',
-    '丸ノ内': '마루노우치', '丸の内': '마루노우치', '東西': '도자이', '千代田': '지요다', '南北': '난보쿠',
+    '丸ノ内': '마루노우치', '丸の内': '마루노우치', '八重洲': '야에스', 'ハチ公': '하치코', '日本橋': '니혼바시', '東西': '도자이', '千代田': '지요다', '南北': '난보쿠',
     '副都心': '후쿠토신', '大江戸': '오에도', '御堂筋': '미도스지', '四つ橋': '요쓰바시', '堺筋': '사카이스지',
     '長堀鶴見緑地': '나가호리쓰루미료쿠치', '千日前': '센니치마에', '今里筋': '이마자토스지',
     '東北': '도호쿠', '上越': '조에쓰', '北陸': '호쿠리쿠', '山陽': '산요', '九州': '규슈', '北海道': '홋카이도',
@@ -268,7 +268,21 @@ window.JRMNames = (() => {
     if (EXACT[s]) return EXACT[s];
     const m = /^([A-Za-z]*)(\d*)([A-Za-z]?)番?(?:出入|出)?口$/.exec(s);
     if (m && (m[1] || m[2])) return m[1] ? `${m[1]}${m[2]}${m[3]} 출구` : `${m[2]}${m[3]}번 출구`;
-    if (s.endsWith('口')) { const base = ko(s.slice(0, -1), learned); return base ? `${base} 출구` : null; }
+    if (s.endsWith('口')) {
+      // place + direction first: "八重洲中央口" → 야에스 중앙 출구, "丸の内南口" → 마루노우치 남쪽 출구
+      // (the whole name through the kana rules would give "마루노우치주오")
+      let rest = s.slice(0, -1);
+      const dirs = [];
+      for (let m; (m = /(中央|北|南|東|西)$/.exec(rest)) && m.index > 0; rest = rest.slice(0, m.index)) dirs.unshift(m[1]);
+      if (dirs.length) {
+        const place = ko(rest, learned);
+        const DIR = { 中央: '중앙', 北: '북', 南: '남', 東: '동', 西: '서' };
+        const dir = dirs.length === 1 && dirs[0] !== '中央' ? `${DIR[dirs[0]]}쪽` : dirs.map((x) => DIR[x]).join(' ');
+        if (place) return `${place} ${dir} 출구`;
+      }
+      const base = ko(s.slice(0, -1), learned);
+      return base ? `${base} 출구` : null;
+    }
     if (s.endsWith('改札')) { const base = ko(s.slice(0, -2), learned); return base ? `${base} 개찰구` : null; }
     return ko(s, learned);
   }

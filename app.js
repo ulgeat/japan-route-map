@@ -2394,9 +2394,10 @@
       }
       this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
-      // route lines go over the map and its labels, but under the station marks and names (and exits),
-      // so a station on the route stays readable
-      const under = ['jrm-station-tiles', 'jrm-station-label'].find((id) => this.map.getLayer(id));
+      // route lines go over the roads and buildings but under every label: road numbers, place and shop
+      // names, building notes, station names and marks (the first symbol layer of the style)
+      const under = this.map.getStyle().layers.find((l) => l.type === 'symbol')?.id
+        || ['jrm-station-tiles', 'jrm-station-label'].find((id) => this.map.getLayer(id));
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } }, under);
       this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],

@@ -2500,6 +2500,16 @@
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
           'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
+      // one leg picked on the route card, drawn again on top: wider, with a soft glow of its colour (routeStyle)
+      const none = ['==', ['get', 'leg'], '\u0000'];
+      this.map.addLayer({ id: 'jrm-hl-glow', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(22), 'line-blur': lw(8), 'line-opacity': 0.35 } }, under);
+      this.map.addLayer({ id: 'jrm-hl-casing', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(14) } }, under);
+      this.map.addLayer({ id: 'jrm-hl-solid', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(9) } }, under);
+      this.map.addLayer({ id: 'jrm-hl-dots', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(8), 'line-dasharray': [0, 2] } }, under);
       for (const id of earlyLabels) this.map.moveLayer(id, under); // labels above the lines (and buildings)
       // a whole line shown from a station card or the search (showLine): over the route, under the labels
       this.map.addSource('jrm-line', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -2514,13 +2524,18 @@
       if (this.model) this.draw(this.model);
       if (this.lineModel) this.showLine(this.lineModel);
     }
-    // the route's opacity: everything (none chosen), one leg of the day (highlight), or all faint (a line shown)
-    routeOpacity() {
-      if (!this.map?.getLayer('jrm-solid')) return;
-      const hl = this.model?.highlight, faint = this.lineModel ? 0.25 : null;
-      const op = faint != null ? faint : hl ? ['case', ['==', ['get', 'leg'], hl], 1, 0.22] : 1;
-      for (const id of ['jrm-casing', 'jrm-solid', 'jrm-dots']) this.map.setPaintProperty(id, 'line-opacity',
-        id === 'jrm-dots' && op === 1 ? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] : op);
+    // the leg picked on the route card drawn bold on top (the rest as it is); the route faint while a line is shown
+    routeStyle() {
+      if (!this.map?.getLayer('jrm-hl-solid')) return;
+      const hl = this.model?.highlight || '\u0000', leg = ['==', ['get', 'leg'], hl], solid = ['==', ['get', 'style'], 'solid'];
+      this.map.setFilter('jrm-hl-glow', leg);
+      this.map.setFilter('jrm-hl-casing', ['all', leg, solid]);
+      this.map.setFilter('jrm-hl-solid', ['all', leg, solid]);
+      this.map.setFilter('jrm-hl-dots', ['all', leg, ['!', solid]]);
+      const faint = this.lineModel ? 0.25 : null;
+      for (const id of ['jrm-casing', 'jrm-solid', 'jrm-hl-casing', 'jrm-hl-solid', 'jrm-hl-dots']) this.map.setPaintProperty(id, 'line-opacity', faint ?? 1);
+      this.map.setPaintProperty('jrm-hl-glow', 'line-opacity', faint != null ? 0 : 0.35);
+      this.map.setPaintProperty('jrm-dots', 'line-opacity', faint ?? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1]);
     }
     // { lines: [[[lat, lng]…]…], stops: [[lat, lng]…], color } or null: draw it and fit the map to it
     showLine(model) {
@@ -2531,7 +2546,7 @@
         ...model.stops.map(([a, b]) => ({ type: 'Feature', properties: { color: model.color }, geometry: { type: 'Point', coordinates: [b, a] } })),
       ] : [];
       this.map.getSource('jrm-line').setData({ type: 'FeatureCollection', features });
-      this.routeOpacity();
+      this.routeStyle();
       if (!model) return;
       const pts = [...model.lines.flat(), ...model.stops];
       if (!pts.length) return;
@@ -2560,7 +2575,7 @@
         type: 'Feature', properties: { color: p.color, style: p.style || 'solid', leg: p.leg || '' },
         geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
       })) });
-      this.routeOpacity();
+      this.routeStyle();
       pinGroups(model.stops).forEach((m) => {
         const el = pinEl(m.label);
         pinTipStops = model.stops;
@@ -2649,22 +2664,23 @@
       const step = 48;
       for (let x = (ox % step + step) % step; x < W; x += step) svg.append(mk('line', { class: 'grid', x1: x, y1: 0, x2: x, y2: H }));
       for (let y = (oy % step + step) % step; y < H; y += step) svg.append(mk('line', { class: 'grid', x1: 0, y1: y, x2: W, y2: y }));
-      const layer = (filter) => model.paths.filter(filter).forEach((p) => {
+      // (bold: the leg picked on the route card, drawn again on top, wider)
+      const layer = (filter, bold = false) => model.paths.filter(filter).forEach((p) => {
         const d = p.coords.map(([la, lo]) => `${X(lo).toFixed(1)},${Y(la).toFixed(1)}`).join(' ');
-        const dim = model.highlight && p.leg !== model.highlight ? 0.22 : 1; // one leg picked on the route card
         if (p.style === 'solid') {
-          svg.append(mk('polyline', { points: d, fill: 'none', stroke: '#fff', 'stroke-width': 9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: dim }));
-          svg.append(mk('polyline', { points: d, fill: 'none', stroke: p.color, 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: dim }));
+          svg.append(mk('polyline', { points: d, fill: 'none', stroke: '#fff', 'stroke-width': bold ? 14 : 9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+          svg.append(mk('polyline', { points: d, fill: 'none', stroke: p.color, 'stroke-width': bold ? 9 : 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
         } else {
           const faint = p.style === 'faint';
           svg.append(mk('polyline', {
-            points: d, fill: 'none', stroke: p.color, 'stroke-width': faint ? 3.5 : 5.5, 'stroke-linecap': 'round',
-            'stroke-dasharray': faint ? '0 8' : '0 10', opacity: (faint ? 0.8 : 1) * dim,
+            points: d, fill: 'none', stroke: p.color, 'stroke-width': bold ? 8 : faint ? 3.5 : 5.5, 'stroke-linecap': 'round',
+            'stroke-dasharray': faint ? '0 8' : bold ? '0 14' : '0 10', opacity: faint ? 0.8 : 1,
           }));
         }
       });
       layer((p) => p.style !== 'solid');
       layer((p) => p.style === 'solid');
+      if (model.highlight) layer((p) => p.leg === model.highlight, true);
       pinGroups(model.stops).forEach((m) => {
         const g = mk('g', { class: 'pin-g', tabindex: 0 });
         const x = X(m.lng), y = Y(m.lat);
@@ -3801,6 +3817,7 @@
         // a ride: click to show only this leg on the map (again, or Esc, to show the whole day)
         if (s.kind === 'rail' && row) {
           row.classList.add('hl-able');
+          if (s.color) row.style.setProperty('--ride', s.color); // the outline when picked
           row.title = highlightLeg === leg.key ? '다시 누르면 하루 전체 경로' : '이 구간만 지도에서 보기';
           row.addEventListener('click', (e) => { if (!e.target.closest('button, a, select, input, summary')) toggleHighlight(leg.key); });
         }
@@ -3818,10 +3835,10 @@
       lines.push(legLine('step', null, railPiece('loading'), h('span', { class: 'loading-text' }, '경로 찾는 중…')));
     }
 
-    const hl = highlightLeg ? (highlightLeg === leg.key ? ' is-hl' : ' is-dim') : '';
+    const hl = highlightLeg === leg.key ? ' is-hl' : '';
     return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}${hl}` }, lines);
   }
-  // one leg of the day picked on the route card: only it stays bold on the map (renderMap / routeOpacity)
+  // one leg of the day picked on the route card: drawn bolder on the map, marked in the list (renderMap / routeStyle)
   let highlightLeg = null;
   function toggleHighlight(key) {
     highlightLeg = highlightLeg === key ? null : key;

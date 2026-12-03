@@ -777,6 +777,41 @@
     }
   }
 
+  // the nearest station in the station data within NEAR_STATION_M, or null
+  const NEAR_STATION_M = 1500;
+  function nearStation(p) {
+    let best = null, bestD = NEAR_STATION_M;
+    for (const st of stationsData?.stations || []) {
+      const d = haversine(p, { lat: st[3], lng: st[4] });
+      if (d < bestD) { best = st; bestD = d; }
+    }
+    return best;
+  }
+  // An itinerary planned from/to a nearby station (see fetchTransitous): its first/last walk now starts
+  // at a / ends at b, a straight line timed like the other made-up walks (walkMinFor)
+  function walkFromPoints(it, a, b) {
+    const pt = (p) => ({ lat: p.lat, lng: p.lon });
+    const walkLeg = (from, to, t0, t1) => ({ mode: 'WALK', from, to, startTime: new Date(t0).toISOString(), endTime: new Date(t1).toISOString(),
+      duration: Math.round((t1 - t0) / 1000), distance: Math.round(haversine(pt(from), pt(to)) * 1.3), legGeometry: null });
+    if (!it.legs?.length) return;
+    if (a) {
+      const start = { lat: a.lat, lon: a.lng, name: 'START' };
+      const first = it.legs[0], reach = first.mode === 'WALK' ? first.to : first.from;
+      const t1 = Date.parse(first.mode === 'WALK' ? first.endTime : first.startTime);
+      const w = walkLeg(start, { ...reach }, t1 - walkMinFor(haversine(a, pt(reach))) * MIN, t1);
+      it.legs.splice(0, first.mode === 'WALK' ? 1 : 0, w);
+      it.startTime = w.startTime;
+    }
+    if (b) {
+      const end = { lat: b.lat, lon: b.lng, name: 'END' };
+      const last = it.legs.at(-1), from = last.mode === 'WALK' ? last.from : last.to;
+      const t0 = Date.parse(last.mode === 'WALK' ? last.startTime : last.endTime);
+      const w = walkLeg({ ...from }, end, t0, t0 + walkMinFor(haversine(b, pt(from))) * MIN);
+      it.legs.splice(it.legs.length - (last.mode === 'WALK' ? 1 : 0), last.mode === 'WALK' ? 1 : 0, w);
+      it.endTime = w.endTime;
+    }
+  }
+
   function normalizeTransitous(it, a, b, depMs) {
     const steps = [], paths = [];
     it.legs.forEach((l) => {
@@ -926,16 +961,29 @@
   }
   const PLAN_PARAMS = { numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK' };
   async function fetchTransitous(a, b, depMs) {
-    const plan = (extra = {}) => fetchJson(`${TRANSITOUS}?${new URLSearchParams({
-      fromPlace: `${a.lat},${a.lng}`, toPlace: `${b.lat},${b.lng}`, time: new Date(depMs - JST).toISOString(), ...PLAN_PARAMS, ...extra,
+    const plan = (extra = {}, from = a, to = b, dep = depMs) => fetchJson(`${TRANSITOUS}?${new URLSearchParams({
+      fromPlace: `${from.lat},${from.lng}`, toPlace: `${to.lat},${to.lng}`, time: new Date(dep - JST).toISOString(), ...PLAN_PARAMS, ...extra,
     })}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
+    const hasRide = (j) => j.itineraries?.some((it) => it.legs?.some((l) => l.mode !== 'WALK'));
     await loadStations();
     let json = await plan();
     // nothing within the default 15-minute walk at either end (교토역 → 기요미즈데라): allow longer walks
-    if (!json.itineraries?.some((it) => it.legs?.some((l) => l.mode !== 'WALK'))) {
-      json = await plan({ maxPreTransitTime: '2700', maxPostTransitTime: '2700' });
+    const LONG_WALKS = { maxPreTransitTime: '2700', maxPostTransitTime: '2700' };
+    if (!hasRide(json)) json = await plan(LONG_WALKS);
+    // Still nothing: a point Transitous cannot join to its streets (Google's 간사이 국제공항 is inside the
+    // terminal; 100 m away it finds the trains). Plan from the nearest station instead and walk the
+    // rest in a straight line (OSM foot routing detours there too).
+    let movedA = null, movedB = null;
+    if (!hasRide(json)) {
+      const sa = nearStation(a), sb = nearStation(b);
+      if ((sa || sb) && sa !== sb) {
+        const from = sa ? { lat: sa[3], lng: sa[4] } : a, to = sb ? { lat: sb[3], lng: sb[4] } : b;
+        const j2 = await plan(LONG_WALKS, from, to, depMs + (sa ? walkMinFor(haversine(a, from)) * MIN : 0));
+        if (hasRide(j2)) { json = j2; movedA = !!sa; movedB = !!sb; }
+      }
     }
     utcToWall(json);
+    if (movedA || movedB) for (const it of json.itineraries || []) walkFromPoints(it, movedA && a, movedB && b);
     const seen = new Set();
     let options = [];
     transitRefs = collectRefs(json);
@@ -1370,15 +1418,26 @@
       return (hits.length ? hits : places).map((p) => ({ name: p.name, address: p.address, lat: p.lat, lng: p.lng, placeId: p.id }));
     }
     if (!S.googleKey) throw new Error('장소 검색에는 Google 키가 필요합니다. "이름 @ 위도,경도"로 직접 추가할 수도 있습니다.');
+    let places = await searchGoogle(q);
+    // as in autocomplete: "난바역" finds only the district 난바, so stations are asked for and added after
+    if (wantsStation(q) && !places.some((p) => isRailStation(p.types))) {
+      const seen = new Set(places.map((p) => p.placeId));
+      try {
+        places = places.concat((await searchGoogle(q, 'transit_station')).filter((p) => !seen.has(p.placeId) && isRailStation(p.types)));
+      } catch (e) { console.warn('station search failed', e); }
+    }
+    return places;
+  }
+  async function searchGoogle(q, includedType) {
     const center = mapView?.center?.() || { lat: 35.68, lng: 139.76 };
     try {
       await loadGoogleMaps();
       const { Place } = await google.maps.importLibrary('places');
       const { places } = await Place.searchByText({
-        textQuery: q, fields: ['id', 'displayName', 'formattedAddress', 'location'],
-        language: 'ko', region: 'jp', maxResultCount: 8, locationBias: center,
+        textQuery: q, fields: ['id', 'displayName', 'formattedAddress', 'location', 'types'],
+        language: 'ko', region: 'jp', maxResultCount: 8, locationBias: center, ...(includedType ? { includedType } : {}),
       });
-      return places.map((p) => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), placeId: p.id }));
+      return places.map((p) => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), placeId: p.id, types: p.types }));
     } catch (e) {
       console.warn('Place.searchByText failed, falling back to REST', e);
       const json = await fetchJson('https://places.googleapis.com/v1/places:searchText', {
@@ -1386,16 +1445,17 @@
         headers: {
           'Content-Type': 'application/json',
           'X-Goog-Api-Key': S.googleKey,
-          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location',
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.types',
         },
         body: JSON.stringify({
           textQuery: q, languageCode: 'ko', regionCode: 'JP', maxResultCount: 8,
           locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } },
+          ...(includedType ? { includedType } : {}),
         }),
       }, 'Places API');
       return (json.places || []).map((p) => ({
         name: p.displayName?.text || '', address: p.formattedAddress || '',
-        lat: p.location.latitude, lng: p.location.longitude, placeId: p.id,
+        lat: p.location.latitude, lng: p.location.longitude, placeId: p.id, types: p.types,
       }));
     }
   }
@@ -3296,7 +3356,7 @@
       if (!results.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
       setSearchMsg(MOCK ? '목업 장소 목록입니다.' : '');
       suggestSeq++; // a late suggestion response must not replace these results
-      showList(null, results.map((p) => ({ name: p.name, address: p.address, icon: 'pin', pick: () => showPlace(p) })));
+      showList(null, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p) })));
     } catch (err) {
       console.warn(err);
       setSearchMsg(err.message || String(err), true);
@@ -3377,21 +3437,37 @@
     }
     acSession = acSession || (crypto.randomUUID?.() || uid('ac'));
     const center = mapView?.center?.() || { lat: 35.68, lng: 139.76 };
-    const json = await fetchJson('https://places.googleapis.com/v1/places:autocomplete', {
+    const ask = (extra) => fetchJson('https://places.googleapis.com/v1/places:autocomplete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': S.googleKey },
       body: JSON.stringify({
         input: q, languageCode: 'ko', regionCode: 'JP', sessionToken: acSession,
-        locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } },
+        locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } }, ...extra,
       }),
-    }, 'Places Autocomplete');
-    return (json.suggestions || []).map((x) => x.placePrediction).filter(Boolean).map((pp) => ({
-      name: pp.structuredFormat?.mainText?.text || pp.text?.text || '',
+    }, 'Places Autocomplete').then((json) => (json.suggestions || []).map((x) => x.placePrediction).filter(Boolean));
+    let preds = await ask();
+    // Google's Korean station names have no 역 ("난바"), so "난바역" can list only "…난바점" shops: when
+    // the plain list has no station, ask again for stations only and add them after Google's list
+    // (the plain list is kept as is, "우에노역" finds 우에노 there while the station-only one misses it)
+    if (wantsStation(q) && !preds.some((pp) => isRailStation(pp.types))) {
+      const seen = new Set(preds.map((pp) => pp.placeId));
+      try {
+        preds = preds.concat((await ask({ includedPrimaryTypes: RAIL_TYPES })).filter((pp) => !seen.has(pp.placeId)).slice(0, 3));
+      } catch (e) { console.warn('station suggestions failed', e); }
+    }
+    return preds.map((pp) => ({
+      name: stationLabel(pp.structuredFormat?.mainText?.text || pp.text?.text || '', pp.types),
       address: pp.structuredFormat?.secondaryText?.text || '',
       icon: 'pin',
       pick: () => pickPrediction(pp),
     }));
   }
+  // what was typed asks for a station ("난바역", "なんば駅", "Namba Station")
+  const wantsStation = (q) => /(역|駅|station)\s*$/i.test(q);
+  const RAIL_TYPES = ['train_station', 'subway_station', 'light_rail_station'];
+  const isRailStation = (types) => (types || []).some((t) => RAIL_TYPES.includes(t)) && !(types || []).includes('bus_stop');
+  // list label only: a station Google names without 역 reads as a district ("난바"), so 역 is added
+  const stationLabel = (name, types) => (name && isRailStation(types) && !/(역|駅|station)\s*$/i.test(name) ? `${name}역` : name);
 
   // a suggestion carries no coordinates: fetch the place (this ends the autocomplete session), then show it
   async function pickPrediction(pp) {

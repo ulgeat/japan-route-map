@@ -329,3 +329,9 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - **사용자가 할 일(대기 중)**: Cloudflare Worker(jrm-navitime)에 `worker/navitime-proxy.js`를 다시 붙여 배포하고, `GEMINI_API_KEY` 비밀값(aistudio.google.com) 또는 Workers AI 바인딩(`AI`)을 추가해야 지도 라벨 번역(`/translate`)이 켜진다. 설정했다고 하면 실제 번역이 KV에 쌓이는지 확인할 것.
 - 간사이 공항 → 난바 파크스 "경로 없음"은 v122 코드로는 재현되지 않았다(여러 날짜·시각 모두 4~5개 후보). 가장 유력한 원인은 v117~v120의 새로고침 재조회 버그로 Transitous 요청이 몰린 것. 다시 생기면 그 구간 카드의 오류 문구와 장소 좌표를 받아 재현할 것. 간사이 공항을 Google 장소로 고르면 섬 가운데 좌표라 역까지 30분 넘게 걷는 경로가 나온다(개선 여지).
 - 감사 자료: `C:\Users\chris\japan-route-map-audit` (보고서 2개 + `.audit/` 저장 응답). 재현 스크립트 복사본은 세션 임시 폴더에 있었으므로 새 세션에서는 `.audit/harness.mjs`의 root를 실제 저장소로 바꿔 쓰면 된다.
+
+## v123
+
+- 역 검색: Google의 한국어 역 이름에는 "역"이 없다(難波駅 → "난바", 新宿駅 → "신주쿠"). 그래서 "난바역" 자동완성은 "…난바점" 가게만 준다. 검색어가 역/駅/station으로 끝나고 결과에 역(train/subway/light_rail_station)이 없을 때만 역 종류로 한 번 더 물어 Google 목록 **뒤에** 붙인다(자동완성 `includedPrimaryTypes`, Enter 검색 `includedType: transit_station`). Google 순서는 바꾸지 않는다(사용자 요청: 역을 위로 올리거나 유사도로 다시 정렬하지 않음, 역 자료(stations.json) 후보도 섞지 않음). 역 종류로만 물으면 "우에노"처럼 정작 그 역이 빠지기도 해서 항상 일반 결과가 먼저다. 목록 표시에만 "역"을 붙인다(`stationLabel`).
+- 대중교통: Google의 간사이 국제공항 좌표(34.43200,135.23660, 터미널 안)는 Transitous가 거리망에 잇지 못해 긴 도보를 허용해도 결과 0개(100m 옆은 정상). 두 번 다 탈것이 없으면 1.5km 안 가장 가까운 역(stations.json)을 출발·도착으로 다시 묻고, 원래 지점까지는 직선 도보(`walkFromPoints`, `walkMinFor` 시간). OSM 도보 길찾기도 그 지점에서 4.6km로 돌아서 모양은 다시 그리지 않는다.
+- 간사이 시간표(jp-japan-rail 등)는 2027-02-28까지만 있다(2026-12-03 확인). 도쿄는 4월에도 있음. 3월 이후 간사이 일정은 "시간표 자료 없음"으로 실패한다.

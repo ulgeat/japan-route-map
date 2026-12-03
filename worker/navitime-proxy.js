@@ -124,7 +124,9 @@ async function translate(request, env, origin) {
       const ko = typeof got[x.ja] === 'string' ? got[x.ja].trim() : '';
       const ok = ko && /[가-힣]/.test(ko) && !hasJa(ko) && ko.length <= 80;
       if (ok) names[x.ja] = ko;
-      return ok ? env.SHARES.put(`tr:${x.ja}`, ko) : env.SHARES.put(`tr:${x.ja}`, '', { expirationTtl: TR_MISS_TTL });
+      // a failed write (the free plan's 1,000 KV writes a day) still answers; the name is asked again later
+      return (ok ? env.SHARES.put(`tr:${x.ja}`, ko) : env.SHARES.put(`tr:${x.ja}`, '', { expirationTtl: TR_MISS_TTL }))
+        .catch((e) => console.log('kv put failed', e.message));
     }));
   }
   return reply(origin, JSON.stringify({ names }), 200, { 'content-type': 'application/json' });

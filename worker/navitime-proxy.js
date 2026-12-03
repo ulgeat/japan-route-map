@@ -67,7 +67,8 @@ async function saveShare(request, env, origin) {
 // ── /translate ──
 const TR_MAX_ITEMS = 120, TR_BATCH = 60;
 const TR_MISS_TTL = 30 * 24 * 3600; // a name the model could not do is asked again after a month
-const GEMINI_MODEL = 'gemini-2.5-flash-lite';
+// gemini-2.5-flash-lite needs earlier Gemini 2.5 use on the key, so a new key gets nothing from it
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const PROMPT = `You write Japanese place names in Korean for Korean travellers in Japan.
 For each item return how Korean maps and guidebooks write it:
@@ -91,7 +92,7 @@ ${JSON.stringify(items)}` }] }],
       generationConfig: { responseMimeType: 'application/json', temperature: 0 },
     }),
   });
-  if (!res.ok) throw new Error(`gemini ${res.status}`);
+  if (!res.ok) throw new Error(`gemini ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const j = await res.json();
   return JSON.parse(j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '{}');
 }
@@ -114,12 +115,13 @@ async function translate(request, env, origin) {
   items = [...new Map(items.filter((x) => x && typeof x.ja === 'string' && x.ja.length <= 60 && hasJa(x.ja))
     .map((x) => [x.ja, { ja: x.ja, kind: String(x.kind || '').slice(0, 40) }])).values()].slice(0, TR_MAX_ITEMS);
   const names = {}, todo = [];
+  let error = null;
   const cached = await Promise.all(items.map((x) => env.SHARES.get(`tr:${x.ja}`)));
   items.forEach((x, i) => { if (cached[i] == null) todo.push(x); else if (cached[i]) names[x.ja] = cached[i]; });
   for (let i = 0; i < todo.length; i += TR_BATCH) {
     const batch = todo.slice(i, i + TR_BATCH);
     let got = {};
-    try { got = await ask(batch, env); } catch (e) { console.log('translate failed', e.message); break; } // keep the cache, try later
+    try { got = await ask(batch, env); } catch (e) { console.log('translate failed', e.message); error = e.message; break; } // keep the cache, try later
     await Promise.all(batch.map((x) => {
       const ko = typeof got[x.ja] === 'string' ? got[x.ja].trim() : '';
       const ok = ko && /[가-힣]/.test(ko) && !hasJa(ko) && ko.length <= 80;
@@ -129,7 +131,8 @@ async function translate(request, env, origin) {
         .catch((e) => console.log('kv put failed', e.message));
     }));
   }
-  return reply(origin, JSON.stringify({ names }), 200, { 'content-type': 'application/json' });
+  // (error: why the translator gave nothing, for checking the setup; the app reads only names)
+  return reply(origin, JSON.stringify(error ? { names, error } : { names }), 200, { 'content-type': 'application/json' });
 }
 
 async function loadShare(id, env, origin) {

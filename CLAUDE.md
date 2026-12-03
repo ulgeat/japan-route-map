@@ -405,3 +405,9 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 - `ko-tiles.js`가 `place`·`transportation_name`(motorway·trunk·primary·secondary만)·`water_name`·`waterway`·`aerodrome_label` 레이어에만 `name:jrm`을 붙인다(`KO_LAYERS`, `BIG_ROADS`). 가게·음식점 등 `poi`는 일본어 그대로(타일에 원래 name:ko가 있으면 그것은 나옴). 역 이름은 앱의 역 레이어가 그리므로 영향 없음.
 - 측정(실제 OpenFreeMap z14 타일 4장 — 신주쿠·시부야·난바·우메다): 타일당 재작성 62.0ms → 13.4ms, 번역 서버로 보낼 이름 2,476 → 47. 새 구역 그리기 시간은 `?ko=off`와 비슷해짐(네트워크 편차가 커서 그 측정은 참고용).
+
+## v135 노선 기호·색 빈틈 메우기
+
+- 점검 방법: stations-national.json의 노선 325개를 경로 step처럼 만들어(`JR`+이름, 회사, 흰색) `styleRoute`·`lineSymbol`·`lineIcon`을 돌려 센다. 결과: 공식 마크 97→223, 그린 글자 마크 8→71, 기호 없음 220→31(원래 기호 없는 노선: 소토보선·나리타선·지바 모노레일·오키나와 모노레일 등), 색 없음 0. 감사 응답 전체 결과는 변화 없음.
+- `lineSymbol`: LINE_SYMBOLS 다음에 `osmRef`(같은 이름·같은 회사의 OSM 노선 ref; 이름 앞 "JR" 유무 무시). LINE_SYMBOLS를 먼저 두는 이유: OSM의 `JR常磐線`은 ref가 JL로 잘못돼 있다. 규칙 수정: `常磐快速線`→JJ(사용자 스크린샷: 조반 쾌속선 빈 동그라미), `(?<!西武)有楽町線`, `(?<!新)横浜線`, `(?<!北大阪急行電鉄)南北線`, 추가 `阪急`→HK, `名鉄瀬戸線`→ST, `北大阪急行`→M.
+- 색: 마크 색(ICON_COLORS, 도쿄 밖)과 다르면 마크 색. 그 외 색이 없거나 기본색·거의 흰색이면 도쿄 마크 색(TOKYO_MARK_COLORS, 이 경우에만 — 게이큐 KK 마크의 주 색은 파랑이라 이미 있는 색은 덮지 않음) → JR_COLORS → OSM 노선 색 → JR 회사 대표색 → 기본 철도색. `cssHex`가 OSM의 3자리 색(#fc6)도 읽는다. `STYLE_VER` 3(저장된 경로도 다시 보정).

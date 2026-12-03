@@ -595,7 +595,14 @@
   // JR East line colours (station signs), for a numbered-feed ride with no named twin in the answer
   const JR_COLORS = { JY: '#80c241', JK: '#00b2e5', JB: '#ffd400', JC: '#f15a22', JO: '#0067c0', JT: '#f68b1e', JU: '#f68b1e',
     JS: '#e21f26', JA: '#00ac9a', JE: '#c9242f', JH: '#80c241', JJ: '#00b261', JL: '#868587', JM: '#f15a22', JN: '#ffd400', JI: '#00b48d' };
-  const cssHex = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(c || '')); return m ? `#${m[1]}` : null; };
+  // "#0065AF", "0065AF", and the short "#fc6" OpenStreetMap sometimes has (西鉄貝塚線, 神戸電鉄)
+  const cssHex = (c) => {
+    const s = String(c || '');
+    const m = /^#?([0-9a-f]{6})$/i.exec(s);
+    if (m) return `#${m[1]}`;
+    const k = /^#([0-9a-f]{3})$/i.exec(s);
+    return k ? `#${k[1].replace(/./g, (x) => x + x)}` : null;
+  };
   // OpenStreetMap writes the operator's legal name; the feeds and the marks use the brand
   const JR_BRANDS = [[/東日本旅客鉄道/, 'JR東日本'], [/東海旅客鉄道/, 'JR東海'], [/西日本旅客鉄道/, 'JR西日本'], [/北海道旅客鉄道/, 'JR北海道'],
     [/九州旅客鉄道/, 'JR九州'], [/四国旅客鉄道/, 'JR四国'], [/大阪市高速電気軌道/, 'Osaka Metro']];
@@ -2808,15 +2815,16 @@
   // The symbol comes from the station numbering in the NAVITIME response ("G" of G19); routes cached
   // before numbering was kept fall back to this table of Tokyo subway and main JR lines.
   const LINE_SYMBOLS = [
-    [/銀座線/, 'G'], [/丸ノ内線/, 'M'], [/日比谷線/, 'H'], [/東西線/, 'T'], [/千代田線/, 'C'], [/有楽町線/, 'Y'],
-    [/半蔵門線/, 'Z'], [/南北線/, 'N'], [/副都心線/, 'F'], [/都営浅草線/, 'A'], [/都営三田線/, 'I'], [/都営新宿線/, 'S'],
+    [/銀座線/, 'G'], [/丸ノ内線/, 'M'], [/日比谷線/, 'H'], [/東西線/, 'T'], [/千代田線/, 'C'], [/(?<!西武)有楽町線/, 'Y'],
+    [/半蔵門線/, 'Z'], [/(?<!北大阪急行電鉄)南北線/, 'N'], [/副都心線/, 'F'], [/都営浅草線/, 'A'], [/都営三田線/, 'I'], [/都営新宿線/, 'S'],
     [/都営大江戸線/, 'E'], [/山手線/, 'JY'], [/中央線快速/, 'JC'], [/中央・?総武線|総武線各駅/, 'JB'], [/京浜東北線/, 'JK'],
-    [/総武緩行線|総武線各駅停車/, 'JB'], [/根岸線/, 'JK'], [/宇都宮線|高崎線|上野東京ライン/, 'JU'], [/横浜線/, 'JH'], [/南武線/, 'JN'],
+    [/総武緩行線|総武線各駅停車/, 'JB'], [/根岸線/, 'JK'], [/宇都宮線|高崎線|上野東京ライン/, 'JU'], [/(?<!新)横浜線/, 'JH'], [/南武線/, 'JN'],
     [/武蔵野線/, 'JM'], [/鶴見線/, 'JI'], [/常磐線各駅停車|常磐緩行線/, 'JL'], [/JR中央線|青梅線|五日市線/, 'JC'],
-    [/埼京線/, 'JA'], [/湘南新宿ライン/, 'JS'], [/京葉線/, 'JE'], [/常磐線/, 'JJ'], [/東海道線/, 'JT'], [/横須賀線|総武快速線/, 'JO'],
+    [/埼京線/, 'JA'], [/湘南新宿ライン/, 'JS'], [/京葉線/, 'JE'], [/常磐線|常磐快速線/, 'JJ'], [/東海道線/, 'JT'], [/横須賀線|総武快速線/, 'JO'],
     [/ゆりかもめ/, 'U'], [/りんかい線/, 'R'], [/つくばエクスプレス/, 'TX'], [/東京モノレール/, 'MO'],
     // private railways (station-number prefixes)
     [/京成|成田スカイアクセス/, 'KS'], [/京急|京浜急行/, 'KK'], [/京王井の頭線/, 'IN'], [/京王/, 'KO'],
+    [/阪急/, 'HK'], [/名古屋鉄道瀬戸線|名鉄瀬戸線/, 'ST'], [/北大阪急行/, 'M'],
     [/東武スカイツリーライン|東武伊勢崎線.*スカイツリー/, 'TS'], [/東武伊勢崎線/, 'TI'], [/東武日光線/, 'TN'],
     [/東武東上線/, 'TJ'], [/東武(野田線|アーバンパークライン)/, 'TD'], [/小田急江ノ島線/, 'OE'], [/小田急多摩線/, 'OT'], [/小田急/, 'OH'],
     [/東急東横線/, 'TY'], [/東急田園都市線/, 'DT'], [/東急目黒線/, 'MG'], [/東急大井町線/, 'OM'], [/東急池上線/, 'IK'],
@@ -2827,8 +2835,35 @@
     const fromData = s.fromNo?.s || s.toNo?.s || s.sym;
     if (fromData) return fromData;
     const name = String(s.line || '').normalize('NFKC');
-    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || LINE_LETTER.exec(name)?.[0] || null;
+    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || osmRef(name, s.company) || LINE_LETTER.exec(name)?.[0] || null;
   }
+  // the symbol the station data gives a line of this name and operator (names LINE_SYMBOLS does not
+  // know: 西武有楽町線 SI, 東急新横浜線 SH, 横浜市営地下鉄ブルーライン B …). Matched with or without the
+  // "JR" prefix the feed adds. After LINE_SYMBOLS: the data has a few wrong (JR常磐線 says JL).
+  const osmLineCache = new Map();
+  function osmLine(name, company, withRef = false) {
+    if (!stationsData || !name) return null;
+    const key = `${name}|${company || ''}|${withRef}`;
+    if (osmLineCache.has(key)) return osmLineCache.get(key);
+    const bare = name.replace(/^JR\s?/, ''), op = jrCompany(String(company || '').normalize('NFKC'));
+    const same = stationsData.lines.filter((L) => (!withRef || L.ref) && (L.n === name || L.n === bare || L.n === `JR${bare}`));
+    const L = same.find((x) => !op || op === 'JR' || jrCompany(x.op) === op) || (same.length === 1 && (!op || op === 'JR') ? same[0] : null);
+    osmLineCache.set(key, L || null);
+    return L || null;
+  }
+  const osmRef = (name, company) => osmLine(name, company, true)?.ref || null;
+  const whitish = (c) => { const h = cssHex(c); if (!h) return false; const n = parseInt(h.slice(1), 16); return (n >> 16) > 235 && ((n >> 8) & 255) > 235 && (n & 255) > 235; };
+  const JR_BRAND_COLORS = { JR東日本: '#008803', JR東海: '#F77321', JR西日本: '#0072BC', JR九州: '#E60012', JR北海道: '#3CB371', JR四国: '#00ACD1' };
+  // main colour of the Tokyo marks (read from the files); used only for a ride without a colour of its
+  // own: the Tokyo feeds give their official colours, and a mark's main colour is not always the line's
+  const TOKYO_MARK_COLORS = {
+    'metro-G': '#FF9500', 'metro-M': '#F62E36', 'metro-H': '#B5B5AC', 'metro-T': '#009BBF', 'metro-C': '#00BB85', 'metro-Y': '#C1A470',
+    'metro-Z': '#8F76D6', 'metro-N': '#00AC9B', 'metro-F': '#9C5E31', 'toei-A': '#EC6E65', 'toei-I': '#006AB8', 'toei-S': '#B0BF1E',
+    'toei-E': '#CE045B', 'toei-NT': '#69B444', 'toei-SA': '#D75B80', 'keio-KO': '#D5007F', 'keio-IN': '#103675', 'keisei-KS': '#005AAA',
+    'tobu-TS': '#006CBA', 'tobu-TI': '#E61919', 'tobu-TN': '#F5A200', 'tobu-TJ': '#00428E', 'tobu-TD': '#40B4E5', 'tokyu-TY': '#DA0042',
+    'tokyu-DT': '#00AA8D', 'tokyu-MG': '#009CD3', 'tokyu-OM': '#F18C43', 'tokyu-IK': '#EE86A8', 'tokyu-TM': '#AE0079', 'odakyu-OH': '#0D82C7',
+    'odakyu-OE': '#0085CE', 'odakyu-OT': '#0085CE', 'sotetsu-SO': '#0071C1', 'rinkai-R': '#89C6CB', 'yurikamome-U': '#1662B8', 'monorail-MO': '#26326A',
+  };
   // JR West's trains come named after their line's letter: "Ｑ大和路快速353号" is the 大和路線 (Q)
   const LINE_LETTER = /^[A-ZＡ-Ｚ](?=[㐀-鿿])/;
 
@@ -2892,7 +2927,7 @@
   }
   // Applied once to a fetched or stored route as it is drawn (so routes kept from before get it too).
   // The ride's solid path is recoloured with it: rides and solid paths come in the same order.
-  const STYLE_VER = 2;
+  const STYLE_VER = 3;
   let stationsWanted = false;
   function styleRoute(o) {
     if (!o || o.provider !== 'transitous' || o.styled === STYLE_VER) return;
@@ -2915,8 +2950,17 @@
           if (st.color && (!s.color || s.color === COLORS.rail || (st.strict && hexDist(s.color, st.color) >= 90))) recolor(st.color);
         }
         // a ride with an official mark takes the mark's colour, so chip, line and mark agree
-        const markColor = ICON_COLORS[lineIconKey(s)];
+        const key = lineIconKey(s), markColor = ICON_COLORS[key];
         if (markColor && (!s.color || hexDist(s.color, markColor) >= 40)) recolor(markColor);
+        // no colour of its own (none, the default, near white: the 常磐快速線 ring was empty): the colour
+        // of its mark, then the JR colour table, then the station data's colour for that line
+        else if (!s.color || s.color === COLORS.rail || whitish(s.color)) {
+          const sym = lineSymbol(s);
+          const c = TOKYO_MARK_COLORS[key] || (sym && JR_COLORS[sym]) || colourHex(osmLine(String(s.line || '').normalize('NFKC'), s.company)?.c)
+            || JR_BRAND_COLORS[jrCompany(rideOperator(s))]; // a JR line with no symbol (外房線): its company's colour
+          if (c) recolor(c);
+          else if (whitish(s.color)) recolor(COLORS.rail); // never a white ring on a white card
+        }
       }
     };
     styleSteps(o.steps, o.paths);

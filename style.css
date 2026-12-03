@@ -498,6 +498,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 }
 .slower:hover { filter: brightness(0.97); }
 .op { white-space: nowrap; }
+.pill-op { height: 15px; width: auto; max-width: 30px; margin-right: 4px; padding: 2px 3px; vertical-align: -4px; background: #fff; border-radius: 4px; box-sizing: border-box; }
 .op-logo { height: 13px; width: auto; max-width: 30px; margin-right: 4px; vertical-align: -2px; }
 .wait { font-size: 11.5px; color: var(--muted); }
 .est.tt { background: #e3f4e8; color: #17733a; }

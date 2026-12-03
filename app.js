@@ -1631,7 +1631,7 @@
   function cleanName(ja, kind) {
     let s = jaShow(ja).trim();
     if (kind === 'station') s = s.replace(/\s*[[〔【][^\]〕】]*[\]〕】]$/, '').replace(/\s*\([^()]*\)$/, '');
-    if (kind === 'line') s = s.replace(/\s*\([^()]*[-~〜][^()]*\)$/, '');
+    if (kind === 'line') s = s.replace(/\s*\([^()]*[-~〜][^()]*\)$/, '').replace(LINE_LETTER, '');
     return s.trim() || jaShow(ja);
   }
 
@@ -2708,8 +2708,10 @@
     const fromData = s.fromNo?.s || s.toNo?.s || s.sym;
     if (fromData) return fromData;
     const name = String(s.line || '').normalize('NFKC');
-    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || null;
+    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || LINE_LETTER.exec(name)?.[0] || null;
   }
+  // JR West's trains come named after their line's letter: "Ｑ大和路快速353号" is the 大和路線 (Q)
+  const LINE_LETTER = /^[A-ZＡ-Ｚ](?=[㐀-鿿])/;
   // Two-letter symbols (JR "JY", private "KS") use a rounded square like JR East signs; one-letter
   // Metro / Toei symbols use the round mark.
   // Official line symbols (public domain, from Wikimedia Commons) live in icons/lines/, see CREDITS.md
@@ -2849,7 +2851,32 @@
     if (s.bus) return busMark();
     if (s.flight) return planeMark();
     const src = lineIcon(s);
-    return src ? iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s)) : drawnMark(s);
+    if (src) return iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s));
+    const logo = !lineSymbol(s) && operatorLogoKey(s);
+    return logo ? iconOr(`icons/operators/${logo}.svg`, '', 'lmark-img', () => drawnMark(s)) : drawnMark(s);
+  }
+  // A ride with no line symbol (named trains: はるか) shows its operator's logo instead of an empty
+  // ring. The per-trip feed names every JR company just "JR": which one comes from the station data
+  // where the ride starts or ends (loaded once on demand, then the cards are drawn again).
+  let jrLookupTried = false;
+  function operatorLogoKey(s) {
+    let op = String(s.company || '').normalize('NFKC');
+    if (op === 'JR') {
+      if (!stationsData) {
+        if (!jrLookupTried) { jrLookupTried = true; loadStations().then((d) => d && scheduleRender()); }
+        return null;
+      }
+      op = jrNear(s.fromCoord) || jrNear(s.toCoord) || op;
+    }
+    return OPERATOR_LOGOS.find(([re]) => re.test(op))?.[1] || null;
+  }
+  function jrNear(c) {
+    if (!c) return null;
+    for (const st of stationsData.stations) {
+      if (haversine({ lat: c[0], lng: c[1] }, { lat: st[3], lng: st[4] }) > 400) continue;
+      for (const i of st[5]) { const op = stationsData.lines[i]?.op || ''; if (/旅客鉄道/.test(op)) return jrCompany(op); }
+    }
+    return null;
   }
   function drawnBadge(no, color) {
     return h('span', { class: `stno${no.s.length > 1 ? ' sq' : ''}`, style: `--c:${color}`, title: `역 번호 ${no.s}${no.n}` },
@@ -3109,8 +3136,11 @@
     const sym = lineSymbol(s);
     // white face with line-colour letters; a light line colour (総武線 yellow) gets dark letters instead
     const mark = () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${inkFor(s.color) === '#fff' ? s.color : '#1c1d21'}` }, sym);
+    const logo = !sym && operatorLogoKey(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
-      sym && (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', mark) : mark()), short);
+      sym ? (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', mark) : mark())
+        : logo && h('img', { class: 'pill-op', src: `icons/operators/${logo}.svg`, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }),
+      short);
   }
 
   function optionBadges(options) {

@@ -783,6 +783,51 @@
     }
   }
 
+  // A first or last walk that OpenStreetMap sends far round (なんば → the Osaka Metro station next door:
+  // 1.1 km for 400 m, the underground links are missing; OSRM goes round too) is asked of Google's
+  // walking route once per pair of points, and Google's is used when it is shorter. Kept in jrm:gwalk.
+  const LS_GWALK = 'jrm:gwalk';
+  const gWalks = load(LS_GWALK, {});
+  const gWalkWait = new Map();
+  function googleWalk(p, q) {
+    const key = [p.lat, p.lng, q.lat, q.lng].map(round5).join(',');
+    if (key in gWalks) return Promise.resolve(gWalks[key]);
+    if (gWalkWait.has(key)) return gWalkWait.get(key);
+    const job = fetchGoogleRouteOnly(p, q, 'walk')
+      .then((r) => ({ poly: encodePolyline(r.paths[0].coords), min: r.durationMin, m: r.distanceM }))
+      .catch((e) => { console.warn('google walk failed', e); return null; })
+      .then((g) => {
+        if (g) {
+          gWalks[key] = g;
+          const keys = Object.keys(gWalks);
+          if (keys.length > 300) keys.slice(0, keys.length - 300).forEach((k) => delete gWalks[k]);
+          store(LS_GWALK, gWalks);
+        }
+        gWalkWait.delete(key);
+        return g;
+      });
+    gWalkWait.set(key, job);
+    return job;
+  }
+  async function shortenLongWalks(its) {
+    if (MOCK || !S.googleKey) return;
+    const pt = (x) => ({ lat: x.lat, lng: x.lon });
+    const roundabout = (l) => l?.mode === 'WALK' && l.from && l.to && l.distance > 1.6 * haversine(pt(l.from), pt(l.to)) + 200;
+    await Promise.all(its.flatMap((it) => {
+      const legs = it.legs || [];
+      return [[legs[0], true], [legs.at(-1), false]].filter(([l], i) => roundabout(l) && (i === 0 || legs.length > 1))
+        .map(async ([l, first]) => {
+          const g = await googleWalk(pt(l.from), pt(l.to));
+          if (!g || !(g.m < l.distance) || g.min * 60 > l.duration) return;
+          if (first) { l.startTime = new Date(Date.parse(l.endTime) - g.min * MIN).toISOString(); it.startTime = l.startTime; }
+          else { l.endTime = new Date(Date.parse(l.startTime) + g.min * MIN).toISOString(); it.endTime = l.endTime; }
+          l.duration = g.min * 60; l.distance = g.m;
+          l.legGeometry = { points: g.poly, precision: 5 };
+          delete l.reshape;
+        });
+    }));
+  }
+
   // the nearest station in the station data within NEAR_STATION_M, or null
   const NEAR_STATION_M = 1500;
   function nearStation(p) {
@@ -981,15 +1026,19 @@
     // rest in a straight line (OSM foot routing detours there too).
     let movedA = null, movedB = null;
     if (!hasRide(json)) {
+      // one end at a time (the other keeps its real walk), then both
       const sa = nearStation(a), sb = nearStation(b);
-      if ((sa || sb) && sa !== sb) {
-        const from = sa ? { lat: sa[3], lng: sa[4] } : a, to = sb ? { lat: sb[3], lng: sb[4] } : b;
-        const j2 = await plan(LONG_WALKS, from, to, depMs + (sa ? walkMinFor(haversine(a, from)) * MIN : 0));
-        if (hasRide(j2)) { json = j2; movedA = !!sa; movedB = !!sb; }
+      const tries = [[sa, null], [null, sb], [sa, sb]].filter(([x, y]) => (x || y) && x !== y)
+        .filter(([x, y], i, all) => all.findIndex(([p, q]) => p === x && q === y) === i);
+      for (const [xa, xb] of tries) {
+        const from = xa ? { lat: xa[3], lng: xa[4] } : a, to = xb ? { lat: xb[3], lng: xb[4] } : b;
+        const j2 = await plan(LONG_WALKS, from, to, depMs + (xa ? walkMinFor(haversine(a, from)) * MIN : 0));
+        if (hasRide(j2)) { json = j2; movedA = !!xa; movedB = !!xb; break; }
       }
     }
     utcToWall(json);
     if (movedA || movedB) for (const it of json.itineraries || []) walkFromPoints(it, movedA && a, movedB && b);
+    await shortenLongWalks(json.itineraries || []);
     const seen = new Set();
     let options = [];
     transitRefs = collectRefs(json);

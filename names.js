@@ -266,6 +266,8 @@ window.JRMNames = (() => {
     }
     out = out.replace(/\s+/g, ' ').replace(/\s+([)·])/g, '$1').replace(/([(·])\s+/g, '$1')
       .replace(/\s+선(?=[\s)·]|$)/g, '선') // "게이오 선" → "게이오선"; "게이큐 본선" keeps its space
+      // a train's name, letter and number apart: "라피트β56호" → "라피트 β 56호", "하루카14호" → "하루카 14호"
+      .replace(/([가-힣])([α-ωΑ-Ω])/g, '$1 $2').replace(/([가-힣α-ωΑ-Ω])(\d+호)$/, '$1 $2')
       .trim();
     return out || null;
   }

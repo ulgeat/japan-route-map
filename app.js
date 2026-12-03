@@ -651,17 +651,23 @@
     const x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16);
     return Math.hypot((x >> 16) - (y >> 16), ((x >> 8) & 255) - ((y >> 8) & 255), (x & 255) - (y & 255));
   };
+  // stations of the data with this name (or the same reading: feed 難波, OpenStreetMap なんば → 난바) near pt
+  const stReading = (x) => { const k = N.ko(stKey(x)); return k && !N.hasJapanese(k) ? k.replace(/\s+/g, '') : null; };
+  function stationsNamed(ja, pt) {
+    if (!stationsData || !ja || !pt) return [];
+    const key = stKey(ja), ko = stReading(ja);
+    return stationsData.stations.filter((st) => haversine({ lat: st[3], lng: st[4] }, { lat: pt[0], lng: pt[1] }) < 600
+      && (stKey(st[0]) === key || (ko && stReading(st[0]) === ko)));
+  }
+  // every line the two stations share
+  function sharedLines(fromJa, fromPt, toJa, toPt) {
+    const a = new Set(stationsNamed(fromJa, fromPt).flatMap((st) => st[5]));
+    return [...new Set(stationsNamed(toJa, toPt).flatMap((st) => st[5]))].filter((i) => a.has(i)).map((i) => stationsData.lines[i]);
+  }
   function lineBetween(fromJa, fromPt, toJa, toPt, company, color) {
     if (!stationsData || !fromJa || !toJa) return null;
-    // same name, or the same reading written otherwise (feed 難波, OpenStreetMap なんば → 난바)
-    const reading = (x) => { const k = N.ko(stKey(x)); return k && !N.hasJapanese(k) ? k.replace(/\s+/g, '') : null; };
-    const near = (ja, pt) => {
-      const key = stKey(ja), ko = reading(ja);
-      return stationsData.stations.filter((st) => haversine({ lat: st[3], lng: st[4] }, { lat: pt[0], lng: pt[1] }) < 600
-        && (stKey(st[0]) === key || (ko && reading(st[0]) === ko)));
-    };
-    const a = new Set(near(fromJa, fromPt).flatMap((st) => st[5]));
-    const toLines = [...new Set(near(toJa, toPt).flatMap((st) => st[5]))];
+    const a = new Set(stationsNamed(fromJa, fromPt).flatMap((st) => st[5]));
+    const toLines = [...new Set(stationsNamed(toJa, toPt).flatMap((st) => st[5]))];
     const shared = toLines.filter((i) => a.has(i)).map((i) => stationsData.lines[i]);
     if (!shared.length) {
       // a train running through two lines of one operator (南海: 関西空港 on the airport line → 難波 on
@@ -1726,6 +1732,7 @@
     const entry = cache[key] || (VIEW ? cache[pairKey(mode, a, b)] : null) || null;
     // Transit entries hold several candidates; b.routePick remembers the one the user chose.
     let options = entry?.options || (entry ? [entry] : []);
+    options.forEach(styleRoute);
     // bus off: no bus candidates, even when every candidate has one (then the leg says so)
     let busOnly = false;
     if (!S.useBus && !VIEW && options.some((o) => o.bus)) {
@@ -2712,6 +2719,96 @@
   }
   // JR West's trains come named after their line's letter: "Ｑ大和路快速353号" is the 大和路線 (Q)
   const LINE_LETTER = /^[A-ZＡ-Ｚ](?=[㐀-鿿])/;
+
+  // ── line symbols and colours outside Tokyo ──
+  // Tokyo rides carry their symbol (station numbers, LINE_SYMBOLS). Elsewhere many come without one
+  // (lines whose stops have no codes, numbered feeds) or with the plain default colour. The lines the
+  // station data has wrong or not at all are named here with their official symbol (and colour where
+  // the data lacks it); every other line takes ref / colour from the station data (OpenStreetMap)
+  // for the line both stations share. Named trains (はるか, のぞみ) have no line symbol.
+  const JR_WEST = /^JR$|JR西日本|西日本旅客/;
+  const OFFICIAL_LINES = [
+    [JR_WEST, /琵琶湖線|京都線|神戸線/, 'A', '#0072BC'], [JR_WEST, /湖西線/, 'B', '#00B2E5'], [JR_WEST, /草津線/, 'C', '#6AB52E'],
+    [JR_WEST, /奈良線/, 'D', '#BA7C31'], [JR_WEST, /嵯峨野線|山陰(本)?線/, 'E', '#7785C2'], [JR_WEST, /おおさか東線/, 'F', '#447694'],
+    [JR_WEST, /宝塚線|福知山線/, 'G', '#F6A800'], [JR_WEST, /東西線|学研都市線|片町線/, 'H', '#EE3689'], [JR_WEST, /加古川線/, 'I', null],
+    [JR_WEST, /播但線/, 'J', null], [JR_WEST, /舞鶴線/, 'L', null], [JR_WEST, /大阪環状線/, 'O', '#E80000'],
+    [JR_WEST, /ゆめ咲線|桜島線/, 'P', '#2D4D9A'], [JR_WEST, /大和路線|関西(本)?線/, 'Q', '#02AD73'], [JR_WEST, /阪和線/, 'R', '#F79C1F'],
+    [JR_WEST, /関西空港線/, 'S', '#007AC2'], [JR_WEST, /和歌山線/, 'T', null], [JR_WEST, /万葉まほろば線|桜井線/, 'U', '#D02332'],
+    [JR_WEST, /きのくに線|紀勢(本)?線/, 'W', null],
+    [/Osaka Metro|大阪市高速/, /御堂筋線/, 'M', '#E5171F'], [/Osaka Metro|大阪市高速/, /谷町線/, 'T', '#522886'],
+    [/Osaka Metro|大阪市高速/, /四つ橋線/, 'Y', '#0078BA'], [/Osaka Metro|大阪市高速/, /中央線/, 'C', '#019A66'],
+    [/Osaka Metro|大阪市高速/, /千日前線/, 'S', '#E44D93'], [/Osaka Metro|大阪市高速/, /堺筋線/, 'K', '#814721'],
+    [/Osaka Metro|大阪市高速/, /長堀鶴見緑地線/, 'N', '#A9CC51'], [/Osaka Metro|大阪市高速/, /今里筋線/, 'I', '#EE7B1A'],
+    [/Osaka Metro|大阪市高速/, /南港ポートタウン線|ニュートラム/, 'P', '#00A0DE'],
+    [/仙台市/, /南北線/, 'N', '#1E9E5A'], [/仙台市/, /東西線/, 'T', '#2EA7E0'],
+    [/南海/, /./, 'NK', null], [/京阪/, /./, 'KH', null],
+  ];
+  const CSS_COLOURS = { blue: '#0000FF', orangered: '#FF4500', gray: '#808080', grey: '#808080', green: '#008000', yellow: '#FFFF00',
+    orange: '#FFA500', deepskyblue: '#00BFFF', seagreen: '#2E8B57', mediumseagreen: '#3CB371', red: '#FF0000' };
+  const colourHex = (c) => cssHex(c) || CSS_COLOURS[String(c || '').toLowerCase()] || null;
+  // { sym, color, strict, named } for a ride, or null (named: from OFFICIAL_LINES, so its symbol wins over
+  // one the station data gave before; strict: an official colour that wins over the feed's)
+  function officialStyle(s) {
+    const name = String(s.line || '').normalize('NFKC');
+    let op = String(s.company || '').normalize('NFKC');
+    if (op === 'JR') op = jrNear(s.fromCoord) || jrNear(s.toCoord) || op;
+    const tram = /広島電鉄(\d)号線/.exec(name); // Hiroden routes go by number
+    if (tram) return { sym: tram[1], color: null, named: true };
+    const hits = OFFICIAL_LINES.filter(([o, l]) => o.test(op) && l.test(name));
+    if (hits.length) {
+      // "JR京都線・JR宝塚線": the symbol most of the lines both stations share carry says which
+      let pick = hits[0];
+      if (hits.length > 1) {
+        const votes = sharedLines(s.from, s.fromCoord, s.to, s.toCoord).map((L) => L.ref);
+        pick = hits.map((x) => [x, votes.filter((r) => r === x[2]).length]).sort((p, q) => q[1] - p[1])[0][0];
+      }
+      const [, , sym, color] = pick;
+      return { sym, color, strict: !!color, named: true };
+    }
+    if (PAID_TRAINS.test(name) || /\d+号$/.test(name)) return null;
+    const L = lineBetween(s.from, s.fromCoord, s.to, s.toCoord, s.company, s.color);
+    if (L && !L.through) return { sym: L.ref || null, color: colourHex(L.c) };
+    // a train running onto another operator's tracks (Osaka Metro 堺筋線 → 阪急) shares no line with
+    // where it ends: the operator's line where it was boarded, the one nearest the feed's colour.
+    // Only when the end is a station of the data too: a tram stop named like the subway station
+    // beside it (札幌 すすきの) is not on the subway.
+    if (!stationsNamed(s.to, s.toCoord).length) return null;
+    const own = stationsNamed(s.from, s.fromCoord).flatMap((st) => st[5]).map((i) => stationsData.lines[i])
+      .filter((x) => jrCompany(x.op) === jrCompany(op) && x.ref);
+    const best = own.sort((x, y) => hexDist(x.c, s.color) - hexDist(y.c, s.color))[0];
+    return best ? { sym: best.ref, color: colourHex(best.c) } : null;
+  }
+  // Applied once to a fetched or stored route as it is drawn (so routes kept from before get it too).
+  // The ride's solid path is recoloured with it: rides and solid paths come in the same order.
+  const STYLE_VER = 1;
+  let stationsWanted = false;
+  function styleRoute(o) {
+    if (!o || o.provider !== 'transitous' || o.styled === STYLE_VER) return;
+    if (!stationsData) {
+      if (!stationsWanted) { stationsWanted = true; loadStations().then((d) => d && scheduleRender()); }
+      return;
+    }
+    const styleSteps = (steps, paths) => {
+      const solid = (paths || []).filter((p) => p.style === 'solid');
+      let k = 0;
+      for (const s of steps || []) {
+        if (s.kind !== 'rail') continue;
+        const path = solid[k++];
+        if (s.bus || s.flight) continue;
+        const st = officialStyle(s);
+        if (!st) continue;
+        const own = s.fromNo || s.toNo || LINE_SYMBOLS.some(([re]) => re.test(String(s.line || '').normalize('NFKC'))) || LINE_LETTER.test(String(s.line || '').normalize('NFKC'));
+        if (st.sym && !own && (st.named || !s.sym)) s.sym = st.sym;
+        if (st.color && (!s.color || s.color === COLORS.rail || (st.strict && hexDist(s.color, st.color) >= 90))) {
+          s.color = st.color;
+          if (path) path.color = st.color;
+        }
+      }
+    };
+    styleSteps(o.steps, o.paths);
+    for (const t of o.times || []) styleSteps(t.steps, t.paths);
+    o.styled = STYLE_VER;
+  }
   // Two-letter symbols (JR "JY", private "KS") use a rounded square like JR East signs; one-letter
   // Metro / Toei symbols use the round mark.
   // Official line symbols (public domain, from Wikimedia Commons) live in icons/lines/, see CREDITS.md

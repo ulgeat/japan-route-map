@@ -1742,9 +1742,15 @@
   }
   function companyKo(ja) {
     if (!ja) return null;
-    // the JR companies by their brand (東日本旅客鉄道 → JR東日本 → "JR 동일본", not "동일본여객철도")
+    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(jaShow(ja), true), koCompany(ja));
+  }
+  // A company's name for the screen, everywhere one is shown (route cards, station cards, layout links):
+  // the JR companies by their brand (東日本旅客鉄道 → JR東日本 → "JR 동일본", not "동일본여객철도"); any
+  // Japanese name through koOf (dictionary, then Wikipedia / the translator, the card redrawn when found)
+  function koCompany(ja) {
+    if (!ja) return '';
     const brand = jrCompany(jaShow(ja));
-    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(jaShow(ja), true), koOf(brand, 'company') || brand);
+    return N.hasJapanese(brand) ? koOf(brand, 'company') || brand : brand;
   }
   function gateJk(ja) {
     if (!ja) return null;
@@ -2373,7 +2379,8 @@
         this.map.on('click', 'jrm-station-label', (e) => {
           const st = sd.stations[e.features?.[0]?.properties?.i];
           if (!st) return;
-          const ko = st[1] || N.ko(st[0], learned);
+          // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)
+          const ko = st[1] || koOf(st[0], 'station', [st[3], st[4]]);
           showPlace({ name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true });
         });
         this.map.on('mouseenter', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = 'pointer'; });
@@ -4140,7 +4147,7 @@
     const out = [], seen = new Set();
     for (const L of lines) {
       const site = OPERATOR_SITES.find(([re]) => re.test(L.op));
-      const label = site ? site[2] : L.op;
+      const label = site ? site[2] : koCompany(L.op);
       if (seen.has(label)) continue;
       seen.add(label);
       const q = `${st[0]}駅 構内図${site ? ` site:${site[1]}` : ` ${L.op}`}`;
@@ -4155,7 +4162,7 @@
     return h('div', { class: 'pc-station' },
       h('div', { class: 'pc-sec' }, '운영사'),
       companies.length
-        ? h('ul', { class: 'pc-operators' }, companies.map((op) => h('li', null, operatorLogos(op), h('span', null, op.label))))
+        ? h('ul', { class: 'pc-operators' }, companies.map((op) => h('li', null, operatorLogos(op), h('span', { title: op.label }, koCompany(op.label)))))
         : h('p', { class: 'pc-unknown' }, '운영사 정보를 확인하지 못했습니다.'),
       lines.length > 0 && h('div', { class: 'pc-sec' }, '지나는 노선'),
       lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L),

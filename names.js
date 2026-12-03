@@ -268,6 +268,9 @@ window.JRMNames = (() => {
       .replace(/\s+선(?=[\s)·]|$)/g, '선') // "게이오 선" → "게이오선"; "게이큐 본선" keeps its space
       // a train's name, letter and number apart: "라피트β56호" → "라피트 β 56호", "하루카14호" → "하루카 14호"
       .replace(/([가-힣])([α-ωΑ-Ω])/g, '$1 $2').replace(/([가-힣α-ωΑ-Ω])(\d+호)$/, '$1 $2')
+      // a company written straight before its line: "오다큐 전철오다와라선" → "오다큐 전철 오다와라선"
+      // ("…철도선" is one word and stays)
+      .replace(/(전철|철도|교통국)(?=[가-힣])(?!선)/g, '$1 ')
       .trim();
     return out || null;
   }

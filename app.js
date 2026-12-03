@@ -53,6 +53,7 @@
     up: '<path d="m6 15 6-6 6 6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    back: '<path d="m15 18-6-6 6-6"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
@@ -2369,7 +2370,12 @@
         maxTileCacheSize: 200,
       });
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
-      this.map.on('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
+      this.map.on('click', (e) => {
+        if (isPhone() && sheetState !== 'peek') setSheet('peek');
+        // a click on no station: the day's whole route again (one leg was picked on the route card)
+        const stationLayers = ['jrm-station-major', 'jrm-station-label'].filter((id) => this.map.getLayer(id));
+        if (!stationLayers.length || !this.map.queryRenderedFeatures(e.point, { layers: stationLayers }).length) clearHighlight();
+      });
       if (params.has('debug')) window.__jrmMap = this.map; // for checking the map from the console
       // a place kind without an icon in the sprite: draw its name without one, quietly
       this.map.on('styleimagemissing', (e) => { if (!this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
@@ -2464,10 +2470,7 @@
         for (const layer of ['jrm-station-major', 'jrm-station-label']) {
           this.map.on('click', layer, (e) => {
             const st = sd.stations[e.features?.[0]?.properties?.i];
-            if (!st) return;
-            // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)
-            const ko = st[1] || koOf(st[0], 'station', [st[3], st[4]]);
-            showPlace({ name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true });
+            if (st) showPlace(stationPlace(st));
           });
           this.map.on('mouseenter', layer, () => { this.map.getCanvas().style.cursor = 'pointer'; });
           this.map.on('mouseleave', layer, () => { this.map.getCanvas().style.cursor = ''; });
@@ -2498,7 +2501,53 @@
         paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
           'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
       for (const id of earlyLabels) this.map.moveLayer(id, under); // labels above the lines (and buildings)
+      // a whole line shown from a station card or the search (showLine): over the route, under the labels
+      this.map.addSource('jrm-line', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      const isLine = ['==', ['geometry-type'], 'LineString'];
+      this.map.addLayer({ id: 'jrm-line-casing', type: 'line', source: 'jrm-line', filter: isLine,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(11) } }, under);
+      this.map.addLayer({ id: 'jrm-line', type: 'line', source: 'jrm-line', filter: isLine,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(6.5) } }, under);
+      this.map.addLayer({ id: 'jrm-line-stops', type: 'circle', source: 'jrm-line', filter: ['==', ['geometry-type'], 'Point'],
+        paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 5], 'circle-color': '#ffffff',
+          'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 14, 2.5] } }, under);
       if (this.model) this.draw(this.model);
+      if (this.lineModel) this.showLine(this.lineModel);
+    }
+    // the route's opacity: everything (none chosen), one leg of the day (highlight), or all faint (a line shown)
+    routeOpacity() {
+      if (!this.map?.getLayer('jrm-solid')) return;
+      const hl = this.model?.highlight, faint = this.lineModel ? 0.25 : null;
+      const op = faint != null ? faint : hl ? ['case', ['==', ['get', 'leg'], hl], 1, 0.22] : 1;
+      for (const id of ['jrm-casing', 'jrm-solid', 'jrm-dots']) this.map.setPaintProperty(id, 'line-opacity',
+        id === 'jrm-dots' && op === 1 ? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] : op);
+    }
+    // { lines: [[[lat, lng]…]…], stops: [[lat, lng]…], color } or null: draw it and fit the map to it
+    showLine(model) {
+      this.lineModel = model;
+      if (!this.map?.getSource('jrm-line')) return;
+      const features = model ? [
+        ...model.lines.map((pts) => ({ type: 'Feature', properties: { color: model.color }, geometry: { type: 'LineString', coordinates: pts.map(([a, b]) => [b, a]) } })),
+        ...model.stops.map(([a, b]) => ({ type: 'Feature', properties: { color: model.color }, geometry: { type: 'Point', coordinates: [b, a] } })),
+      ] : [];
+      this.map.getSource('jrm-line').setData({ type: 'FeatureCollection', features });
+      this.routeOpacity();
+      if (!model) return;
+      const pts = [...model.lines.flat(), ...model.stops];
+      if (!pts.length) return;
+      const lats = pts.map((p) => p[0]), lngs = pts.map((p) => p[1]);
+      // the card sits over the map's left part: keep the line right of it
+      const card = document.getElementById('placeCard'), mapBox = this.el.getBoundingClientRect();
+      const cardRight = card && !card.hidden ? card.getBoundingClientRect().right - mapBox.left : 0;
+      const left = cardRight > 0 && cardRight < mapBox.width * 0.6 ? cardRight + 40 : 50;
+      // (a phone: the card sits at the top, the line goes below it)
+      const cardBottom = card && !card.hidden ? card.getBoundingClientRect().bottom - mapBox.top : 0;
+      const top = Math.max(120, Math.min(cardBottom + 24, mapBox.height * 0.6));
+      this.map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], {
+        // (the sheet may still be sliding down to where showLine sent it: its height when there)
+        padding: isPhone() ? { top, left: 30, right: 30, bottom: sheetPx(sheetState) + 24 } : { top: 80, bottom: 40, right: 50, left },
+        maxZoom: 15, duration: 600,
+      });
     }
     destroy() { this.clear(); this.temp?.(); this.map?.remove(); this.el.classList.remove('ml'); this.el.replaceChildren(); }
     center() { const c = this.map.getCenter(); return { lat: c.lat, lng: c.lng }; }
@@ -2508,9 +2557,10 @@
       if (!this.map?.getSource('jrm-paths')) return;
       this.clear();
       this.map.getSource('jrm-paths').setData({ type: 'FeatureCollection', features: model.paths.filter((p) => p.coords.length > 1).map((p) => ({
-        type: 'Feature', properties: { color: p.color, style: p.style || 'solid' },
+        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', leg: p.leg || '' },
         geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
       })) });
+      this.routeOpacity();
       pinGroups(model.stops).forEach((m) => {
         const el = pinEl(m.label);
         pinTipStops = model.stops;
@@ -2523,15 +2573,21 @@
         this.fitKey = model.fitKey;
         this.fit(model.stops.map((st) => [st.lat, st.lng]));
       }
+      // a leg just picked on the route card: bring it into view
+      if (model.highlight && model.highlight !== this.hlFit) {
+        const pts = model.paths.filter((p) => p.leg === model.highlight).flatMap((p) => p.coords);
+        if (pts.length) this.fit(pts, true);
+      }
+      this.hlFit = model.highlight || null;
     }
-    fit(pts) {
+    fit(pts, animate = false) {
       if (!pts.length) return;
       this.map.resize(); // the container may have changed size since the map was created
       if (pts.length === 1) { this.map.jumpTo({ center: [pts[0][1], pts[0][0]], zoom: 15 }); return; }
       const lats = pts.map((p) => p[0]), lngs = pts.map((p) => p[1]);
       this.map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], {
         padding: isPhone() ? { top: 130, left: 30, right: 30, bottom: sheetPad(this.el) } : 56,
-        animate: false, maxZoom: 16,
+        animate, maxZoom: 16,
       });
     }
     focus(st) { this.map.easeTo({ center: [st.lng, st.lat], zoom: Math.max(15, this.map.getZoom()) }); }
@@ -2595,14 +2651,15 @@
       for (let y = (oy % step + step) % step; y < H; y += step) svg.append(mk('line', { class: 'grid', x1: 0, y1: y, x2: W, y2: y }));
       const layer = (filter) => model.paths.filter(filter).forEach((p) => {
         const d = p.coords.map(([la, lo]) => `${X(lo).toFixed(1)},${Y(la).toFixed(1)}`).join(' ');
+        const dim = model.highlight && p.leg !== model.highlight ? 0.22 : 1; // one leg picked on the route card
         if (p.style === 'solid') {
-          svg.append(mk('polyline', { points: d, fill: 'none', stroke: '#fff', 'stroke-width': 9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-          svg.append(mk('polyline', { points: d, fill: 'none', stroke: p.color, 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+          svg.append(mk('polyline', { points: d, fill: 'none', stroke: '#fff', 'stroke-width': 9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: dim }));
+          svg.append(mk('polyline', { points: d, fill: 'none', stroke: p.color, 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: dim }));
         } else {
           const faint = p.style === 'faint';
           svg.append(mk('polyline', {
             points: d, fill: 'none', stroke: p.color, 'stroke-width': faint ? 3.5 : 5.5, 'stroke-linecap': 'round',
-            'stroke-dasharray': faint ? '0 8' : '0 10', opacity: faint ? 0.8 : 1,
+            'stroke-dasharray': faint ? '0 8' : '0 10', opacity: (faint ? 0.8 : 1) * dim,
           }));
         }
       });
@@ -3739,7 +3796,16 @@
       const entry = cache[leg.key];
       const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
-      r.steps.forEach((s) => lines.push(stepLine(leg, s, b)));
+      r.steps.forEach((s) => {
+        const row = stepLine(leg, s, b);
+        // a ride: click to show only this leg on the map (again, or Esc, to show the whole day)
+        if (s.kind === 'rail' && row) {
+          row.classList.add('hl-able');
+          row.title = highlightLeg === leg.key ? '다시 누르면 하루 전체 경로' : '이 구간만 지도에서 보기';
+          row.addEventListener('click', (e) => { if (!e.target.closest('button, a, select, input, summary')) toggleHighlight(leg.key); });
+        }
+        lines.push(row);
+      });
       lines.push(legLine('foot', null, railPiece('link'), h('div', { class: 'leg-links' }, link, transitLink)));
     } else if (leg.status === 'fail') {
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('span', { class: 'leg-fail' }, '경로 없음'))));
@@ -3752,8 +3818,18 @@
       lines.push(legLine('step', null, railPiece('loading'), h('span', { class: 'loading-text' }, '경로 찾는 중…')));
     }
 
-    return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}` }, lines);
+    const hl = highlightLeg ? (highlightLeg === leg.key ? ' is-hl' : ' is-dim') : '';
+    return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}${hl}` }, lines);
   }
+  // one leg of the day picked on the route card: only it stays bold on the map (renderMap / routeOpacity)
+  let highlightLeg = null;
+  function toggleHighlight(key) {
+    highlightLeg = highlightLeg === key ? null : key;
+    if (highlightLeg) closeLine(); // a whole line drawn from a station card would cover it
+    render();
+  }
+  function clearHighlight() { if (highlightLeg) { highlightLeg = null; render(); } }
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.target.closest?.('input, textarea, select')) clearHighlight(); });
 
   function renderMap(day, sched) {
     lastDrawn = { day, sched };
@@ -3761,12 +3837,15 @@
     const paths = [];
     for (const leg of sched.legs) {
       const shown = preview?.key === leg.key ? leg.options[preview.idx] : leg.route;
-      if (shown) paths.push(...shown.paths);
-      else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint' });
+      // (leg: which leg a line belongs to, for highlighting one; the cached paths are not touched)
+      if (shown) paths.push(...shown.paths.map((p) => ({ ...p, leg: leg.key })));
+      else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint', leg: leg.key });
     }
+    if (highlightLeg && !sched.legs.some((l) => l.key === highlightLeg)) highlightLeg = null; // another day, or gone
     mapView.draw({
       stops: day.stops,
       paths,
+      highlight: highlightLeg,
       // Refit only when switching days or when an empty day gets its first stop; adding, moving or
       // removing stops keeps whatever the user is looking at.
       fitKey: day.id + (day.stops.length ? '' : ':empty'),
@@ -3871,12 +3950,13 @@
     }
     setSearchMsg('검색 중…');
     try {
-      const results = await searchPlaces(q);
-      const ul = $('#searchResults');
-      if (!results.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
+      const lineItems = MOCK ? [] : await lineMatches(q);
+      let results = [];
+      try { results = await searchPlaces(q); } catch (err) { if (!lineItems.length) throw err; console.warn(err); }
+      if (!results.length && !lineItems.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
       setSearchMsg(MOCK ? '목업 장소 목록입니다.' : '');
       suggestSeq++; // a late suggestion response must not replace these results
-      showList(null, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p) })));
+      showList(null, withLines(q, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p) })), lineItems));
     } catch (err) {
       console.warn(err);
       setSearchMsg(err.message || String(err), true);
@@ -3919,6 +3999,7 @@
     recent: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
     pin: '<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>',
     search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></svg>',
+    route: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M8 6h6a3.5 3.5 0 0 1 0 7h-4a3.5 3.5 0 0 0 0 7h6"/></svg>',
   };
   // items: [{ name, address, icon, pick }]
   function showList(title, items) {
@@ -3965,7 +4046,9 @@
         locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } }, ...extra,
       }),
     }, 'Places Autocomplete').then((json) => (json.suggestions || []).map((x) => x.placePrediction).filter(Boolean));
-    let preds = await ask();
+    const lineJob = lineMatches(q);
+    let preds;
+    try { preds = await ask(); } catch (e) { const ls = await lineJob; if (!ls.length) throw e; console.warn('autocomplete failed', e); return ls; }
     // Google's Korean station names have no 역 ("난바"), so "난바역" can list only "…난바점" shops: when
     // the plain list has no station, ask again for stations only and add them after Google's list
     // (the plain list is kept as is, "우에노역" finds 우에노 there while the station-only one misses it)
@@ -3975,12 +4058,48 @@
         preds = preds.concat((await ask({ includedPrimaryTypes: RAIL_TYPES })).filter((pp) => !seen.has(pp.placeId)).slice(0, 3));
       } catch (e) { console.warn('station suggestions failed', e); }
     }
-    return preds.map((pp) => ({
+    return withLines(q, preds.map((pp) => ({
       name: stationLabel(pp.structuredFormat?.mainText?.text || pp.text?.text || '', pp.types),
       address: pp.structuredFormat?.secondaryText?.text || '',
       icon: 'pin',
       pick: () => pickPrediction(pp),
-    }));
+    })), await lineJob);
+  }
+  // ── lines in the search box ──
+  // The lines of the station data (the big city areas) by their Korean, Japanese or symbol name; one
+  // entry per line however the data spells it. A query that names a line ("…선", "…線", "… line") lists
+  // them first; otherwise after Google's places, whose order is kept.
+  const wantsLine = (q) => /(선|線|line)\s*$/i.test(q);
+  const lineSearchKey = (x) => String(x || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '').replace(/(선|線|line)$/i, '');
+  async function lineMatches(q) {
+    const k = lineSearchKey(q);
+    if (k.length < 2 && !/^[a-z]{1,2}$/i.test(k)) return [];
+    await loadStations();
+    if (!stationsData) return [];
+    const seen = new Set(), hits = [];
+    stationsData.lines.forEach((L, idx) => {
+      // OSM's service variants ("湖西線・東海道本線・山陽本線 新", "JR阪和線 区間") are not lines of their own
+      if (SERVICE_TAIL.test(L.n.normalize('NFKC')) || (L.n.match(/・/g) || []).length >= 2) return;
+      const ja = lineTitle(L), bareJa = ja.normalize('NFKC').replace(LINE_OPS, '').replace(LINE_OPS, '');
+      const ko = koOf(ja, 'line') || '';
+      const bareKo = ko.replace(OPERATOR_PREFIX, '').replace(/^JR\s*/, '');
+      const names = [ja, bareJa, ko, bareKo, L.ko || ''].map(lineSearchKey).filter(Boolean);
+      const sym = (L.ref || '').toLowerCase();
+      const rank = names.some((n) => n === k) || sym === k ? 0 : names.some((n) => n.startsWith(k)) ? 1 : k.length > 1 && names.some((n) => n.includes(k)) ? 2 : 9;
+      if (rank > 2) return;
+      const key = `${companyKey(L.op)}|${lineSearchKey(bareJa.replace(SERVICE_TAIL, ''))}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      hits.push({ rank, idx, L, ko: ko || ja });
+    });
+    hits.sort((a, b) => a.rank - b.rank || a.ko.length - b.ko.length);
+    return hits.slice(0, 4).map(({ idx, L, ko }) => ({ name: ko, address: `노선 · ${koCompany(L.op)}`, icon: 'route', pick: () => showLine(idx) }));
+  }
+  // a line's own name: "Subway 神戸市営地下鉄西神・山手線/北神線" → 神戸市営地下鉄西神・山手線
+  const lineTitle = (L) => cleanName(L.n, 'line').replace(/^Subway\s+/i, '').replace(/\/.*$/, '').trim();
+  function withLines(q, places, lines) {
+    if (!lines?.length) return places;
+    return wantsLine(q) ? [...lines, ...places] : [...places, ...lines];
   }
   // what was typed asks for a station ("난바역", "なんば駅", "Namba Station")
   const wantsStation = (q) => /(역|駅|station)\s*$/i.test(q);
@@ -4000,7 +4119,7 @@
       }, 'Place Details');
       setSearchMsg('');
       const p = { name: d.displayName?.text || pp.structuredFormat?.mainText?.text || '', address: d.formattedAddress || '',
-        lat: d.location.latitude, lng: d.location.longitude, placeId: d.id || pp.placeId };
+        lat: d.location.latitude, lng: d.location.longitude, placeId: d.id || pp.placeId, types: pp.types };
       showPlace(p, null, d);
     } catch (e) {
       console.warn(e);
@@ -4151,6 +4270,9 @@
   }
 
   async function showPlace(p, stopNo = null, prefetched = null) {
+    // a station picked on a line card keeps that line on the map (p.fromLine: back to it); anything else clears it
+    lineShown = null;
+    if (p.fromLine == null) clearLineMap();
     if (!stationsData) loadStations().then(() => { if (placeShown?.p === p) renderPlaceCard(); });
     if (isPhone()) setSheet('peek');
     // stops are opened from the day on screen, so that day and the stop number say which visit this is
@@ -4159,15 +4281,79 @@
     renderPlaceCard();
     if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
     mapView?.clearCard?.();
-    wikiPhoto(p).then((w) => { cur.wiki = w; if (placeShown === cur && w) renderPlaceCard(); });
+    // (no Wikipedia photo for a station: the card is about its lines)
+    if (!p.station && !isRailStation(p.types)) wikiPhoto(p).then((w) => { cur.wiki = w; if (placeShown === cur && w) renderPlaceCard(); });
     try { cur.d = prefetched || await placeDetails(p); } catch (e) { console.warn(e); cur.error = e.message; }
     cur.loading = false;
     if (placeShown === cur) renderPlaceCard();
   }
   function closePlace() {
     placeShown = null;
+    lineShown = null;
+    clearLineMap();
     renderPlaceCard();
     mapView?.showTemp?.(null);
+  }
+
+  // ── a whole line: from a station card's line row or the search box ──
+  // Track and station order from data/line-shapes.json (tools/build-line-shapes.mjs, OpenStreetMap routes,
+  // loaded the first time a line is shown); a line without a track there is drawn station to station.
+  let lineShapesJob = null, lineShapes = null, lineShown = null; // lineShown: { idx, from: the place to go back to, loading }
+  function loadLineShapes() {
+    lineShapesJob ||= fetch(`data/line-shapes.json?v=${SELF_VERSION || 0}`).then((r) => r.json()).then((j) => (lineShapes = j.lines || {}))
+      .catch((e) => { console.warn('line shapes', e); lineShapesJob = null; return {}; });
+    return lineShapesJob;
+  }
+  // the line's colour as its mark shows it (the same order as the route cards' colours)
+  function lineColor(L, st) {
+    const s = lineStep(L, st), key = lineIconKey(s), sym = lineSymbol(s);
+    return ICON_COLORS[key] || colourHex(L.c) || TOKYO_MARK_COLORS[key] || (sym && JR_COLORS[sym]) || COLORS.rail;
+  }
+  // the line's stations in running order (the shape file), else the data's stations of the line
+  function lineStations(idx, shape) {
+    const order = shape?.s?.map((i) => stationsData.stations[i]).filter(Boolean);
+    return order?.length ? order : stationsData.stations.filter((st) => st[5].includes(idx));
+  }
+  async function showLine(idx, from = null) {
+    await loadStations();
+    const L = stationsData?.lines[idx];
+    if (!L) return;
+    placeShown = null;
+    lineShown = { idx, from, loading: true };
+    mapView?.showTemp?.(null);
+    if (isPhone()) setSheet('peek');
+    renderPlaceCard();
+    const shape = (await loadLineShapes())[idx];
+    if (lineShown?.idx !== idx) return; // another card opened meanwhile
+    lineShown.loading = false;
+    const sts = lineStations(idx, shape);
+    const lines = shape?.p?.length ? shape.p.map((p) => decodePolyline(p, 5))
+      : shape?.s ? [sts.map((st) => [st[3], st[4]])] : [];
+    mapView?.showLine?.({ lines, stops: sts.map((st) => [st[3], st[4]]), color: lineColor(L, sts[0]) });
+    renderPlaceCard();
+  }
+  function clearLineMap() { mapView?.showLine?.(null); }
+  function closeLine() { if (lineShown) { lineShown = null; renderPlaceCard(); } clearLineMap(); }
+  function lineCard(card) {
+    const { idx, from, loading } = lineShown;
+    const L = stationsData.lines[idx];
+    // (in running order once the shape file is in: showLine draws the card again then)
+    const sts = lineStations(idx, lineShapes?.[idx]);
+    const first = sts[0];
+    const name = koOf(lineTitle(L), 'line') || lineTitle(L);
+    const back = from && h('button', { type: 'button', class: 'icon-btn', title: '역으로', 'aria-label': '역으로', onclick: () => showPlace(from) }, icon('back'));
+    const list = h('ol', { class: 'pc-stops', style: `--c:${lineColor(L, first)}` }, sts.map((st) => {
+      const p = { ...stationPlace(st), fromLine: idx };
+      return h('li', null, h('button', { type: 'button', class: 'linklike', onclick: () => showPlace(p) }, p.name));
+    }));
+    card.replaceChildren(
+      h('div', { class: 'pc-head' },
+        back,
+        h('div', { class: 'pc-title pc-line-title' }, lineBadge(L, first),
+          h('div', null, h('div', { class: 'pc-name' }, name), h('div', { class: 'pc-sub' }, koCompany(L.op), ` · 역 ${sts.length}곳`))),
+        h('button', { type: 'button', class: 'icon-btn', title: '닫기', 'aria-label': '닫기', onclick: closePlace }, icon('x'))),
+      h('div', { class: 'pc-body' }, loading && h('div', { class: 'pc-loading' }, '노선 불러오는 중…'), h('div', { class: 'pc-sec' }, '지나는 역'), list));
+    card.hidden = false;
   }
 
   // ── stations: which lines stop there (data/stations.json, built from OpenStreetMap) ──
@@ -4209,6 +4395,12 @@
   }
   const stKey = (x) => String(x || '').normalize('NFKC').replace(/[〈<(（\[].*$/, '').replace(/(駅|역)$/, '').replace(/\s+/g, '').trim();
   // the station a place card is about: one given by the map, or a station of the same name within 300 m
+  // a station of the data as a place card opens it (no Google lookup)
+  function stationPlace(st) {
+    // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)
+    const ko = st[1] || koOf(st[0], 'station', [st[3], st[4]]);
+    return { name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true };
+  }
   function stationFor(p, d) {
     if (p.station) return p.station;
     if (!stationsData) return null;
@@ -4278,7 +4470,10 @@
         ? h('ul', { class: 'pc-operators' }, companies.map((op) => h('li', null, operatorLogos(op), h('span', { title: op.label }, koCompany(op.label)))))
         : h('p', { class: 'pc-unknown' }, '운영사 정보를 확인하지 못했습니다.'),
       lines.length > 0 && h('div', { class: 'pc-sec' }, '지나는 노선'),
-      lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L, st),
+      // a line row opens the whole line (map zoomed out to it, its stations in order)
+      lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', { class: 'pc-line-link', role: 'button', tabindex: 0, title: '노선 전체 보기',
+        onclick: (e) => { if (!e.target.closest('a')) showLine(stationsData.lines.indexOf(L), placeShown?.p || stationPlace(st)); },
+        onkeydown: (e) => { if (e.key === 'Enter') showLine(stationsData.lines.indexOf(L), placeShown?.p || stationPlace(st)); } }, lineBadge(L, st),
         h('span', { class: 'ln' }, koOf(cleanName(L.n, 'line'), 'line') || L.n),
         h('span', { class: 'op' }, companyKo(L.op))))),
       lines.length > 0 && h('div', { class: 'pc-sec' }, '역 구내도 (공식 사이트)'),
@@ -4304,6 +4499,7 @@
 
   function renderPlaceCard() {
     const card = $('#placeCard');
+    if (lineShown && stationsData) { lineCard(card); return; }
     if (!placeShown) { card.hidden = true; card.replaceChildren(); return; }
     const { p, d, loading } = placeShown;
     let collapsed = false;
@@ -4323,7 +4519,7 @@
       ? `https://places.googleapis.com/v1/${d.photos[0].name}/media?maxWidthPx=640&key=${encodeURIComponent(S.googleKey)}` : null;
     const body = collapsed ? null : h('div', { class: 'pc-body' },
       photo && h('img', { class: 'pc-photo', src: photo, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.remove() }),
-      !photo && placeShown.wiki && h('figure', { class: 'pc-fig' },
+      !photo && placeShown.wiki && !stationFor(p, d) && !isRailStation(d?.types) && h('figure', { class: 'pc-fig' },
         h('img', { class: 'pc-photo', src: placeShown.wiki.src, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.parentElement.remove() }),
         h('figcaption', null, h('a', { href: placeShown.wiki.page, target: '_blank', rel: 'noopener' }, '사진: 위키백과'))),
       loading && h('div', { class: 'pc-loading' }, '정보 불러오는 중…'),
@@ -4345,6 +4541,7 @@
       placeShown.error && h('p', { class: 'pc-err' }, `상세 정보를 불러오지 못했습니다: ${placeShown.error}`));
     card.replaceChildren(
       h('div', { class: 'pc-head' },
+        p.fromLine != null && h('button', { type: 'button', class: 'icon-btn', title: '노선으로', 'aria-label': '노선으로', onclick: () => showLine(p.fromLine) }, icon('back')),
         h('div', { class: 'pc-title' },
           h('div', { class: 'pc-name' }, d?.displayName?.text || p.name),
           (d?.primaryTypeDisplayName?.text || d?.rating) && h('div', { class: 'pc-sub' },

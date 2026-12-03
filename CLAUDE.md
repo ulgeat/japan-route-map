@@ -457,3 +457,11 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 역 레이어 두 개: `jrm-station-major`(z12~14, 노선 또는 운영사 2개 이상만), `jrm-station-label`(z14~, 전부). 이름은 원래 z14부터.
 - 측정은 네트워크 편차가 커서(같은 조건 기준이 12.8~28.4초) 새 구역 순간이동 테스트로는 차이를 못 가림. 같은 회차 비교로 v143이 같거나 빠름.
 - v144: 같은 회사가 데이터에 여러 표기("東京地下鉄", "Tokyo Metro")로 있어 회사 이름이 섞이고(Tokyo Metro / 도쿄메트로) 같은 노선이 두 줄로 나왔다. `koCompany`는 operators.js가 아는 회사면 그 한국어 이름, `stationLines`의 묶음 키는 `companyKey`(operators.js id). 큰 역 12곳 카드에서 영어 회사명·중복 노선·괄호 밖 일본어 0.
+
+## v145 노선 전체 보기, 일정 구간 강조
+
+- 노선 모양·역 순서 `data/line-shapes.json`: `tools/build-line-shapes.mjs <overpass 응답들>`이 stations-national.json 노선(같은 인덱스, build-stations.mjs와 같은 접기 규칙)마다 OSM 선로(way별 polyline, 약 8m 단순화)와 운행 순서 역 목록(정차역이 가장 많은 route; 노선 역의 70% 미만이면 가까운 역끼리 이어 순서를 만듦)을 만든다. Overpass 질의는 도구 머리말에 있다(`out geom`, 상자는 build-stations.mjs와 같음). kumi 미러는 오류를 HTML 200으로 주니 JSON인지 확인할 것. MLIT N02는 노선 이름이 OSM과 달라(「3号線銀座線」) 짝짓기가 어렵고 OSM으로 충분해서 쓰지 않았다. 처음 노선을 열 때만 받는다.
+- 역 카드의 노선 줄(`.pc-line-link`)이나 검색의 노선 결과 → `showLine(idx, from)`: 장소 카드 자리에 노선 카드(`lineCard`: 마크, 이름, 회사, 운행 순서 역 목록 — 역을 누르면 역 카드, 뒤로 버튼으로 노선 카드), 지도는 노선 색(`lineColor`, 마크 색 우선)으로 `jrm-line` 레이어에 그리고 카드 오른쪽에 맞춰 fitBounds. 노선을 보는 동안 일정 경로선은 옅게(0.25). 닫기·다른 장소 열기로 지움.
+- 노선 검색(`lineMatches`): 한국어·일본어·기호(JY) 이름, 정확히 같음 > 앞부분 > 포함, 회사+이름으로 중복 제거, 최대 4개. 검색어가 선/線/line으로 끝나면 Google 결과 앞, 아니면 뒤(Google 순서는 그대로). OSM의 운행 계통 변형(끝이 新·区間 등, ・가 2개 이상)은 뺀다. Google 요청이 실패해도 노선 결과는 나온다.
+- 역 장소 카드에는 위키백과 사진을 넣지 않는다(사용자 요청): 지도 역(`p.station`)·자동완성 유형이 역이면 받지도 않고, 카드에서 `stationFor`·유형으로 역이면 그리지 않는다.
+- 일정의 열차 줄(`.hl-able`)을 누르면 그 구간(leg)만 진하게, 나머지는 지도·목록 모두 옅게(`highlightLeg`, 경로선 feature의 `leg` 속성) 하고 지도를 그 구간에 맞춘다. 다시 누르기·Esc·지도 빈 곳 클릭으로 해제. 다른 일차로 가면 자동 해제.

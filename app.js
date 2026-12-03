@@ -1521,6 +1521,9 @@
   const N = window.JRMNames;
   const LS_NAMES = 'jrm:names:v2';
   const learned = load(LS_NAMES, {});
+  // names learned wrong before v138: one piece took a longer title with "·" ("舎人ライナー" → "도쿄도 교통국
+  // 닛포리·도네리 라이너"). Dropped so they are looked up again.
+  for (const [ja, ko] of Object.entries(learned)) if (ko && /·/.test(ko) && !/[・·/]/.test(ja)) delete learned[ja];
   const nameQueue = new Map(); // ja → { kind: 'station' | 'line' | 'company', coord }
   let nameTimer = null;
   const nameFailed = new Set(); // lookups that hit a network error: not again this session
@@ -1609,6 +1612,9 @@
     const p = j.query?.pages?.[0];
     const base = wikiTitle(ja, kind).replace(/駅.*$/, '');
     if (!p || !p.title.normalize('NFKC').includes(base)) return null;
+    // a piece of a name must not take a longer article's title: "舎人ライナー" found
+    // "東京都交通局日暮里・舎人ライナー" and became "도쿄도 교통국 닛포리·도네리 라이너"
+    if (/[・·]/.test(p.title) && !/[・·]/.test(base)) return null;
     const ko = p.langlinks?.[0]?.title;
     return ko ? cleanKo(ko, kind) : null;
   }
@@ -4054,6 +4060,9 @@
     const stationsOf = new Map();
     d.stations.forEach((st) => { for (const i of st[5]) (stationsOf.get(i) || stationsOf.set(i, []).get(i)).push(st); });
     d.lines.forEach((L, i) => {
+      // OpenStreetMap's "JR常磐線" (the line through 日暮里, 上野) says JL, the local line on the Chiyoda
+      // line that never comes here: it is JJ
+      if (L.n === 'JR常磐線' && L.ref === 'JL') L.ref = 'JJ';
       if (!BAD.test(L.op || '')) return;
       if (/^西武/.test(L.n)) L.op = '西武鉄道';
       else if (/^名古屋鉄道|^名鉄/.test(L.n)) L.op = '名古屋鉄道';
@@ -4098,15 +4107,20 @@
   // (東武大師線 / 東武鉄道大師線), so the name without the operator is the key. Not the symbol and
   // colour: branches share them (京王線 and 相模原線, スカイツリーライン and 大師線) and are lines of their own.
   const LINE_OPS = /^(東日本旅客鉄道|JR東日本|JR|東京地下鉄|東京メトロ|東京都交通局|都営|東武鉄道|東武|京王電鉄|京王|京成電鉄|京成|小田急電鉄|小田急|東急電鉄|東急|西武鉄道|西武|京浜急行電鉄|京急|相模鉄道|相鉄)\s*/;
+  // The service type after the name ("京成電鉄 京成本線 通勤", "… 快速") is the same line too: one row,
+  // under its shortest name.
+  const SERVICE_TAIL = /\s+(通勤|快速|区間|区快|特急|急行|準急|普通|各停|快特|特|新|準|みやこ路|シャトル)$/;
   function stationLines(st) {
-    const seen = new Set(), out = [];
+    const byKey = new Map();
     for (const i of st[5]) {
       const L = stationsData.lines[i];
-      const bare = String(L.n || '').normalize('NFKC').replace(LINE_OPS, '');
-      const k = /^(線|ライン)$/.test(bare) ? L.n : bare;
-      if (!seen.has(k)) { seen.add(k); out.push(L); }
+      // the operator twice ("京成電鉄 京成本線" and "京成本線" both → 本線), so the key carries the operator
+      const bare = String(L.n || '').normalize('NFKC').replace(LINE_OPS, '').replace(LINE_OPS, '').replace(SERVICE_TAIL, '').trim();
+      const k = /^(線|ライン)$/.test(bare) ? L.n : `${jrCompany(L.op || '')}|${bare}`;
+      const had = byKey.get(k);
+      if (!had || String(L.n).length < String(had.n).length) byKey.set(k, L);
     }
-    return out;
+    return [...byKey.values()];
   }
   const lineStep = (L) => ({ line: L.n, company: L.op, color: L.c || '#888', fromNo: L.ref ? { s: L.ref } : null });
   function lineBadge(L) {

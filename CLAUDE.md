@@ -456,3 +456,4 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 역 레이어를 정적 벡터 타일로: `tools/build-station-tiles.mjs`(npm i --no-save geojson-vt@3 vt-pbf@3)가 `data/station-tiles/12/x/y.pbf` 2,380개(752KB)와 `index.json`(타일 키, maxOps, 운영사 190곳)을 만든다. 이름(ko)·마크(o0…)·환승 여부(major)를 빌드 때 계산(fixLineOperators와 같은 보정 포함) → 브라우저는 시작 때 9,219역의 운영사 해석·GeoJSON 타일링을 하지 않는다. `jrmst://` 프로토콜은 index에 없는 타일(바다 등)을 요청 없이 빈 타일로. 타일이 없으면 예전처럼 GeoJSON(buffer 64). 역 데이터나 operators/names를 바꾸면 이 도구를 다시 돌릴 것.
 - 역 레이어 두 개: `jrm-station-major`(z12~14, 노선 또는 운영사 2개 이상만), `jrm-station-label`(z14~, 전부). 이름은 원래 z14부터.
 - 측정은 네트워크 편차가 커서(같은 조건 기준이 12.8~28.4초) 새 구역 순간이동 테스트로는 차이를 못 가림. 같은 회차 비교로 v143이 같거나 빠름.
+- v144: 같은 회사가 데이터에 여러 표기("東京地下鉄", "Tokyo Metro")로 있어 회사 이름이 섞이고(Tokyo Metro / 도쿄메트로) 같은 노선이 두 줄로 나왔다. `koCompany`는 operators.js가 아는 회사면 그 한국어 이름, `stationLines`의 묶음 키는 `companyKey`(operators.js id). 큰 역 12곳 카드에서 영어 회사명·중복 노선·괄호 밖 일본어 0.

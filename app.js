@@ -1750,8 +1750,14 @@
   function koCompany(ja) {
     if (!ja) return '';
     const brand = jrCompany(jaShow(ja));
+    // a company operators.js knows has one Korean name however the data spells it
+    // ("東京地下鉄", "Tokyo Metro" → 도쿄메트로)
+    const known = O.identify(brand, { knownOnly: true });
+    if (known.length === 1 && /[가-힣]/.test(known[0].label)) return known[0].label;
     return N.hasJapanese(brand) ? koOf(brand, 'company') || brand : brand;
   }
+  // one key per company for grouping, whatever the spelling (operators.js id, else the JR brand)
+  const companyKey = (op) => O.identify(jaShow(op || ''), { knownOnly: true })[0]?.id || jrCompany(op || '');
   function gateJk(ja) {
     if (!ja) return null;
     const ko = N.gateKo(ja, learned);
@@ -4230,7 +4236,7 @@
       const L = stationsData.lines[i];
       // the operator twice ("京成電鉄 京成本線" and "京成本線" both → 本線), so the key carries the operator
       const bare = String(L.n || '').normalize('NFKC').replace(LINE_OPS, '').replace(LINE_OPS, '').replace(SERVICE_TAIL, '').trim();
-      const k = /^(線|ライン)$/.test(bare) ? L.n : `${jrCompany(L.op || '')}|${bare}`;
+      const k = /^(線|ライン)$/.test(bare) ? L.n : `${companyKey(L.op)}|${bare}`;
       const had = byKey.get(k);
       if (!had || String(L.n).length < String(had.n).length) byKey.set(k, L);
     }

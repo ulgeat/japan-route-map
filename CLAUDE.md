@@ -392,3 +392,11 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 사용자: "지도 끌기·확대에서 끊김". 실제 GPU(Iris Xe) 헤드리스로 프레임 측정: 이미 본 곳은 60fps, **처음 보는 곳을 확대할 때** 한 프레임 250~570ms 멈춤. CPU 프로파일: MapLibre의 로컬 CJK 글리프 생성(TinySDF, `measureText`·`getImageData`·`_drawGlyph`)이 메인 스레드를 점유. 한국어+일본어 두 줄 라벨이라 새 글자가 많다. 역 레이어·전국 역 데이터·타일 역 레이어 껐다 켜도 차이 없음.
 - `new ml.Map({ localIdeographFontFamily: false })` → 글리프를 OpenFreeMap 글꼴 서버(한글·한자·가나 범위 제공, 범위당 ~190KB, gzip, 7일 캐시)에서 받아 워커가 처리. 최악 프레임 567 → 117ms, 오사카·교토는 끊김 없음. 첫 방문 글리프 다운로드 0.76MB → 약 4.8MB(이후 캐시). `?glyphs=local`이면 예전 방식(비교용).
 - 측정 스크립트 요령: GPU 사용은 puppeteer `args: ['--use-angle=d3d11', '--enable-gpu']`, rAF 간격으로 50ms 넘는 프레임을 센다. 'idle'을 기다릴 때는 시간 상한을 둘 것(가끔 안 옴).
+
+## v133 렌더링 최적화 (사용자가 준 분석 4항목 적용)
+
+- 역 마크: `icons/operators/sprite.png`+`.json`(로고 189개를 36px 높이로 한 장에, 426KB; `tools/build-operator-sprite.mjs`로 생성, puppeteer-core 필요)을 한 번 받아 `addImage`. 역 GeoJSON은 마크 이름까지 넣어 **한 번만** 만들고 moveend의 `loadMarks`/`setData`는 없앴다(v130의 이동마다 전국 9,219역 재배치가 원인). 스프라이트에 없는 마크만 SVG로 따로.
+- 글리프: 기본값을 다시 로컬(`localIdeographFontFamily: 'sans-serif'`)로. 사용자: 멈춤보다 "그려지는 게 느린" 것이 문제 — 서버 글리프는 새 글자 범위를 받아야 라벨이 나온다. `?glyphs=server`로 비교 가능.
+- 전국 자료(`nationalCoverage`)가 있으면 타일 역 레이어(`jrm-station-tiles`)와 `stationCover`의 `within` 필터를 만들지 않는다.
+- 번역 후 타일 재로드는 v131 그대로(멈춘 뒤, 10초 간격, 20초 상한).
+- 측정(새 구역 8곳을 z16으로 이동해 idle까지, 실제 GPU·175% 배율): 한국어 라벨 타일 처리(`jrmko://` 재작성 + 스타일)가 있으면 총 23~25초, `?ko=off`(원본 OpenFreeMap)면 11~15초. 번역을 막아도 같고, ko 작업자를 3개로 늘려도 같아서(계산량이 병목이 아님) 풀은 넣지 않았다. 네트워크 편차가 커서 재작성과 스타일 중 어느 쪽인지는 아직 못 가림. `?ko=off`는 비교용으로 남김.

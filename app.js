@@ -2177,29 +2177,38 @@
     g.fillText(op.short, width / 2, height / 2, width - 12);
     return g.getImageData(0, 0, width, height);
   }
-  // Operator marks become map images ("op-<id>") only when a station using them is in view: the files
-  // are 4.7 MB in all (a few embed photos), too much to fetch before the stations can be drawn.
-  // Resolves true when it added any (the station source is then laid out again to show them).
-  const opImageJobs = new WeakMap(); // map → Map(id → Promise)
+  // Operator marks as map images ("op-<id>"), all at once from one packed image like a map style's
+  // sprite (icons/operators/sprite.png + .json, built by tools/build-operator-sprite.mjs; 36 px high,
+  // ~430 KB instead of ~190 SVG files and 4.7 MB). Registered before the station source is made, so the
+  // source is never laid out again. A mark missing from the sprite: fetched and drawn on its own.
+  const SPRITE_H = 36, MARK_CSS_H = 13.8;
   async function addOperatorLogos(map, ops) {
-    if (!opImageJobs.has(map)) opImageJobs.set(map, new Map());
-    const jobs = opImageJobs.get(map);
     if (!map.hasImage('op-none')) map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
-    const fresh = ops.filter((op) => !jobs.has(op.id)).map((op) => {
-      const job = (async () => {
-        const id = `op-${op.id}`;
-        try {
-          const image = op.logo ? await svgImage(op.logo, 72) : fallbackOperatorImage(op);
-          if (!map.hasImage(id)) map.addImage(id, image, { pixelRatio: op.logo ? 5.2 : 3.4 });
-        } catch (e) {
-          try { if (!map.hasImage(id)) map.addImage(id, fallbackOperatorImage(op), { pixelRatio: 3.4 }); } catch { console.warn('operator mark', op.id, e); }
-        }
-      })();
-      jobs.set(op.id, job);
-      return job;
-    });
-    await Promise.all(fresh);
-    return fresh.length > 0;
+    let sheet = null, index = {};
+    try {
+      const [json, blob] = await Promise.all([
+        fetch(`icons/operators/sprite.json?v=${SELF_VERSION || 0}`).then((r) => r.json()),
+        fetch(`icons/operators/sprite.png?v=${SELF_VERSION || 0}`).then((r) => r.blob()),
+      ]);
+      const bmp = await createImageBitmap(blob);
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      sheet = c.getContext('2d', { willReadFrequently: true });
+      sheet.drawImage(bmp, 0, 0);
+      index = json;
+    } catch (e) { console.warn('operator sprite', e); }
+    await Promise.all(ops.map(async (op) => {
+      const id = `op-${op.id}`;
+      if (map.hasImage(id)) return;
+      const r = sheet && index[op.id];
+      try {
+        if (r) map.addImage(id, sheet.getImageData(r.x, r.y, r.width, r.height), { pixelRatio: SPRITE_H / MARK_CSS_H });
+        else if (op.logo) map.addImage(id, await svgImage(op.logo, 72), { pixelRatio: 72 / MARK_CSS_H });
+        else map.addImage(id, fallbackOperatorImage(op), { pixelRatio: 3.4 });
+      } catch (e) {
+        try { map.addImage(id, fallbackOperatorImage(op), { pixelRatio: 3.4 }); } catch { console.warn('operator mark', op.id, e); }
+      }
+    }));
   }
 
   // a Google-style station mark: small rounded grey square with a white train
@@ -2259,15 +2268,17 @@
       this.el.replaceChildren();
       this.el.classList.add('ml');
       let style = OFM_STYLE;
-      try { style = await koStyle(ml); } catch (e) { console.warn('Korean labels unavailable, plain OpenFreeMap', e); }
+      if (params.get('ko') !== 'off') { // ?ko=off: OpenFreeMap as it comes, to compare
+        try { style = await koStyle(ml); } catch (e) { console.warn('Korean labels unavailable, plain OpenFreeMap', e); }
+      }
       this.map = new ml.Map({
         container: this.el, style,
         center: [139.76, 35.68], zoom: 12, attributionControl: { compact: true },
-        // Korean / Japanese glyphs from the font server, worked up in the tile workers. MapLibre's default
-        // draws each new CJK glyph on the main thread (TinySDF: measureText + getImageData), which froze
-        // the map for 0.25–0.6 s at a time when zooming into a new area (Korean + Japanese labels = many
-        // glyphs). The server ranges are ~190 KB each (gzip, cached 7 days). ?glyphs=local: the old way.
-        localIdeographFontFamily: params.get('glyphs') === 'local' ? 'sans-serif' : false,
+        // Korean / Japanese glyphs drawn by the browser (MapLibre's default): labels appear at once. From the
+        // font server instead (v132) there were no main-thread hitches, but every new area waited for
+        // ~190 KB glyph ranges before its labels showed, and the user found the slow drawing worse.
+        // ?glyphs=server: the font server, to compare.
+        localIdeographFontFamily: params.get('glyphs') === 'server' ? false : 'sans-serif',
       });
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
       this.map.on('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
@@ -2284,7 +2295,9 @@
       const sd = await loadStations();
       // Every station from the map tiles, in Korean where the tile worker knows it; where the station data
       // (OpenStreetMap lines, operator logos) covers the area, that layer above it shows them instead.
-      if (vec) {
+      // The national data covers all of Japan, so this layer (and its costly 'within' test on every
+      // tile) is only for when the station data could not be loaded or covers part of the country.
+      if (vec && !sd?.nationalCoverage) {
         const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['match', ['get', 'subclass'], ['station', 'subway', 'tram_stop'], true, false]];
         const jaName = ['coalesce', ['get', 'name:nonlatin'], ['get', 'name']];
         if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
@@ -2318,26 +2331,15 @@
           const companies = stationCompanies(st);
           const shown = companies.length ? companies : [UNKNOWN_OPERATOR];
           opsOf.set(i, shown);
+          shown.forEach((op, n) => { props[`o${n}`] = `op-${op.id}`; });
           props.operatorCount = shown.length;
           return { type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [st[4], st[3]] } };
         });
-        // o0, o1 …: the marks already on the map, in order (one not added yet would only warn)
-        const setMarks = () => features.forEach((f, i) => {
-          let n = 0;
-          for (const op of opsOf.get(i)) if (this.map.hasImage(`op-${op.id}`)) f.properties[`o${n++}`] = `op-${op.id}`;
-          for (; n < f.properties.operatorCount; n++) delete f.properties[`o${n}`];
-        });
-        const stationGeo = { type: 'FeatureCollection', features };
-        this.map.addSource('jrm-stations', { type: 'geojson', data: stationGeo });
-        // marks for the stations in view, fetched as the map moves (see addOperatorLogos)
-        const loadMarks = async () => {
-          if (this.map.getZoom() < 13.5) return; // the marks show from z14
-          const b = this.map.getBounds(), want = new Map();
-          features.forEach((f, i) => { if (b.contains(f.geometry.coordinates)) for (const op of opsOf.get(i)) want.set(op.id, op); });
-          if (await addOperatorLogos(this.map, [...want.values()])) { setMarks(); this.map.getSource('jrm-stations')?.setData(stationGeo); }
-        };
-        this.map.on('moveend', loadMarks);
-        loadMarks();
+        // every mark is on the map before the source is made: the source is set once, never again
+        const allOps = new Map();
+        for (const shown of opsOf.values()) for (const op of shown) allOps.set(op.id, op);
+        await addOperatorLogos(this.map, [...allOps.values()]);
+        this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features } });
         const logoCount = Math.max(1, ...features.map((f) => f.properties.operatorCount));
         const slot = (k) => [k ? ['case', ['has', `o${k}`], k % 4 === 0 ? '\n' : '  ', ''] : '', {},
           ['image', ['coalesce', ['get', `o${k}`], 'op-none']], {}];

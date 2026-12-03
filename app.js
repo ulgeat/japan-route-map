@@ -828,11 +828,13 @@
     }));
   }
 
-  // the nearest station in the station data within NEAR_STATION_M, or null
+  // the nearest station with lines in the station data within NEAR_STATION_M, or null. (Operator-only
+  // points of the national data include stops inside the 関西空港 terminal, as unreachable as the airport.)
   const NEAR_STATION_M = 1500;
   function nearStation(p) {
     let best = null, bestD = NEAR_STATION_M;
     for (const st of stationsData?.stations || []) {
+      if (!st[5].length) continue;
       const d = haversine(p, { lat: st[3], lng: st[4] });
       if (d < bestD) { best = st; bestD = d; }
     }
@@ -1704,30 +1706,25 @@
   }
   // Operators: Korean only, Japanese on hover. The line name next to it already shows the operator
   // in Japanese, and nested brackets such as "(東京地下鉄(メトロ))" are hard to read.
-  // Operator logos from Wikimedia Commons in icons/operators/ (see CREDITS.md there); wide logos were
-  // cropped to their mark. "北総鉄道/京成電鉄" gets both logos.
-  const OPERATOR_LOGOS = [
-    [/東京地下鉄|東京メトロ/, 'metro'], [/東京都交通局|都営/, 'toei'], [/JR東日本|東日本旅客/, 'jre'],
-    [/JR東海|東海旅客/, 'jrc'], [/JR西日本|西日本旅客/, 'jrw'], [/京成/, 'keisei'], [/京浜急行|京急/, 'keikyu'],
-    [/東武/, 'tobu'], [/東急/, 'tokyu'], [/小田急/, 'odakyu'], [/西武/, 'seibu'], [/東京モノレール/, 'monorail'],
-    [/首都圏新都市|つくばエクスプレス/, 'tx'], [/北総/, 'hokuso'], [/東京臨海|りんかい/, 'rinkai'],
-    [/JR九州|九州旅客|JR Kyushu/, 'jrk'], [/JR北海道|北海道旅客/, 'jrh'], [/Osaka Metro|大阪市高速/, 'osakametro'],
-    [/南海/, 'nankai'], [/阪急/, 'hankyu'], [/阪神電気|阪神電鉄/, 'hanshin'], [/京阪/, 'keihan'], [/近畿日本|近鉄|Kintetsu/, 'kintetsu'],
-    [/名古屋鉄道|名鉄/, 'meitetsu'], [/西日本鉄道|西鉄/, 'nishitetsu'], [/^京都市/, 'kyotosubway'], [/^神戸市/, 'kobesubway'],
-    [/^名古屋市/, 'nagoyasubway'], [/^仙台市/, 'sendaisubway'], [/^福岡市/, 'fukuokasubway'], [/広島電鉄/, 'hiroden'],
-    [/沖縄都市モノレール/, 'yuirail'],
-  ];
-  function operatorLogos(ja) {
-    const parts = jaShow(ja).split(/[/／・]/);
-    const keys = [...new Set(parts.map((p) => OPERATOR_LOGOS.find(([re]) => re.test(p))?.[1]).filter(Boolean))];
-    return keys.map((k) => h('img', {
-      class: 'op-logo', src: `icons/operators/${k}.svg`, alt: '', 'aria-hidden': 'true', loading: 'lazy',
-      onerror: (e) => e.currentTarget.remove(),
-    }));
+  // Operator marks: operators.js (window.JRMOperators) turns a company name into one shared id and
+  // its mark (icons/operators/ and marks/, see CREDITS.md there; ids and aliases in operator-catalog.js).
+  // "北総鉄道/京成電鉄" gets both marks. A company without a mark gets a small name badge.
+  const O = window.JRMOperators;
+  const UNKNOWN_OPERATOR = { id: 'unknown', label: '운영사 정보 미확인', short: '?', logo: null };
+  const stationCompanies = (st) => O.stationOperators(st, stationsData);
+  function operatorFallback(op) { return h('span', { class: 'op-fallback', title: op.label }, op.short); }
+  // value: a company name, or an operator from stationCompanies. knownOnly: no name badge for a company
+  // the resolver does not know (route cards, where the name is written next to it anyway)
+  function operatorLogos(value, knownOnly = false) {
+    const ops = value && typeof value === 'object' && value.id ? [value] : O.identify(value, { knownOnly });
+    return ops.map((op) => (op.logo
+      ? h('img', { class: 'op-logo', src: op.logo, alt: op.label, title: op.label, loading: 'lazy',
+        onerror: (e) => e.currentTarget.replaceWith(operatorFallback(op)) })
+      : knownOnly ? null : operatorFallback(op)));
   }
   function companyKo(ja) {
     if (!ja) return null;
-    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(ja), koOf(jaShow(ja), 'company') || jaShow(ja));
+    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(jaShow(ja), true), koOf(jaShow(ja), 'company') || jaShow(ja));
   }
   function gateJk(ja) {
     if (!ja) return null;
@@ -2142,7 +2139,7 @@
     const vb = /viewBox="([^"]+)"/.exec(tag)?.[1]?.trim().split(/[\s,]+/).map(Number);
     const wa = parseFloat(/\bwidth="([\d.]+)/.exec(tag)?.[1]), ha = parseFloat(/\bheight="([\d.]+)/.exec(tag)?.[1]);
     const ratio = vb?.length === 4 && vb[3] ? vb[2] / vb[3] : wa && ha ? wa / ha : 1;
-    const W = Math.max(1, Math.round(H * ratio));
+    const W = Math.max(1, Math.round(H * Math.min(ratio, 4))); // a long wordmark fits (letterboxed) in 4:1
     const fixed = tag.replace(/\s(width|height)="[^"]*"/g, '').replace(/^<svg/, `<svg width="${W}" height="${H}"${vb ? '' : ` viewBox="0 0 ${wa || W} ${ha || H}"`}`);
     const blob = new Blob([text.replace(tag, fixed)], { type: 'image/svg+xml' });
     const img = new Image();
@@ -2154,15 +2151,42 @@
     URL.revokeObjectURL(img.src);
     return c.getContext('2d').getImageData(0, 0, W, H);
   }
-  async function addOperatorLogos(map) {
-    const ok = new Set();
-    await Promise.all([...new Set(OPERATOR_LOGOS.map(([, k]) => k))].map(async (k) => {
-      try { map.addImage(`op-${k}`, await svgImage(`icons/operators/${k}.svg`, 72), { pixelRatio: 5.2 }); ok.add(k); } catch (e) { console.warn('logo', k, e); }
-    }));
-    map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
-    return ok;
+  // a company without a mark (or whose file fails): its short name on a white rounded badge
+  function fallbackOperatorImage(op) {
+    const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), height = 48;
+    g.font = 'bold 24px sans-serif';
+    const width = Math.min(190, Math.max(48, Math.ceil(g.measureText(op.short).width) + 18));
+    canvas.width = width; canvas.height = height;
+    g.fillStyle = '#ffffff'; g.beginPath(); g.roundRect(1, 1, width - 2, height - 2, 7); g.fill();
+    g.strokeStyle = '#69717a'; g.lineWidth = 2; g.stroke();
+    g.fillStyle = '#27313d'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(op.short, width / 2, height / 2, width - 12);
+    return g.getImageData(0, 0, width, height);
   }
-  const opLogoKey = (op) => OPERATOR_LOGOS.find(([re]) => re.test(op))?.[1] || null;
+  // Operator marks become map images ("op-<id>") only when a station using them is in view: the files
+  // are 4.7 MB in all (a few embed photos), too much to fetch before the stations can be drawn.
+  // Resolves true when it added any (the station source is then laid out again to show them).
+  const opImageJobs = new WeakMap(); // map → Map(id → Promise)
+  async function addOperatorLogos(map, ops) {
+    if (!opImageJobs.has(map)) opImageJobs.set(map, new Map());
+    const jobs = opImageJobs.get(map);
+    if (!map.hasImage('op-none')) map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
+    const fresh = ops.filter((op) => !jobs.has(op.id)).map((op) => {
+      const job = (async () => {
+        const id = `op-${op.id}`;
+        try {
+          const image = op.logo ? await svgImage(op.logo, 72) : fallbackOperatorImage(op);
+          if (!map.hasImage(id)) map.addImage(id, image, { pixelRatio: op.logo ? 5.2 : 3.4 });
+        } catch (e) {
+          try { if (!map.hasImage(id)) map.addImage(id, fallbackOperatorImage(op), { pixelRatio: 3.4 }); } catch { console.warn('operator mark', op.id, e); }
+        }
+      })();
+      jobs.set(op.id, job);
+      return job;
+    });
+    await Promise.all(fresh);
+    return fresh.length > 0;
+  }
 
   // a Google-style station mark: small rounded grey square with a white train
   function stationIcon() {
@@ -2265,25 +2289,46 @@
       }
       if (sd) {
         if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
-        // under the name: the logos of the companies whose trains stop there (up to 4)
-        const logos = await addOperatorLogos(this.map);
+        // under the name: the marks of every company there (station data st[6], else its lines'
+        // operators), four to a row; "?" where the company is not known
+        const opsOf = new Map(); // feature index → operators
         const features = sd.stations.map((st, i) => {
           const props = { i, ja: st[0] };
           const ko = st[1] || N.ko(st[0], learned);
-          if (ko && !N.hasJapanese(ko)) props.ko = ko.replace(/〈.*〉$/, '');
-          const ops = [...new Set(stationLines(st).map((L) => opLogoKey(L.op)).filter((k) => k && logos.has(k)))];
-          ops.slice(0, 4).forEach((k, n) => { props[`o${n}`] = `op-${k}`; });
+          if (ko && !N.hasJapanese(ko)) props.ko = ko.replace(/〈.*〉$/, '').trim();
+          const companies = stationCompanies(st);
+          const shown = companies.length ? companies : [UNKNOWN_OPERATOR];
+          opsOf.set(i, shown);
+          props.operatorCount = shown.length;
           return { type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [st[4], st[3]] } };
         });
-        this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features } });
-        const slot = (k) => [k ? '  ' : '', {}, ['image', ['coalesce', ['get', `o${k}`], 'op-none']], {}];
+        // o0, o1 …: the marks already on the map, in order (one not added yet would only warn)
+        const setMarks = () => features.forEach((f, i) => {
+          let n = 0;
+          for (const op of opsOf.get(i)) if (this.map.hasImage(`op-${op.id}`)) f.properties[`o${n++}`] = `op-${op.id}`;
+          for (; n < f.properties.operatorCount; n++) delete f.properties[`o${n}`];
+        });
+        const stationGeo = { type: 'FeatureCollection', features };
+        this.map.addSource('jrm-stations', { type: 'geojson', data: stationGeo });
+        // marks for the stations in view, fetched as the map moves (see addOperatorLogos)
+        const loadMarks = async () => {
+          if (this.map.getZoom() < 13.5) return; // the marks show from z14
+          const b = this.map.getBounds(), want = new Map();
+          features.forEach((f, i) => { if (b.contains(f.geometry.coordinates)) for (const op of opsOf.get(i)) want.set(op.id, op); });
+          if (await addOperatorLogos(this.map, [...want.values()])) { setMarks(); this.map.getSource('jrm-stations')?.setData(stationGeo); }
+        };
+        this.map.on('moveend', loadMarks);
+        loadMarks();
+        const logoCount = Math.max(1, ...features.map((f) => f.properties.operatorCount));
+        const slot = (k) => [k ? ['case', ['has', `o${k}`], k % 4 === 0 ? '\n' : '  ', ''] : '', {},
+          ['image', ['coalesce', ['get', `o${k}`], 'op-none']], {}];
         this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: 'jrm-stations', minzoom: 12,
           layout: {
             'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.7, 16, 1.05],
             'icon-padding': 4, 'text-optional': true,
             'text-field': ['step', ['zoom'], '',
               14, ['format', ['case', ['has', 'ko'], ['concat', ['get', 'ko'], '역'], ['concat', ['get', 'ja'], '駅']], {}, '\n', {},
-                ['get', 'ja'], { 'font-scale': 0.78 }, '\n', {}, ...[0, 1, 2, 3].flatMap(slot)]],
+                ['get', 'ja'], { 'font-scale': 0.78 }, '\n', {}, ...Array.from({ length: logoCount }, (_, k) => k).flatMap(slot)]],
             'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 14, 10.5, 16, 12.5],
             'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 10,
           },
@@ -2818,7 +2863,7 @@
     // where it ends: the operator's line where it was boarded, the one nearest the feed's colour.
     // Only when the end is a station of the data too: a tram stop named like the subway station
     // beside it (札幌 すすきの) is not on the subway.
-    if (!stationsNamed(s.to, s.toCoord).length) return null;
+    if (!stationsNamed(s.to, s.toCoord).some((st) => st[5].length)) return null; // (the national data has tram stops too)
     const own = stationsNamed(s.from, s.fromCoord).flatMap((st) => st[5]).map((i) => stationsData.lines[i])
       .filter((x) => jrCompany(x.op) === jrCompany(op) && x.ref);
     const best = own.sort((x, y) => hexDist(x.c, s.color) - hexDist(y.c, s.color))[0];
@@ -3059,7 +3104,7 @@
     const src = lineIcon(s);
     if (src) return iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s));
     const logo = !lineSymbol(s) && operatorLogoKey(s);
-    return logo ? iconOr(`icons/operators/${logo}.svg`, '', 'lmark-img', () => drawnMark(s)) : drawnMark(s);
+    return logo ? iconOr(logo, '', 'lmark-img', () => drawnMark(s)) : drawnMark(s);
   }
   // A ride with no line symbol (named trains: はるか) shows its operator's logo instead of an empty
   // ring. The per-trip feed names every JR company just "JR": which one comes from the station data
@@ -3074,7 +3119,8 @@
       }
       op = jrNear(s.fromCoord) || jrNear(s.toCoord) || op;
     }
-    return OPERATOR_LOGOS.find(([re]) => re.test(op))?.[1] || null;
+    // the mark's file (operators.js), or null
+    return O.identify(op, { knownOnly: true }).find((x) => x.logo)?.logo || null;
   }
   function jrNear(c) {
     if (!c) return null;
@@ -3345,7 +3391,7 @@
     const logo = !sym && operatorLogoKey(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
       sym ? (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', mark) : mark())
-        : logo && h('img', { class: 'pill-op', src: `icons/operators/${logo}.svg`, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }),
+        : logo && h('img', { class: 'pill-op', src: logo, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }),
       short);
   }
 
@@ -3914,7 +3960,9 @@
   // ── stations: which lines stop there (data/stations.json, built from OpenStreetMap) ──
   let stationsData = null, stationsLoading = null;
   function loadStations() {
-    stationsLoading ||= fetch(`data/stations.json?v=${SELF_VERSION || 0}`).then((r) => r.json())
+    // stations-national.json: stations.json's 2,724 stations and 325 lines (same indexes) plus the rest of
+    // Japan from MLIT N02 with only their operators (st[6]: operator ids / names, st[7]: source)
+    stationsLoading ||= fetch(`data/stations-national.json?v=${SELF_VERSION || 0}`).then((r) => r.json())
       .then((d) => (stationsData = d)).catch((e) => { console.warn('stations data', e); stationsLoading = null; return null; });
     return stationsLoading;
   }
@@ -3974,16 +4022,21 @@
     }
     return out;
   }
+  // operators (with marks) always; lines and station-layout links where the data has the lines
+  // (most stations outside the big cities have only their operator)
   function stationSection(st) {
-    const lines = stationLines(st);
-    if (!lines.length) return null;
+    const lines = stationLines(st), companies = stationCompanies(st);
     return h('div', { class: 'pc-station' },
-      h('div', { class: 'pc-sec' }, '지나는 노선'),
-      h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L),
+      h('div', { class: 'pc-sec' }, '운영사'),
+      companies.length
+        ? h('ul', { class: 'pc-operators' }, companies.map((op) => h('li', null, operatorLogos(op), h('span', null, op.label))))
+        : h('p', { class: 'pc-unknown' }, '운영사 정보를 확인하지 못했습니다.'),
+      lines.length > 0 && h('div', { class: 'pc-sec' }, '지나는 노선'),
+      lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L),
         h('span', { class: 'ln' }, koOf(cleanName(L.n, 'line'), 'line') || L.n),
         h('span', { class: 'op' }, companyKo(L.op))))),
-      h('div', { class: 'pc-sec' }, '역 구내도 (공식 사이트)'),
-      h('div', { class: 'pc-yard' }, yardLinks(st, lines)));
+      lines.length > 0 && h('div', { class: 'pc-sec' }, '역 구내도 (공식 사이트)'),
+      lines.length > 0 && h('div', { class: 'pc-yard' }, yardLinks(st, lines)));
   }
 
   // Every visit of a place across the days: "1일차 2번, 3일차 1번"

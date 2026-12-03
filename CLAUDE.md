@@ -372,3 +372,11 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 - 사용자 결정: Google 지도 대신 OpenFreeMap(MapLibre). `init`이 키와 상관없이 `startFallbackMap`(OFM → 실패 시 SVG). Google 키는 장소 검색(Places REST `searchText`·autocomplete), 장소 정보, 도보·자동차 경로(Routes), 긴 도보 보정에만 쓴다. Maps JavaScript 스크립트는 불러오지 않는다(`searchGoogle`도 REST만). `GoogleMapView`·`startGoogleMap`·`loadGoogleMaps`는 남겨 두었지만 호출되지 않는다.
 - 위의 "Maps Demo Key 한도" 절의 지도 로드 한도는 이제 해당 없음(Places·Routes 한도는 그대로).
+
+## v130 역 운영사 마크 (수정본 `japan-route-map-osm-20261203`의 「운영사 마크 적용 방법.md」대로 병합)
+
+- `operator-catalog.js`(`window.JRMOperatorCatalog`, 회사별 id·별칭·마크 경로·출처) + `operators.js`(`window.JRMOperators.identify(name)`, `stationOperators(st, data)`)를 app.js보다 먼저 불러온다. 옛 `OPERATOR_LOGOS` 정규식 목록은 없앴다. 마크 이미지는 수정본 `dist/icons/operators/`(본사 로고 + `marks/` 156개, 출처는 그 CREDITS.md)로 바꿨다. v126에서 넣었던 osakametro·kyotosubway 등 중복 로고는 지웠다(해석기는 osaka·kyoto·nagoya·fukuoka·sendai·okinawa·jrq를 씀).
+- 역 자료는 `data/stations-national.json`: stations.json의 2,724역·325노선(같은 인덱스) + 국토교통성 N02의 전국 역(노선 `[]`, 운영사만 st[6], 출처 st[7]) = 9,219개. 운영사 189종 중 188종에 마크, 미확인 역 111개. 생성 도구는 수정본 폴더의 tools에 있다. `data/stations.json`은 tools/build-stations.mjs 산출물로 남겨 둠.
+- 노선 없는 전국 지점(공항 터미널 안 셔틀 정류장 등)이 기존 로직을 흔들지 않게: `nearStation`(공항 재시도)과 직통 열차 운영사 노선 판정은 노선이 있는 역만 본다. 노선 기호·색 결과는 v126과 같음(감사 응답 전체 비교).
+- 지도: 역 이름 아래에 그 역의 모든 운영사 마크(개수 제한 없음, 네 개마다 줄바꿈), 미확인은 "?", 마크 없는 회사는 이름 배지(`fallbackOperatorImage`). 마크 파일은 합쳐 4.7MB(사진을 품은 SVG 몇 개가 각 680KB)라 수정본처럼 한꺼번에 받지 않고, z13.5 이상에서 화면 안 역의 마크만 moveend마다 받아 `addImage` 후 source를 다시 setData(`addOperatorLogos(map, ops)`). 받지 않은 마크 이름은 feature에 넣지 않는다(이미지 없음 경고 방지).
+- 역 카드: "운영사" 목록(마크 + 이름)을 항상, 노선·구내도는 노선이 있을 때만. 경로 카드의 회사명 글자는 기존대로 `koOf` 한국어, 로고만 해석기(`knownOnly`, 모르는 회사는 배지 없음). 노선 기호 없는 열차의 운영사 로고(`operatorLogoKey`)도 해석기의 로고 경로.

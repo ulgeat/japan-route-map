@@ -1672,6 +1672,11 @@
     [/JR東海|東海旅客/, 'jrc'], [/JR西日本|西日本旅客/, 'jrw'], [/京成/, 'keisei'], [/京浜急行|京急/, 'keikyu'],
     [/東武/, 'tobu'], [/東急/, 'tokyu'], [/小田急/, 'odakyu'], [/西武/, 'seibu'], [/東京モノレール/, 'monorail'],
     [/首都圏新都市|つくばエクスプレス/, 'tx'], [/北総/, 'hokuso'], [/東京臨海|りんかい/, 'rinkai'],
+    [/JR九州|九州旅客|JR Kyushu/, 'jrk'], [/JR北海道|北海道旅客/, 'jrh'], [/Osaka Metro|大阪市高速/, 'osakametro'],
+    [/南海/, 'nankai'], [/阪急/, 'hankyu'], [/阪神電気|阪神電鉄/, 'hanshin'], [/京阪/, 'keihan'], [/近畿日本|近鉄|Kintetsu/, 'kintetsu'],
+    [/名古屋鉄道|名鉄/, 'meitetsu'], [/西日本鉄道|西鉄/, 'nishitetsu'], [/^京都市/, 'kyotosubway'], [/^神戸市/, 'kobesubway'],
+    [/^名古屋市/, 'nagoyasubway'], [/^仙台市/, 'sendaisubway'], [/^福岡市/, 'fukuokasubway'], [/広島電鉄/, 'hiroden'],
+    [/沖縄都市モノレール/, 'yuirail'],
   ];
   function operatorLogos(ja) {
     const parts = jaShow(ja).split(/[/／・]/);
@@ -2780,7 +2785,7 @@
   }
   // Applied once to a fetched or stored route as it is drawn (so routes kept from before get it too).
   // The ride's solid path is recoloured with it: rides and solid paths come in the same order.
-  const STYLE_VER = 1;
+  const STYLE_VER = 2;
   let stationsWanted = false;
   function styleRoute(o) {
     if (!o || o.provider !== 'transitous' || o.styled === STYLE_VER) return;
@@ -2795,14 +2800,16 @@
         if (s.kind !== 'rail') continue;
         const path = solid[k++];
         if (s.bus || s.flight) continue;
+        const recolor = (c) => { s.color = c; if (path) path.color = c; };
         const st = officialStyle(s);
-        if (!st) continue;
-        const own = s.fromNo || s.toNo || LINE_SYMBOLS.some(([re]) => re.test(String(s.line || '').normalize('NFKC'))) || LINE_LETTER.test(String(s.line || '').normalize('NFKC'));
-        if (st.sym && !own && (st.named || !s.sym)) s.sym = st.sym;
-        if (st.color && (!s.color || s.color === COLORS.rail || (st.strict && hexDist(s.color, st.color) >= 90))) {
-          s.color = st.color;
-          if (path) path.color = st.color;
+        if (st) {
+          const own = s.fromNo || s.toNo || LINE_SYMBOLS.some(([re]) => re.test(String(s.line || '').normalize('NFKC'))) || LINE_LETTER.test(String(s.line || '').normalize('NFKC'));
+          if (st.sym && !own && (st.named || !s.sym)) s.sym = st.sym;
+          if (st.color && (!s.color || s.color === COLORS.rail || (st.strict && hexDist(s.color, st.color) >= 90))) recolor(st.color);
         }
+        // a ride with an official mark takes the mark's colour, so chip, line and mark agree
+        const markColor = ICON_COLORS[lineIconKey(s)];
+        if (markColor && (!s.color || hexDist(s.color, markColor) >= 40)) recolor(markColor);
       }
     };
     styleSteps(o.steps, o.paths);
@@ -2832,12 +2839,73 @@
     { re: /北総/, prefix: 'hokuso', syms: ['HS'] },
   ];
   function lineIcon(s) {
+    const key = lineIconKey(s);
+    return key ? `icons/lines/${key}.svg` : null;
+  }
+  // Marks outside Tokyo (icons/lines, see CREDITS.md there), chosen by the ride's operator (the per-trip
+  // feed's plain "JR" told apart by the station data, jrNear) and symbol; a few by line name, where one
+  // symbol has a mark per line (阪急 HK) or the marks are pictures (南海).
+  const JRW_KINKI = /琵琶湖|京都線|神戸線|湖西|草津|奈良線|嵯峨野|山陰|おおさか東|宝塚|福知山|東西線|学研都市|片町|加古川|播但|舞鶴|環状|ゆめ咲|桜島|大和路|関西|阪和|和歌山|万葉まほろば|桜井|きのくに|紀勢/;
+  const REGION_ICON_SETS = [
+    // the Kinki letters only (Hiroshima and Okayama reuse them): boarded inside the Kinki box, or a Kinki line name
+    { op: /JR西日本|西日本旅客/, line: JRW_KINKI, area: [33.4, 35.8, 134.4, 136.5], prefix: 'jrw', syms: 'ABCDEFGHIJKLOPQRSTUVW'.split('') },
+    { op: /JR東海|東海旅客/, prefix: 'jrc', syms: ['CA', 'CE', 'CF', 'CG', 'CI', 'CJ'] },
+    { op: /JR九州|九州旅客|JR Kyushu/, prefix: 'jrk', syms: 'ABCDEFGHIJK'.split('').map((x) => `J${x}`) },
+    { op: /Osaka Metro|大阪市高速/, prefix: 'osakametro', syms: 'MTYCSKNIP'.split('') },
+    { op: /^京都市/, prefix: 'kyoto', syms: ['K', 'T'] },
+    { op: /^神戸市/, prefix: 'kobe', syms: ['S', 'K'] },
+    { op: /^名古屋市/, prefix: 'nagoya', syms: ['H', 'M', 'E', 'T', 'S', 'K'] },
+    { op: /^札幌市/, prefix: 'sapporo', syms: ['N', 'T', 'H'] },
+    { op: /^福岡市/, prefix: 'fukuoka', syms: ['K', 'H', 'N'] },
+    { op: /近畿日本|近鉄|Kintetsu/, prefix: 'kintetsu', syms: 'ABCDEFGHIJKLMNOPYZ'.split('') },
+    { op: /名古屋鉄道|名鉄/, prefix: 'meitetsu', syms: ['NH', 'TA', 'KC', 'IY', 'BS', 'TB', 'GN', 'MY', 'TT', 'KM', 'CH', 'TH', 'ST', 'HM', 'KG', 'MU', 'TK'] },
+    { op: /阪神電気|阪神電鉄/, prefix: 'hanshin', syms: ['HS'] },
+    { op: /京阪/, prefix: 'keihan', syms: ['KH'] },
+    { op: /阪急/, syms: ['HK'], file: (n) => (/宝塚|箕面/.test(n) ? 'hankyu-takarazuka' : /京都|千里|嵐山/.test(n) ? 'hankyu-kyoto' : 'hankyu-kobe') },
+    { op: /南海/, syms: ['NK'], file: (n) => (/高野|汐見橋/.test(n) ? 'nankai-koya' : /泉北/.test(n) ? 'nankai-semboku' : /空港|ラピート/.test(n) ? 'nankai-airport' : 'nankai-main') },
+  ];
+  const OTHER_JR = /JR(西日本|東海|九州|北海道|四国)|(西日本|東海|九州|北海道|四国)旅客|JR Kyushu/;
+  function rideOperator(s) {
+    const op = String(s.company || '').normalize('NFKC');
+    return op === 'JR' && stationsData ? jrNear(s.fromCoord) || jrNear(s.toCoord) || op : op;
+  }
+  function lineIconKey(s) {
     const sym = lineSymbol(s);
     if (!sym) return null;
+    const op = rideOperator(s), name = String(s.line || '').normalize('NFKC');
+    const inArea = (a) => !!s.fromCoord && s.fromCoord[0] > a[0] && s.fromCoord[0] < a[1] && s.fromCoord[1] > a[2] && s.fromCoord[1] < a[3];
+    const reg = REGION_ICON_SETS.find((x) => x.op.test(op) && x.syms.includes(sym) && (!x.line || (x.area && s.fromCoord ? inArea(x.area) : x.line.test(name))));
+    if (reg) return reg.file ? reg.file(name) : `${reg.prefix}-${sym}`;
     const who = `${s.line || ''} ${s.company || ''}`.normalize('NFKC');
-    const set = LINE_ICON_SETS.find((x) => x.re.test(who) && x.syms.includes(sym));
-    return set ? `icons/lines/${set.prefix}-${sym}.svg` : null;
+    // the JR East marks are for JR East: 九州 JA (鹿児島本線) is not the 埼京線
+    const set = LINE_ICON_SETS.find((x) => x.re.test(who) && x.syms.includes(sym) && !(x.prefix === 'jr' && OTHER_JR.test(op)));
+    return set ? `${set.prefix}-${sym}` : null;
   }
+  // the main colour of each mark above (read from the files), for the ride's chip and line on the map
+  const ICON_COLORS = {
+    'jrw-A': '#0071BE', 'jrw-B': '#00A7E3', 'jrw-C': '#60AD3B', 'jrw-D': '#BD7D19', 'jrw-E': '#7C86C1', 'jrw-F': '#3B7293',
+    'jrw-G': '#FCC800', 'jrw-H': '#E73082', 'jrw-I': '#00A684', 'jrw-J': '#B1184B', 'jrw-K': '#E9451B', 'jrw-L': '#FF8E1F',
+    'jrw-O': '#E73042', 'jrw-P': '#0B318E', 'jrw-Q': '#00A469', 'jrw-R': '#FF8E1F', 'jrw-S': '#0071BE', 'jrw-T': '#F3A8BE',
+    'jrw-U': '#CF1225', 'jrw-V': '#4C3A93', 'jrw-W': '#00A6BF',
+    'jrc-CA': '#F6861F', 'jrc-CE': '#8C5A38', 'jrc-CF': '#327198', 'jrc-CG': '#9E1813', 'jrc-CI': '#C8BA45', 'jrc-CJ': '#16B68F',
+    'jrk-JA': '#E8373D', 'jrk-JB': '#E8373D', 'jrk-JC': '#F8B500', 'jrk-JD': '#008CD6', 'jrk-JE': '#008CD6', 'jrk-JF': '#008CD6',
+    'jrk-JG': '#1EAC4B', 'jrk-JH': '#F8B500', 'jrk-JI': '#BC6E1B', 'jrk-JJ': '#92308D', 'jrk-JK': '#92308D',
+    'osakametro-M': '#E5171F', 'osakametro-T': '#660066', 'osakametro-Y': '#0078BA', 'osakametro-C': '#019A66', 'osakametro-S': '#E44D93',
+    'osakametro-K': '#814721', 'osakametro-N': '#A9CC51', 'osakametro-I': '#EE7B1A', 'osakametro-P': '#00A0DE',
+    'kyoto-K': '#3BB270', 'kyoto-T': '#FF4400', 'kobe-S': '#00A384', 'kobe-K': '#00469B',
+    'nagoya-H': '#FAB123', 'nagoya-M': '#B074D6', 'nagoya-E': '#B074D6', 'nagoya-T': '#009BBF', 'nagoya-S': '#C92F44', 'nagoya-K': '#EC78B4',
+    'sapporo-N': '#00947F', 'sapporo-T': '#FFA500', 'sapporo-H': '#0080FF', 'fukuoka-K': '#EE5511', 'fukuoka-H': '#0077CC', 'fukuoka-N': '#00936B',
+    'kintetsu-A': '#C22047', 'kintetsu-B': '#E7A61A', 'kintetsu-C': '#65C03A', 'kintetsu-D': '#2E89D9', 'kintetsu-E': '#1B3DB0',
+    'kintetsu-F': '#008446', 'kintetsu-G': '#C22047', 'kintetsu-H': '#E7A61A', 'kintetsu-I': '#E7A61A', 'kintetsu-J': '#2E89D9',
+    'kintetsu-K': '#1B3DB0', 'kintetsu-L': '#1B3DB0', 'kintetsu-M': '#00B1BB', 'kintetsu-N': '#008446', 'kintetsu-O': '#008446',
+    'kintetsu-P': '#008446', 'kintetsu-Y': '#B1865B', 'kintetsu-Z': '#B1865B',
+    'meitetsu-NH': '#C41721', 'meitetsu-TA': '#0068B6', 'meitetsu-KC': '#00A0E9', 'meitetsu-IY': '#008B41', 'meitetsu-BS': '#EA5504',
+    'meitetsu-TB': '#EA5504', 'meitetsu-GN': '#654D9D', 'meitetsu-MY': '#9FAF2C', 'meitetsu-TT': '#9FAF2C', 'meitetsu-KM': '#E75297',
+    'meitetsu-CH': '#717071', 'meitetsu-TH': '#D8A50F', 'meitetsu-ST': '#7F1084', 'meitetsu-HM': '#008B41', 'meitetsu-KG': '#008B41',
+    'meitetsu-MU': '#654D9D', 'meitetsu-TK': '#D1031F',
+    'hanshin-HS': '#1F64B1', 'keihan-KH': '#1D2088', 'hankyu-kobe': '#007AC2', 'hankyu-kyoto': '#34B580', 'hankyu-takarazuka': '#F1662B',
+    'nankai-main': '#3B73C2', 'nankai-airport': '#534AA8', 'nankai-koya': '#378740', 'nankai-semboku': '#9BB43B',
+  };
 
   // Station-number signs that exist on Commons as one file per station ("Tokyo Metro station G-19.svg").
   // Toei, JR and Keisei have none there, so they keep the drawn badge.

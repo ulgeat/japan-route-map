@@ -169,3 +169,7 @@ Wikimedia Commons에서 그대로 내려받았습니다. CC BY-SA / CC BY 파일
 - `sapporo-H.svg` ← [Subway SapporoToho.svg](https://commons.wikimedia.org/wiki/File:Subway_SapporoToho.svg) (CC BY-SA 3.0, 저작자: Taishi Uchiyama)
 - `sapporo-N.svg` ← [Subway SapporoNamboku.svg](https://commons.wikimedia.org/wiki/File:Subway_SapporoNamboku.svg) (CC BY-SA 3.0, 저작자: Taishi Uchiyama)
 - `sapporo-T.svg` ← [Subway SapporoTozai.svg](https://commons.wikimedia.org/wiki/File:Subway_SapporoTozai.svg) (CC BY-SA 3.0, 저작자: Taishi Uchiyama)
+
+## 열차 마크
+
+- `jr-NEX.svg` ← [Sign of NEX in station.svg](https://commons.wikimedia.org/wiki/File:Sign_of_NEX_in_station.svg) (퍼블릭 도메인)

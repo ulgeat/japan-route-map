@@ -1735,7 +1735,9 @@
   }
   function companyKo(ja) {
     if (!ja) return null;
-    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(jaShow(ja), true), koOf(jaShow(ja), 'company') || jaShow(ja));
+    // the JR companies by their brand (東日本旅客鉄道 → JR東日本 → "JR 동일본", not "동일본여객철도")
+    const brand = jrCompany(jaShow(ja));
+    return h('span', { class: 'op', title: jaShow(ja) }, operatorLogos(jaShow(ja), true), koOf(brand, 'company') || brand);
   }
   function gateJk(ja) {
     if (!ja) return null;
@@ -3020,7 +3022,13 @@
     const op = String(s.company || '').normalize('NFKC');
     return op === 'JR' && stationsData ? jrNear(s.fromCoord) || jrNear(s.toCoord) || op : op;
   }
+  // A named train with a mark of its own, used before any line symbol (N'EX runs over the JO / JS lines
+  // and the per-trip feed gives it no symbol at all)
+  const TRAIN_MARKS = [[/成田エクスプレス|N'?EX\b/, 'jr-NEX']];
   function lineIconKey(s) {
+    const name0 = String(s.line || '').normalize('NFKC');
+    const train = TRAIN_MARKS.find(([re]) => re.test(name0));
+    if (train) return train[1];
     const sym = lineSymbol(s);
     if (!sym) return null;
     const op = rideOperator(s), name = String(s.line || '').normalize('NFKC');
@@ -3453,10 +3461,13 @@
     const sym = lineSymbol(s);
     // white face with line-colour letters; a light line colour (総武線 yellow) gets dark letters instead
     const mark = () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${inkFor(s.color) === '#fff' ? s.color : '#1c1d21'}` }, sym);
-    const logo = !sym && operatorLogoKey(s);
+    const src = lineIcon(s), train = TRAIN_MARKS.some(([re]) => re.test(String(s.line || '').normalize('NFKC')));
+    const logo = !sym && !src && operatorLogoKey(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
-      sym ? (lineIcon(s) ? iconOr(lineIcon(s), sym, 'pill-icon', mark) : mark())
-        : logo && h('img', { class: 'pill-op', src: logo, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }),
+      // a train's own mark (N'EX, square) sits on a small white plate like the operator logos
+      src && train ? h('img', { class: 'pill-op', src, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() })
+        : sym ? (src ? iconOr(src, sym, 'pill-icon', mark) : mark())
+          : logo && h('img', { class: 'pill-op', src: logo, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }),
       short);
   }
 
@@ -4024,11 +4035,36 @@
 
   // ── stations: which lines stop there (data/stations.json, built from OpenStreetMap) ──
   let stationsData = null, stationsLoading = null;
+  // A few OpenStreetMap lines carry a line name where the operator goes ("東海道・伊東線", "池袋線系統",
+  // "名鉄線路線"): the station card then showed it as the company. Put the company back.
+  function fixLineOperators(d) {
+    if (!d?.lines) return d;
+    const BAD = /線(系統)?$|線路線$/;
+    const stationsOf = new Map();
+    d.stations.forEach((st) => { for (const i of st[5]) (stationsOf.get(i) || stationsOf.set(i, []).get(i)).push(st); });
+    d.lines.forEach((L, i) => {
+      if (!BAD.test(L.op || '')) return;
+      if (/^西武/.test(L.n)) L.op = '西武鉄道';
+      else if (/^名古屋鉄道|^名鉄/.test(L.n)) L.op = '名古屋鉄道';
+      else if (/^都電/.test(L.n)) L.op = '東京都交通局';
+      else {
+        // a JR line: the JR company most of the other lines at its stations belong to
+        const count = new Map();
+        for (const st of stationsOf.get(i) || []) for (const j of st[5]) {
+          const op = d.lines[j]?.op || '';
+          if (j !== i && /旅客鉄道/.test(op)) count.set(op, (count.get(op) || 0) + 1);
+        }
+        const best = [...count].sort((a, b) => b[1] - a[1])[0];
+        if (best) L.op = best[0];
+      }
+    });
+    return d;
+  }
   function loadStations() {
     // stations-national.json: stations.json's 2,724 stations and 325 lines (same indexes) plus the rest of
     // Japan from MLIT N02 with only their operators (st[6]: operator ids / names, st[7]: source)
     stationsLoading ||= fetch(`data/stations-national.json?v=${SELF_VERSION || 0}`).then((r) => r.json())
-      .then((d) => (stationsData = d)).catch((e) => { console.warn('stations data', e); stationsLoading = null; return null; });
+      .then((d) => (stationsData = fixLineOperators(d))).catch((e) => { console.warn('stations data', e); stationsLoading = null; return null; });
     return stationsLoading;
   }
   const stKey = (x) => String(x || '').normalize('NFKC').replace(/[〈<(（\[].*$/, '').replace(/(駅|역)$/, '').replace(/\s+/g, '').trim();

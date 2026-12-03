@@ -1547,20 +1547,24 @@
   }
   // Map labels the tile worker could not read: translated in batches, then the tiles are redrawn
   const mapMissing = new Map();
-  let mapMissingTimer = null, mapAsked = 0;
+  const mapAskedNames = new Set(); // asked this visit (a name the translator can't do is not asked again)
+  let mapMissingTimer = null, mapAsked = 0, mapAsking = false;
   const MAP_ASK_MAX = 3000; // per visit
   function queueMapNames(list) {
     if (translatorOff) return;
-    for (const x of list) if (!(x.ja in learned) && !mapMissing.has(x.ja)) mapMissing.set(x.ja, x);
+    for (const x of list) if (!(x.ja in learned) && !mapMissing.has(x.ja) && !mapAskedNames.has(x.ja)) mapMissing.set(x.ja, x);
     clearTimeout(mapMissingTimer);
     mapMissingTimer = setTimeout(flushMapNames, 1500);
   }
+  // names still to come (a batch in flight or queued): the tiles are redrawn once they are all in
+  const mapNamesPending = () => mapAsking || (mapMissing.size > 0 && mapAsked < MAP_ASK_MAX && !translatorOff);
   async function flushMapNames() {
     const batch = [...mapMissing.values()].slice(0, 120);
     if (!batch.length || mapAsked >= MAP_ASK_MAX) return;
-    batch.forEach((x) => mapMissing.delete(x.ja));
+    batch.forEach((x) => { mapMissing.delete(x.ja); mapAskedNames.add(x.ja); });
     mapAsked += batch.length;
-    const got = await translateNames(batch);
+    mapAsking = true;
+    const got = await translateNames(batch).finally(() => { mapAsking = false; });
     if (!got) return;
     const fresh = Object.fromEntries(Object.entries(got).filter(([ja, ko]) => ko && learned[ja] !== ko));
     if (Object.keys(fresh).length) {
@@ -2020,16 +2024,26 @@
   let koWorker = null, koSeq = 0, koSentNames = 0, koRefreshTimer = null;
   // Names learned after the map loaded (route cards, the translator) reach the map too: the worker gets
   // them and the Korean tiles are fetched again (from the browser cache, rewritten with the new names).
+  // Redrawing re-reads every tile in view (a visible hitch), so it waits until the translation batches
+  // still coming are in, until the map stops moving, and comes at most every KO_REFRESH_GAP.
+  // (a long stream of batches in a name-rich area still shows what came in after KO_REFRESH_MAX_WAIT)
+  const KO_REFRESH_GAP = 10000, KO_REFRESH_MAX_WAIT = 20000;
+  let koLastRefresh = 0, koDirtySince = 0;
   function refreshKoTiles() {
     clearTimeout(koRefreshTimer);
+    koDirtySince ||= Date.now();
+    const wait = Math.max(800, KO_REFRESH_GAP - (Date.now() - koLastRefresh));
     koRefreshTimer = setTimeout(() => {
       const map = mapView?.map;
       if (!map?.getStyle) return;
+      if (mapNamesPending() && Date.now() - koDirtySince < KO_REFRESH_MAX_WAIT) { refreshKoTiles(); return; }
+      if (map.isMoving?.()) { map.once('moveend', refreshKoTiles); return; }
+      koLastRefresh = Date.now(); koDirtySince = 0;
       for (const [id, src] of Object.entries(map.getStyle().sources || {})) {
         if (!src.tiles?.some((u) => u.startsWith('jrmko://'))) continue;
         try { map.getSource(id)?.setTiles?.(src.tiles); } catch (e) { console.warn('tile refresh failed', e); }
       }
-    }, 800);
+    }, wait);
   }
   function syncMapNames() {
     if (!koWorker) return;

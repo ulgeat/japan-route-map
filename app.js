@@ -910,9 +910,10 @@
         let line = cleanLine(jaPart(l.routeLongName || l.displayName || l.routeShortName));
         let inferred = null, op = company, fromNo = stopNo(l.from.stopCode), toNo = stopNo(l.to.stopCode);
         // a stop shared by several lines carries one line's code (東京 "JU01" on a 東海道線 ride, JT):
-        // keep a number only when it belongs to this ride's line symbol (M06 on the Mb branch is fine)
+        // keep a number only when it belongs to this ride's line symbol (M06 on the Mb branch is fine, a
+        // branch's Mb03 on M too; 西船橋's TR01 on the 東西線 T is not: styleRoute finds its T23)
         const refSym = /^[A-Z][A-Za-z]{0,2}$/.test(String(l.routeShortName || '')) ? String(l.routeShortName) : null;
-        const fits = (no) => !no || !refSym || refSym.startsWith(no.s) || no.s.startsWith(refSym);
+        const fits = (no) => !no || !refSym || refSym.startsWith(no.s) || (no.s.startsWith(refSym) && /^[a-z]+$/.test(no.s.slice(refSym.length)));
         if (!fits(fromNo)) fromNo = null;
         if (!fits(toNo)) toNo = null;
         let ttStop = l.from.stopId || null, ttRoute = l.routeId || null, ttDir = l.directionId ?? null, ttTrip = null;
@@ -2496,10 +2497,19 @@
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } }, under);
       this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(5) } }, under);
-      this.map.addLayer({ id: 'jrm-dots', type: 'line', source: 'jrm-paths', filter: ['!=', ['get', 'style'], 'solid'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
-          'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
+      // Walks (and failed legs) as round dots set along the line at a fixed screen spacing. A dashed line
+      // ([0, 2], round caps) is laid out for the whole zoom level and stretched in between, so at z16.5 its
+      // dots were dashes. 3 px dots 6 px apart at z10, 5 px dots 10 px apart from z15, as the dashes were.
+      if (!this.map.hasImage('jrm-dot')) {
+        const c = document.createElement('canvas'); c.width = c.height = 24;
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(12, 12, 10, 0, Math.PI * 2); g.fill();
+        this.map.addImage('jrm-dot', g.getImageData(0, 0, 24, 24), { sdf: true, pixelRatio: 2 });
+      }
+      this.map.addLayer({ id: 'jrm-dots', type: 'symbol', source: 'jrm-paths', filter: ['!=', ['get', 'style'], 'solid'],
+        layout: { 'symbol-placement': 'line', 'symbol-spacing': lw(10), 'icon-image': 'jrm-dot',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 15, 0.5], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+          'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map' },
+        paint: { 'icon-color': ['get', 'color'], 'icon-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
       // one ride picked on the route card (its line only, not the walks), drawn again on top: wider, with a
       // soft glow of its colour (routeStyle sets the filter)
       const none = ['==', ['get', 'ride'], '\u0000'];
@@ -2531,7 +2541,7 @@
       const faint = this.lineModel ? 0.25 : null;
       for (const id of ['jrm-casing', 'jrm-solid', 'jrm-hl-casing', 'jrm-hl-solid']) this.map.setPaintProperty(id, 'line-opacity', faint ?? 1);
       this.map.setPaintProperty('jrm-hl-glow', 'line-opacity', faint != null ? 0 : 0.35);
-      this.map.setPaintProperty('jrm-dots', 'line-opacity', faint ?? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1]);
+      this.map.setPaintProperty('jrm-dots', 'icon-opacity', faint ?? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1]);
     }
     // { lines: [[[lat, lng]…]…], stops: [[lat, lng]…], color } or null: draw it and fit the map to it
     showLine(model) {
@@ -3058,7 +3068,7 @@
   // station data has wrong or not at all are named here with their official symbol (and colour where
   // the data lacks it); every other line takes ref / colour from the station data (OpenStreetMap)
   // for the line both stations share. Named trains (はるか, のぞみ) have no line symbol.
-  const JR_WEST = /^JR$|JR西日本|西日本旅客/;
+  const JR_WEST = /^JR$|JR西日本|西日本旅客|アーバンネットワーク/; // (アーバンネットワーク: JR West's name for its Osaka lines, in some OSM lines)
   const OFFICIAL_LINES = [
     [JR_WEST, /琵琶湖線|京都線|神戸線/, 'A', '#0072BC'], [JR_WEST, /湖西線/, 'B', '#00B2E5'], [JR_WEST, /草津線/, 'C', '#6AB52E'],
     [JR_WEST, /奈良線/, 'D', '#BA7C31'], [JR_WEST, /嵯峨野線|山陰(本)?線/, 'E', '#7785C2'], [JR_WEST, /おおさか東線/, 'F', '#447694'],
@@ -3071,7 +3081,7 @@
     [/Osaka Metro|大阪市高速/, /四つ橋線/, 'Y', '#0078BA'], [/Osaka Metro|大阪市高速/, /中央線/, 'C', '#019A66'],
     [/Osaka Metro|大阪市高速/, /千日前線/, 'S', '#E44D93'], [/Osaka Metro|大阪市高速/, /堺筋線/, 'K', '#814721'],
     [/Osaka Metro|大阪市高速/, /長堀鶴見緑地線/, 'N', '#A9CC51'], [/Osaka Metro|大阪市高速/, /今里筋線/, 'I', '#EE7B1A'],
-    [/Osaka Metro|大阪市高速/, /南港ポートタウン線|ニュートラム/, 'P', '#00A0DE'],
+    [/Osaka Metro|大阪市高速/, /南港ポートタウン線|ニュートラム/, 'P', '#00A0DE'], [/北大阪急行/, /./, 'M', '#E5171F'], // (北急 runs on as the 御堂筋線, M numbers)
     [/仙台市/, /南北線/, 'N', '#1E9E5A'], [/仙台市/, /東西線/, 'T', '#2EA7E0'],
     [/南海/, /./, 'NK', null], [/京阪/, /./, 'KH', null],
   ];
@@ -3112,7 +3122,7 @@
   }
   // Applied once to a fetched or stored route as it is drawn (so routes kept from before get it too).
   // The ride's solid path is recoloured with it: rides and solid paths come in the same order.
-  const STYLE_VER = 3;
+  const STYLE_VER = 4; // 4: station numbers from station-codes.json
   let stationsWanted = false;
   function styleRoute(o) {
     if (!o || o.provider !== 'transitous' || o.styled === STYLE_VER) return;
@@ -3145,6 +3155,11 @@
             || JR_BRAND_COLORS[jrCompany(rideOperator(s))]; // a JR line with no symbol (外房線): its company's colour
           if (c) recolor(c);
           else if (whitish(s.color)) recolor(COLORS.rail); // never a white ring on a white card
+        }
+        // a station number the feed left out or gave of another line (codeNear)
+        if (!s.fromNo || !s.toNo) {
+          const sym = lineSymbol(s);
+          if (sym) { s.fromNo ||= codeNear(sym, s.fromCoord, s, s.from); s.toNo ||= codeNear(sym, s.toCoord, s, s.to); }
         }
       }
     };
@@ -3849,6 +3864,67 @@
   function clearHighlight() { if (highlightRide) { highlightRide = null; render(); } }
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.target.closest?.('input, textarea, select')) clearHighlight(); });
 
+  // Walks of the day drawn once per street: arriving at a stop and leaving it the same way laid two dotted
+  // lines on one street, their dots out of step (blobs and dashes instead of dots). A later walk loses
+  // the stretches (over 15 m) within 7 m of an earlier one. Drawing only; the routes are not changed.
+  function oneWalkPerStreet(paths) {
+    const CELL = 20, NEAR = 7, MIN_RUN = 15, STEP = 4;
+    const lat0 = paths.find((p) => p.coords.length)?.coords[0][0] || 35;
+    const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
+    const xy = ([la, lo]) => [lo * kx, la * ky];
+    const grid = new Map(), cellKey = (x, y) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
+    const addSeg = (a, b) => {
+      const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / CELL));
+      const keys = new Set();
+      for (let i = 0; i <= n; i++) keys.add(cellKey(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n));
+      for (const k of keys) (grid.get(k) || grid.set(k, []).get(k)).push([a, b]);
+    };
+    const segDist = (p, [a, b]) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+      return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+    };
+    const near = (p) => {
+      const cx = Math.floor(p[0] / CELL), cy = Math.floor(p[1] / CELL);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const s of grid.get(`${cx + i},${cy + j}`) || []) if (segDist(p, s) < NEAR) return true;
+      return false;
+    };
+    const out = [];
+    for (const p of paths) {
+      if (p.style !== 'dashed' || p.coords.length < 2) { out.push(p); continue; }
+      // samples along the walk every few metres, each [lat, lng], metres from the start, covered or not
+      const smp = [];
+      let dist = 0;
+      for (let i = 0; i + 1 < p.coords.length; i++) {
+        const a = xy(p.coords[i]), b = xy(p.coords[i + 1]), len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const n = Math.max(1, Math.ceil(len / STEP));
+        for (let k = 0; k < n; k++) {
+          const t = k / n, ll = [p.coords[i][0] + (p.coords[i + 1][0] - p.coords[i][0]) * t, p.coords[i][1] + (p.coords[i + 1][1] - p.coords[i][1]) * t];
+          smp.push({ ll, d: dist + len * t, cov: near(xy(ll)) });
+        }
+        dist += len;
+      }
+      smp.push({ ll: p.coords.at(-1), d: dist, cov: near(xy(p.coords.at(-1))) });
+      // short covered runs (crossing a street walked before) stay drawn
+      for (let i = 0; i < smp.length;) {
+        if (!smp[i].cov) { i++; continue; }
+        let j = i;
+        while (j + 1 < smp.length && smp[j + 1].cov) j++;
+        if (smp[j].d - smp[i].d < MIN_RUN) for (let k = i; k <= j; k++) smp[k].cov = false;
+        i = j + 1;
+      }
+      if (!smp.some((x) => x.cov)) out.push(p);
+      else {
+        let piece = [];
+        const flush = () => { if (piece.length > 1) out.push({ ...p, coords: piece }); piece = []; };
+        for (const x of smp) { if (x.cov) flush(); else piece.push(x.ll); }
+        flush();
+      }
+      for (let i = 0; i + 1 < p.coords.length; i++) addSeg(xy(p.coords[i]), xy(p.coords[i + 1]));
+    }
+    return out;
+  }
+
   function renderMap(day, sched) {
     lastDrawn = { day, sched };
     if (!mapView) return;
@@ -3863,7 +3939,7 @@
     if (highlightRide && !paths.some((p) => p.ride === highlightRide)) highlightRide = null; // another day, or gone
     mapView.draw({
       stops: day.stops,
-      paths,
+      paths: oneWalkPerStreet(paths),
       highlight: highlightRide,
       // Refit only when switching days or when an empty day gets its first stop; adding, moving or
       // removing stops keeps whatever the user is looking at.
@@ -4324,9 +4400,14 @@
     return lineShapesJob;
   }
   // the line's colour as its mark shows it (the same order as the route cards' colours)
-  function lineColor(L, st) {
-    const s = lineStep(L, st), key = lineIconKey(s), sym = lineSymbol(s);
-    return ICON_COLORS[key] || colourHex(L.c) || TOKYO_MARK_COLORS[key] || (sym && JR_COLORS[sym]) || COLORS.rail;
+  // the colour a ride of the line has on a route card: the timetable feeds' colour of the line (line-shapes
+  // `c`; OSM's colours can be far off: 常磐線 pure blue, N'EX none), else OSM's, through styleRoute (mark
+  // colours, JR company colours) like a ride
+  function lineColor(idx, st) {
+    const L = stationsData.lines[idx];
+    const o = { provider: 'transitous', steps: [{ ...lineStep(L, st), color: lineShapes?.[idx]?.c || colourHex(L.c) || COLORS.rail }], paths: [] };
+    styleRoute(o);
+    return o.steps[0].color || COLORS.rail;
   }
   // the line's stations in running order (the shape file), else the data's stations of the line
   function lineStations(idx, shape) {
@@ -4348,7 +4429,7 @@
     const sts = lineStations(idx, shape);
     const lines = shape?.p?.length ? shape.p.map((p) => decodePolyline(p, 5))
       : shape?.s ? [sts.map((st) => [st[3], st[4]])] : [];
-    mapView?.showLine?.({ lines, stops: sts.map((st) => [st[3], st[4]]), color: lineColor(L, sts[0]) });
+    mapView?.showLine?.({ lines, stops: sts.map((st) => [st[3], st[4]]), color: lineColor(idx, sts[0]) });
     renderPlaceCard();
   }
   function clearLineMap() { mapView?.showLine?.(null); }
@@ -4361,7 +4442,7 @@
     const first = sts[0];
     const name = koOf(lineTitle(L), 'line') || lineTitle(L);
     const back = from && h('button', { type: 'button', class: 'icon-btn', title: '역으로', 'aria-label': '역으로', onclick: () => showPlace(from) }, icon('back'));
-    const list = h('ol', { class: 'pc-stops', style: `--c:${lineColor(L, first)}` }, sts.map((st) => {
+    const list = h('ol', { class: 'pc-stops', style: `--c:${lineColor(idx, first)}` }, sts.map((st) => {
       const p = { ...stationPlace(st), fromLine: idx };
       return h('li', null, h('button', { type: 'button', class: 'linklike', onclick: () => showPlace(p) }, p.name));
     }));
@@ -4408,18 +4489,51 @@
   function loadStations() {
     // stations-national.json: stations.json's 2,724 stations and 325 lines (same indexes) plus the rest of
     // Japan from MLIT N02 with only their operators (st[6]: operator ids / names, st[7]: source)
+    // (station-codes.json, station numbers from Wikidata, comes with it: styleRoute fills numbers from it;
+    // without it the routes just keep the feed's numbers)
+    const codes = fetch(`data/station-codes.json?v=${SELF_VERSION || 0}`).then((r) => r.json()).then((j) => j.s || [])
+      .catch((e) => { console.warn('station codes', e); return []; });
     stationsLoading ||= fetch(`data/stations-national.json?v=${SELF_VERSION || 0}`).then((r) => r.json())
-      .then((d) => (stationsData = fixLineOperators(d))).catch((e) => { console.warn('stations data', e); stationsLoading = null; return null; });
+      .then(async (d) => { d.codes = await codes; return (stationsData = fixLineOperators(d)); })
+      .catch((e) => { console.warn('stations data', e); stationsLoading = null; return null; });
     return stationsLoading;
   }
+  // a ride's station number the feed left out: from the station (station-codes.json) whose numbers include
+  // one of the ride's line symbol ("Z" → Z01 at 渋谷), the nearest of the same name within 800 m (なんば =
+  // 難波 by their reading; big stations' points lie apart), else one within 150 m (a station whose own entry
+  // has no numbers must not take the next station's: 大通 is not バスセンター前's T10, 490 m off).
+  // JR West writes its numbers "JR-A47": a JR West ride takes only those (京都's B01 is 近鉄's), every other
+  // ride only numbers without it.
+  let codeGrid = null;
+  function codeNear(sym, coord, ride, name) {
+    const list = stationsData?.codes;
+    if (!sym || !coord || !list?.length) return null;
+    const CELL = 0.01, cell = (v) => Math.floor(v / CELL);
+    if (!codeGrid || codeGrid.list !== list) {
+      codeGrid = { list, map: new Map() };
+      for (const x of list) { const k = `${cell(x[0])},${cell(x[1])}`; (codeGrid.map.get(k) || codeGrid.map.set(k, []).get(k)).push(x); }
+    }
+    const re = new RegExp(`^${jrCompany(rideOperator(ride)) === 'JR西日本' ? 'JR-' : ''}${sym}-?(\\d{1,3})$`);
+    const key = name ? stKey(name) : '', ko = name ? stReading(name) : null;
+    // (the entry's name may lead with its operators: 東急電鉄・東京メトロ渋谷駅)
+    const named = (x) => key && x[3] && (stKey(x[3]).endsWith(key) || (ko && (stReading(x[3]) || '').endsWith(ko)));
+    let best = null, bestD = Infinity;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const x of codeGrid.map.get(`${cell(coord[0]) + a},${cell(coord[1]) + b}`) || []) {
+      const hit = x[2].split(' ').map((c) => re.exec(c)).find(Boolean);
+      if (!hit) continue;
+      const dist = haversine({ lat: coord[0], lng: coord[1] }, { lat: x[0], lng: x[1] });
+      if (dist <= (named(x) ? 800 : 150) && dist < bestD) { best = { s: sym, n: hit[1] }; bestD = dist; }
+    }
+    return best;
+  }
   const stKey = (x) => String(x || '').normalize('NFKC').replace(/[〈<(（\[].*$/, '').replace(/(駅|역)$/, '').replace(/\s+/g, '').trim();
-  // the station a place card is about: one given by the map, or a station of the same name within 300 m
   // a station of the data as a place card opens it (no Google lookup)
   function stationPlace(st) {
     // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)
     const ko = st[1] || koOf(st[0], 'station', [st[3], st[4]]);
     return { name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true };
   }
+  // the station a place card is about: one given by the map, or a station of the same name within 300 m
   function stationFor(p, d) {
     if (p.station) return p.station;
     if (!stationsData) return null;

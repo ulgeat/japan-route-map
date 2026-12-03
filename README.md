@@ -84,7 +84,8 @@ Worker를 다시 배포하려면: Cloudflare 대시보드 → Workers & Pages �
 - 대중교통 경로는 출발 시각별로 저장합니다(같은 구간을 하루에 두 번 가도 따로). 2주가 지난 경로는 다시 조회합니다.
 - 운임은 도에이 시간표 경로에만 있고 IC 카드(Suica 등) 기준입니다. 일부 구간 운임만 알면 "확인된 운임"으로 따로 표시합니다.
 - 도쿄 밖 도시는 상위 자료가 노선을 열차 번호로만 주는 경우가 있어, 역 자료(`data/stations.json`, OpenStreetMap)로 노선 이름·기호·색을 추정합니다.
-- 노선 전체 보기(역 카드의 노선 줄, 노선 이름 검색)의 선로 모양과 역 순서는 `data/line-shapes.json`(© OpenStreetMap contributors, ODbL)입니다. 역 자료가 있는 도시권의 노선만 됩니다.
+- 노선 전체 보기(역 카드의 노선 줄, 노선 이름 검색)의 선로 모양과 역 순서는 `data/line-shapes.json`(© OpenStreetMap contributors, ODbL)입니다. 역 자료가 있는 도시권의 노선만 됩니다. 노선 색은 경로 카드와 같은 시간표 자료(Transitous)의 노선 색을 씁니다.
+- 시간표 자료에 역 번호가 없거나(오사카 메트로) 직통하는 다른 회사 번호가 붙어 오는 역(한조몬선 시부야의 DT01)은 `data/station-codes.json`(Wikidata, CC0)에서 그 노선의 번호를 찾아 씁니다.
 - 조회에 실패하거나 키가 없는 구간은 옅은 점선 직선으로 잇고, 그 뒤 시각은 `?`로 표시합니다.
 
 ## 브라우저에서 NAVITIME이 막힐 때 (CORS)

@@ -2263,6 +2263,11 @@
       this.map = new ml.Map({
         container: this.el, style,
         center: [139.76, 35.68], zoom: 12, attributionControl: { compact: true },
+        // Korean / Japanese glyphs from the font server, worked up in the tile workers. MapLibre's default
+        // draws each new CJK glyph on the main thread (TinySDF: measureText + getImageData), which froze
+        // the map for 0.25–0.6 s at a time when zooming into a new area (Korean + Japanese labels = many
+        // glyphs). The server ranges are ~190 KB each (gzip, cached 7 days). ?glyphs=local: the old way.
+        localIdeographFontFamily: params.get('glyphs') === 'local' ? 'sans-serif' : false,
       });
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
       this.map.on('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });

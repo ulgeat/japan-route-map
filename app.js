@@ -2500,16 +2500,15 @@
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
           'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
-      // one leg picked on the route card, drawn again on top: wider, with a soft glow of its colour (routeStyle)
-      const none = ['==', ['get', 'leg'], '\u0000'];
+      // one ride picked on the route card (its line only, not the walks), drawn again on top: wider, with a
+      // soft glow of its colour (routeStyle sets the filter)
+      const none = ['==', ['get', 'ride'], '\u0000'];
       this.map.addLayer({ id: 'jrm-hl-glow', type: 'line', source: 'jrm-paths', filter: none,
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(22), 'line-blur': lw(8), 'line-opacity': 0.35 } }, under);
       this.map.addLayer({ id: 'jrm-hl-casing', type: 'line', source: 'jrm-paths', filter: none,
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(14) } }, under);
       this.map.addLayer({ id: 'jrm-hl-solid', type: 'line', source: 'jrm-paths', filter: none,
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(9) } }, under);
-      this.map.addLayer({ id: 'jrm-hl-dots', type: 'line', source: 'jrm-paths', filter: none,
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(8), 'line-dasharray': [0, 2] } }, under);
       for (const id of earlyLabels) this.map.moveLayer(id, under); // labels above the lines (and buildings)
       // a whole line shown from a station card or the search (showLine): over the route, under the labels
       this.map.addSource('jrm-line', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -2524,16 +2523,13 @@
       if (this.model) this.draw(this.model);
       if (this.lineModel) this.showLine(this.lineModel);
     }
-    // the leg picked on the route card drawn bold on top (the rest as it is); the route faint while a line is shown
+    // the ride picked on the route card drawn bold on top (the rest as it is); the route faint while a line is shown
     routeStyle() {
       if (!this.map?.getLayer('jrm-hl-solid')) return;
-      const hl = this.model?.highlight || '\u0000', leg = ['==', ['get', 'leg'], hl], solid = ['==', ['get', 'style'], 'solid'];
-      this.map.setFilter('jrm-hl-glow', leg);
-      this.map.setFilter('jrm-hl-casing', ['all', leg, solid]);
-      this.map.setFilter('jrm-hl-solid', ['all', leg, solid]);
-      this.map.setFilter('jrm-hl-dots', ['all', leg, ['!', solid]]);
+      const ride = ['==', ['get', 'ride'], this.model?.highlight || '\u0000'];
+      for (const id of ['jrm-hl-glow', 'jrm-hl-casing', 'jrm-hl-solid']) this.map.setFilter(id, ride);
       const faint = this.lineModel ? 0.25 : null;
-      for (const id of ['jrm-casing', 'jrm-solid', 'jrm-hl-casing', 'jrm-hl-solid', 'jrm-hl-dots']) this.map.setPaintProperty(id, 'line-opacity', faint ?? 1);
+      for (const id of ['jrm-casing', 'jrm-solid', 'jrm-hl-casing', 'jrm-hl-solid']) this.map.setPaintProperty(id, 'line-opacity', faint ?? 1);
       this.map.setPaintProperty('jrm-hl-glow', 'line-opacity', faint != null ? 0 : 0.35);
       this.map.setPaintProperty('jrm-dots', 'line-opacity', faint ?? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1]);
     }
@@ -2572,7 +2568,7 @@
       if (!this.map?.getSource('jrm-paths')) return;
       this.clear();
       this.map.getSource('jrm-paths').setData({ type: 'FeatureCollection', features: model.paths.filter((p) => p.coords.length > 1).map((p) => ({
-        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', leg: p.leg || '' },
+        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', ride: p.ride || '' },
         geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
       })) });
       this.routeStyle();
@@ -2588,9 +2584,9 @@
         this.fitKey = model.fitKey;
         this.fit(model.stops.map((st) => [st.lat, st.lng]));
       }
-      // a leg just picked on the route card: bring it into view
+      // a ride just picked on the route card: bring it into view
       if (model.highlight && model.highlight !== this.hlFit) {
-        const pts = model.paths.filter((p) => p.leg === model.highlight).flatMap((p) => p.coords);
+        const pts = model.paths.filter((p) => p.ride === model.highlight).flatMap((p) => p.coords);
         if (pts.length) this.fit(pts, true);
       }
       this.hlFit = model.highlight || null;
@@ -2680,7 +2676,7 @@
       });
       layer((p) => p.style !== 'solid');
       layer((p) => p.style === 'solid');
-      if (model.highlight) layer((p) => p.leg === model.highlight, true);
+      if (model.highlight) layer((p) => p.ride === model.highlight, true);
       pinGroups(model.stops).forEach((m) => {
         const g = mk('g', { class: 'pin-g', tabindex: 0 });
         const x = X(m.lng), y = Y(m.lat);
@@ -3812,16 +3808,21 @@
       const entry = cache[leg.key];
       const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
+      let ride = 0;
       r.steps.forEach((s) => {
         const row = stepLine(leg, s, b);
-        // a ride: click to show only this leg on the map (again, or Esc, to show the whole day)
-        if (s.kind === 'rail' && row) {
+        // a ride: click to bring out that ride on the map (again, Esc or an empty spot of the map: back).
+        // The k-th ride is the route's k-th solid line, as in styleRoute (renderMap's `ride` key).
+        if (s.kind === 'rail') {
+          const key = rideKey(leg.key, ride++);
+          if (!row) return;
           row.classList.add('hl-able');
+          if (highlightRide === key) row.classList.add('is-hl');
           if (s.color) row.style.setProperty('--ride', s.color); // the outline when picked
-          row.title = highlightLeg === leg.key ? '다시 누르면 하루 전체 경로' : '이 구간만 지도에서 보기';
-          row.addEventListener('click', (e) => { if (!e.target.closest('button, a, select, input, summary')) toggleHighlight(leg.key); });
+          row.title = highlightRide === key ? '다시 누르면 강조 해제' : '이 구간 지도에서 강조';
+          row.addEventListener('click', (e) => { if (!e.target.closest('button, a, select, input, summary')) toggleHighlight(key); });
         }
-        lines.push(row);
+        if (row) lines.push(row);
       });
       lines.push(legLine('foot', null, railPiece('link'), h('div', { class: 'leg-links' }, link, transitLink)));
     } else if (leg.status === 'fail') {
@@ -3835,17 +3836,17 @@
       lines.push(legLine('step', null, railPiece('loading'), h('span', { class: 'loading-text' }, '경로 찾는 중…')));
     }
 
-    const hl = highlightLeg === leg.key ? ' is-hl' : '';
-    return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}${hl}` }, lines);
+    return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}` }, lines);
   }
-  // one leg of the day picked on the route card: drawn bolder on the map, marked in the list (renderMap / routeStyle)
-  let highlightLeg = null;
+  // one ride picked on the route card: drawn bolder on the map, outlined in the list (renderMap / routeStyle)
+  let highlightRide = null;
+  const rideKey = (legKey, k) => `${legKey}#${k}`;
   function toggleHighlight(key) {
-    highlightLeg = highlightLeg === key ? null : key;
-    if (highlightLeg) closeLine(); // a whole line drawn from a station card would cover it
+    highlightRide = highlightRide === key ? null : key;
+    if (highlightRide) closeLine(); // a whole line drawn from a station card would cover it
     render();
   }
-  function clearHighlight() { if (highlightLeg) { highlightLeg = null; render(); } }
+  function clearHighlight() { if (highlightRide) { highlightRide = null; render(); } }
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.target.closest?.('input, textarea, select')) clearHighlight(); });
 
   function renderMap(day, sched) {
@@ -3854,15 +3855,16 @@
     const paths = [];
     for (const leg of sched.legs) {
       const shown = preview?.key === leg.key ? leg.options[preview.idx] : leg.route;
-      // (leg: which leg a line belongs to, for highlighting one; the cached paths are not touched)
-      if (shown) paths.push(...shown.paths.map((p) => ({ ...p, leg: leg.key })));
-      else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint', leg: leg.key });
+      // (ride: which ride a solid line draws, the k-th of the leg, for highlighting one; the cached paths are not touched)
+      let k = 0;
+      if (shown) paths.push(...shown.paths.map((p) => ({ ...p, ride: p.style === 'solid' ? rideKey(leg.key, k++) : '' })));
+      else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint' });
     }
-    if (highlightLeg && !sched.legs.some((l) => l.key === highlightLeg)) highlightLeg = null; // another day, or gone
+    if (highlightRide && !paths.some((p) => p.ride === highlightRide)) highlightRide = null; // another day, or gone
     mapView.draw({
       stops: day.stops,
       paths,
-      highlight: highlightLeg,
+      highlight: highlightRide,
       // Refit only when switching days or when an empty day gets its first stop; adding, moving or
       // removing stops keeps whatever the user is looking at.
       fitKey: day.id + (day.stops.length ? '' : ':empty'),

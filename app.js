@@ -2851,7 +2851,14 @@
     const fromData = s.fromNo?.s || s.toNo?.s || s.sym;
     if (fromData) return fromData;
     const name = String(s.line || '').normalize('NFKC');
-    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || osmRef(name, s.company) || LINE_LETTER.exec(name)?.[0] || null;
+    return LINE_SYMBOLS.find(([re]) => re.test(name))?.[1] || osmRef(name, s.company) || areaSymbol(name, s) || LINE_LETTER.exec(name)?.[0] || null;
+  }
+  // A line whose symbol covers only part of it: 東北本線 is JU (宇都宮線) from 上野 to 黒磯, nothing
+  // around 仙台. Decided where the ride is boarded, or where the station card's station is.
+  function areaSymbol(name, s) {
+    const c = s.fromCoord;
+    if (/東北本線/.test(name) && !/利府/.test(name) && c && c[0] < 37.0) return 'JU';
+    return null;
   }
   // the symbol the station data gives a line of this name and operator (names LINE_SYMBOLS does not
   // know: 西武有楽町線 SI, 東急新横浜線 SH, 横浜市営地下鉄ブルーライン B …). Matched with or without the
@@ -3040,14 +3047,20 @@
   // and the per-trip feed gives it no symbol at all)
   // The shinkansen take the mark of the JR company that runs them (icons/lines/shinkansen-*.svg):
   // by the line's name, else by the train's name (のぞみ …), else by the company where it is boarded.
+  // (Commons has the mark per company, as the station signs use: JR East, Central, West, Kyushu,
+  // Hokkaido. Every shinkansen line maps to one: 東北·上越·山形·秋田 JR East, 北陸 JR East up to
+  // 上越妙高 and JR West beyond, 東海道 JR Central, 山陽 JR West, 九州·西九州 JR Kyushu, 北海道 JR Hokkaido.)
   const SHINKANSEN_BY_NAME = [[/東海道新幹線|のぞみ|ひかり|こだま/, 'jrc'], [/山陽新幹線/, 'jrw'],
-    [/九州新幹線|西九州新幹線|みずほ|さくら|つばめ|かもめ/, 'jrk'], [/北海道新幹線/, 'jrh']];
+    [/九州新幹線|西九州新幹線|みずほ|さくら|つばめ|かもめ/, 'jrk'], [/北海道新幹線/, 'jrh'],
+    [/東北新幹線|上越新幹線|山形新幹線|秋田新幹線|はやぶさ|はやて|やまびこ|なすの|こまち|つばさ|とき|たにがわ/, 'jre'], [/つるぎ/, 'jrw']];
   const SHINKANSEN_BY_OP = { JR東海: 'jrc', JR西日本: 'jrw', JR九州: 'jrk', JR北海道: 'jrh' };
   function trainMark(s) {
     const name = String(s.line || '').normalize('NFKC');
     if (/成田エクスプレス|N'?EX\b/.test(name)) return 'jr-NEX';
     if (!s.highspeed && !/新幹線/.test(name)) return null;
-    const by = SHINKANSEN_BY_NAME.find(([re]) => re.test(name))?.[1] || SHINKANSEN_BY_OP[jrCompany(rideOperator(s))] || 'jre';
+    // 北陸新幹線 / かがやき・はくたか・あさま: JR East east of 上越妙高 (138.27°E), JR West west of it
+    const hokuriku = /北陸新幹線|かがやき|はくたか|あさま/.test(name) && s.fromCoord ? (s.fromCoord[1] > 138.27 ? 'jre' : 'jrw') : null;
+    const by = hokuriku || SHINKANSEN_BY_NAME.find(([re]) => re.test(name))?.[1] || SHINKANSEN_BY_OP[jrCompany(rideOperator(s))] || 'jre';
     return `shinkansen-${by}`;
   }
   function lineIconKey(s) {
@@ -3110,8 +3123,15 @@
 
   // Always returns a mark (an empty ring when the symbol is unknown) so every ride's text starts
   // at the same column.
+  // the line's symbol in a ring of its colour; a line with neither symbol nor operator logo gets the
+  // first letter of its name, never an empty ring
   function drawnMark(s) {
-    const sym = lineSymbol(s) || '';
+    let sym = lineSymbol(s) || '';
+    if (!sym) {
+      const n = String(koOf(cleanName(s.line || '', 'line'), 'line') || cleanName(s.line || '', 'line'))
+        .replace(OPERATOR_PREFIX, '').replace(/^JR\s*/, '').trim();
+      sym = [...n][0] || '';
+    }
     return h('span', { class: `lmark${sym.length > 1 ? ' sq' : ''}`, style: `--c:${s.color}`, 'aria-hidden': 'true' }, sym);
   }
   // ── flights ──
@@ -3979,7 +3999,7 @@
         d?.editorialSummary?.text && h('div', { class: 'pt-summary' }, d.editorialSummary.text),
         (d?.formattedAddress || stop.address) && h('div', { class: 'pt-line' }, d?.formattedAddress || stop.address),
         hours && h('div', { class: 'pt-line' }, d?.currentOpeningHours?.openNow != null && h('b', { class: d.currentOpeningHours.openNow ? 'open' : 'closed' }, d.currentOpeningHours.openNow ? '영업 중 · ' : '영업 종료 · '), `오늘 ${hours}`),
-        lines.length > 0 && h('div', { class: 'pt-lines' }, lines.map((L) => lineBadge(L))),
+        lines.length > 0 && h('div', { class: 'pt-lines' }, lines.map((L) => lineBadge(L, st))),
         loading && h('div', { class: 'pt-line pt-loading' }, '정보 불러오는 중…'),
         h('div', { class: 'pt-more' }, '눌러서 자세히 보기'))].filter(Boolean));
     tip.onclick = () => { hidePinTip(); open(); };
@@ -4129,11 +4149,11 @@
     }
     return [...byKey.values()];
   }
-  const lineStep = (L) => ({ line: L.n, company: L.op, color: L.c || '#888', fromNo: L.ref ? { s: L.ref } : null });
-  function lineBadge(L) {
-    const st = lineStep(L), src = lineIcon(st);
-    return src ? iconOr(src, L.ref || L.n, 'lmark-img', () => drawnMark(st)) : drawnMark(st);
-  }
+  // a line of the station data as a ride, placed at the station (area rules, which JR) for its mark
+  const lineStep = (L, station) => ({ kind: 'rail', line: L.n, company: L.op, color: colourHex(L.c) || COLORS.rail,
+    fromNo: L.ref ? { s: L.ref } : null, ...(station ? { fromCoord: [station[3], station[4]] } : {}) });
+  // the same choice as a ride on a route card (lineMark): train mark, line mark, symbol, operator logo
+  function lineBadge(L, station) { return lineMark(lineStep(L, station)); }
   // official station-layout pages: a search on each operator's own site finds the right page
   const OPERATOR_SITES = [
     [/東京地下鉄|東京メトロ/, 'tokyometro.jp', '도쿄메트로'], [/東京都交通局|都営/, 'kotsu.metro.tokyo.jp', '도에이'],
@@ -4165,7 +4185,7 @@
         ? h('ul', { class: 'pc-operators' }, companies.map((op) => h('li', null, operatorLogos(op), h('span', { title: op.label }, koCompany(op.label)))))
         : h('p', { class: 'pc-unknown' }, '운영사 정보를 확인하지 못했습니다.'),
       lines.length > 0 && h('div', { class: 'pc-sec' }, '지나는 노선'),
-      lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L),
+      lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', null, lineBadge(L, st),
         h('span', { class: 'ln' }, koOf(cleanName(L.n, 'line'), 'line') || L.n),
         h('span', { class: 'op' }, companyKo(L.op))))),
       lines.length > 0 && h('div', { class: 'pc-sec' }, '역 구내도 (공식 사이트)'),

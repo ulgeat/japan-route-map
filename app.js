@@ -2394,10 +2394,14 @@
       }
       this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
-      // route lines go over the roads and buildings but under every label: road numbers, place and shop
-      // names, building notes, station names and marks (the first symbol layer of the style)
-      const under = this.map.getStyle().layers.find((l) => l.type === 'symbol')?.id
-        || ['jrm-station-tiles', 'jrm-station-label'].find((id) => this.map.getLayer(id));
+      // Route lines go over everything drawn as ground (roads, bridges, buildings, boundaries) and under
+      // every label: road numbers, place / shop / building names, station names and marks. The style puts
+      // its bridges, buildings and boundaries after its first labels, so the lines go in after the last
+      // ground layer, and the few labels that came before it are moved up above the lines.
+      const layers = this.map.getStyle().layers;
+      const lastGround = layers.reduce((k, l, i) => (l.type !== 'symbol' && !l.id.startsWith('jrm-') ? i : k), -1);
+      const under = layers.slice(lastGround + 1).find((l) => l.type === 'symbol')?.id;
+      const earlyLabels = layers.slice(0, lastGround).filter((l) => l.type === 'symbol').map((l) => l.id);
       this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
         layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(9) } }, under);
       this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
@@ -2406,6 +2410,7 @@
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-width': lw(5), 'line-dasharray': [0, 2],
           'line-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
+      for (const id of earlyLabels) this.map.moveLayer(id, under); // labels above the lines (and buildings)
       if (this.model) this.draw(this.model);
     }
     destroy() { this.clear(); this.temp?.(); this.map?.remove(); this.el.classList.remove('ml'); this.el.replaceChildren(); }

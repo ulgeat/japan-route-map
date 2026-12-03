@@ -326,7 +326,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 - 사이트: https://ulgeat.github.io/japan-route-map/ (main 브랜치 = 배포). 커밋 작성자 `ulgeat <352942044+ulgeat@users.noreply.github.com>`, 트레일러 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. 사용자 이메일은 커밋·외부 요청에 넣지 않는다.
 - 사용자에게는 항상 한국어로 답한다(영어·일본어 금지). 테스트는 Google 지도 요청을 막고 OpenFreeMap으로(공유 Demo Key 한도). 노드에서 Transitous를 부를 때는 User-Agent를 붙여야 한다(없으면 403).
-- **사용자가 할 일(대기 중)**: Cloudflare Worker(jrm-navitime)에 `worker/navitime-proxy.js`를 다시 붙여 배포하고, `GEMINI_API_KEY` 비밀값(aistudio.google.com) 또는 Workers AI 바인딩(`AI`)을 추가해야 지도 라벨 번역(`/translate`)이 켜진다. 설정했다고 하면 실제 번역이 KV에 쌓이는지 확인할 것.
+- **번역 Worker (2026-12-03 완료)**: jrm-navitime에 현재 `worker/navitime-proxy.js` 배포, `GEMINI_API_KEY` 설정. `/translate`가 번역하고 KV에 저장(두 번째 요청은 KV에서 0.5초). Worker 코드를 바꾸면 사용자가 대시보드 Edit code에 붙여 넣어 배포해야 한다(클립보드에 복사해 주면 편함). "Update your Wrangler configuration" 안내는 무시해도 됨.
 - 간사이 공항 → 난바 파크스 "경로 없음"은 v122 코드로는 재현되지 않았다(여러 날짜·시각 모두 4~5개 후보). 가장 유력한 원인은 v117~v120의 새로고침 재조회 버그로 Transitous 요청이 몰린 것. 다시 생기면 그 구간 카드의 오류 문구와 장소 좌표를 받아 재현할 것. 간사이 공항을 Google 장소로 고르면 섬 가운데 좌표라 역까지 30분 넘게 걷는 경로가 나온다(개선 여지).
 - 감사 자료: `C:\Users\chris\japan-route-map-audit` (보고서 2개 + `.audit/` 저장 응답). 재현 스크립트 복사본은 세션 임시 폴더에 있었으므로 새 세션에서는 `.audit/harness.mjs`의 root를 실제 저장소로 바꿔 쓰면 된다.
 

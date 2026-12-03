@@ -2539,6 +2539,7 @@
       type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(d.id === state.activeDayId),
       title: `${d.title} ${d.date || ''}`,
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
+      oncontextmenu: (ev) => dayMenu(ev, d),
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
     // When the day changes, bring its tab into view by scrolling only the tab strip sideways.
@@ -2557,6 +2558,7 @@
     $('#mapDays').replaceChildren(...state.days.map((d) => h('button', {
       type: 'button', class: 'map-day', 'aria-pressed': String(d.id === state.activeDayId), title: `${d.title} ${d.date || ''}`,
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
+      oncontextmenu: (ev) => dayMenu(ev, d),
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date)))),
     h('button', { type: 'button', class: 'map-day add', title: '날짜 추가', 'aria-label': '날짜 추가', onclick: addDay }, '+'));
   }
@@ -2668,7 +2670,7 @@
           onValue: (v) => { day.startTime = v; saveState(); render(); },
         })),
         h('span', { class: 'spacer' }),
-        state.days.length > 1 && h('button', { type: 'button', class: 'icon-btn del', title: '이 날짜 삭제', 'aria-label': '이 날짜 삭제', onclick: deleteDay }, icon('trash'))),
+        state.days.length > 1 && h('button', { type: 'button', class: 'icon-btn del', title: '이 날짜 삭제', 'aria-label': '이 날짜 삭제', onclick: () => deleteDay() }, icon('trash'))),
       day.stops.length > 1 && h('div', { class: 'day-stats' },
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
@@ -3537,13 +3539,38 @@
     $('.day-title')?.select();
   }
 
-  function deleteDay() {
-    const day = activeDay();
-    if (!confirm(`"${day.title}" 일정을 삭제할까요? 장소 ${day.stops.length}곳이 함께 지워집니다.`)) return;
+  // (ask: the header's trash button asks first; the tab menu's 삭제 is the asking)
+  function deleteDay(day = activeDay(), ask = true) {
+    if (state.days.length < 2 || !state.days.includes(day)) return;
+    if (ask && !confirm(`"${day.title}" 일정을 삭제할까요? 장소 ${day.stops.length}곳이 함께 지워집니다.`)) return;
     const idx = state.days.indexOf(day);
     state.days.splice(idx, 1);
-    state.activeDayId = state.days[Math.max(0, idx - 1)].id;
+    if (state.activeDayId === day.id) state.activeDayId = state.days[Math.max(0, idx - 1)].id;
     saveState(); render();
+  }
+  // right click (long press on Android) on a day tab: a small menu to delete that day
+  function closeDayMenu() { $('#dayMenu')?.remove(); }
+  function dayMenu(ev, d) {
+    if (VIEW || state.days.length < 2) return; // the last day stays; the browser's own menu shows
+    ev.preventDefault();
+    closeDayMenu();
+    const menu = h('div', { id: 'dayMenu', class: 'day-menu', role: 'menu' },
+      h('div', { class: 'day-menu-head' }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))),
+      h('button', { type: 'button', role: 'menuitem', class: 'day-menu-del', onclick: () => { closeDayMenu(); deleteDay(d, false); } },
+        icon('trash'), h('span', null, '이 일차 삭제', h('span', { class: 'day-menu-sub' }, `장소 ${d.stops.length}곳도 지워집니다`))));
+    document.body.append(menu);
+    const w = menu.offsetWidth, ht = menu.offsetHeight;
+    menu.style.left = `${Math.max(8, Math.min(ev.clientX, innerWidth - w - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(ev.clientY, innerHeight - ht - 8))}px`;
+    menu.querySelector('button').focus();
+    const EVENTS = ['pointerdown', 'keydown', 'resize', 'scroll', 'contextmenu'];
+    const off = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Escape') return;
+      if ((e.type === 'pointerdown' || e.type === 'scroll') && menu.contains(e.target)) return;
+      closeDayMenu();
+      for (const t of EVENTS) removeEventListener(t, off, true);
+    };
+    setTimeout(() => { for (const t of EVENTS) addEventListener(t, off, true); });
   }
 
   // Scroll the itinerary panel (only) so el shows. scrollIntoView would also scroll the page, which on

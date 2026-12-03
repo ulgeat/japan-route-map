@@ -2113,7 +2113,8 @@
       else if (id === 'landuse_school') set(l, 'fill-color', '#ece9e2');
       else if (id === 'water') set(l, 'fill-color', '#a6d3f7');
       else if (/^waterway_(river|other|tunnel)$/.test(id)) set(l, 'line-color', '#a6d3f7');
-      else if (id === 'building') { set(l, 'fill-color', '#e6e4e0'); set(l, 'fill-outline-color', '#d9d6d1'); delete l.maxzoom; }
+      // flat buildings without an outline colour (one GPU pass fewer); the fill alone reads as the block
+      else if (id === 'building') { set(l, 'fill-color', '#e6e4e0'); delete l.paint['fill-outline-color']; delete l.maxzoom; }
       else if (id === 'building-3d') hide(l);
       else if (l.type === 'line' && /motorway/.test(id)) set(l, 'line-color', /casing/.test(id) ? '#e2b35c' : '#fbd27f');
       else if (l.type === 'line' && /trunk_primary/.test(id)) set(l, 'line-color', /casing/.test(id) ? '#e6d29a' : '#fff1c2');
@@ -2253,6 +2254,63 @@
   }
 
   // OpenFreeMap's style with its vector source pointed at jrmko:// and Korean label fields
+  // The station tiles' index (tools/build-station-tiles.mjs) and their jrmst:// protocol: a tile not in the
+  // index (sea, mountains: no station) is answered empty at once instead of a 404 for every such tile.
+  // null when the tiles are missing (the map then builds the station source from the JSON).
+  let stationTilesJob = null;
+  function loadStationTiles(ml) {
+    stationTilesJob ||= (async () => {
+      try {
+        const base = 'data/station-tiles/';
+        const j = await (await fetch(`${base}index.json?v=${SELF_VERSION || 0}`)).json();
+        const keys = new Set(j.keys);
+        ml.addProtocol('jrmst', async (p) => {
+          const path = p.url.replace(/^jrmst:\/\//, '');
+          const key = path.slice(base.length).replace(/\.pbf$/, '');
+          if (!keys.has(key)) return { data: new ArrayBuffer(0) };
+          const res = await fetch(`${path}?v=${SELF_VERSION || 0}`);
+          if (!res.ok) throw new Error(`station tile ${res.status}`);
+          return { data: await res.arrayBuffer() };
+        });
+        return { base, zoom: j.zoom, maxOps: j.maxOps, ops: j.ops };
+      } catch (e) { console.warn('station tiles unavailable, using the station JSON', e); return null; }
+    })();
+    return stationTilesJob;
+  }
+  // Tiles ahead of the map: after a move, the tiles a second move of the same length and direction would
+  // bring in are fetched into the tile worker's cache (raw bytes only, at most PREFETCH_MAX a move), so
+  // carrying on that way does not wait for the network. Not on small nudges, not below z12.
+  const PREFETCH_MAX = 6;
+  function prefetchAhead(map, srcId) {
+    const template = map.getSource(srcId)?.tiles?.[0];
+    if (!template || !koWorker) return;
+    const tileOf = (lng, lat, z) => {
+      const n = 2 ** z, r = (lat * Math.PI) / 180;
+      return [Math.floor(((lng + 180) / 360) * n), Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n)];
+    };
+    const tilesIn = ({ w, s, e, n }, z) => {
+      const [x0, y0] = tileOf(w, n, z), [x1, y1] = tileOf(e, s, z);
+      const out = [];
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push(`${z}/${x}/${y}`);
+      return out;
+    };
+    let prev = map.getCenter();
+    map.on('moveend', () => {
+      const cur = map.getCenter(), z = Math.min(14, Math.floor(map.getZoom()));
+      const p0 = map.project(prev), p1 = map.project(cur);
+      const dLng = cur.lng - prev.lng, dLat = cur.lat - prev.lat;
+      prev = cur;
+      if (z < 12 || Math.hypot(p1.x - p0.x, p1.y - p0.y) < 120) return;
+      const b = map.getBounds();
+      const now = { w: b.getWest(), s: b.getSouth(), e: b.getEast(), n: b.getNorth() };
+      const ahead = { w: now.w + dLng, s: now.s + dLat, e: now.e + dLng, n: now.n + dLat };
+      const seen = new Set(tilesIn(now, z));
+      const want = tilesIn(ahead, z).filter((k) => !seen.has(k)).slice(0, PREFETCH_MAX);
+      if (!want.length) return;
+      const urls = want.map((k) => { const [tz, tx, ty] = k.split('/'); return template.replace('{z}', tz).replace('{x}', tx).replace('{y}', ty).replace(/^jrmko:\/\//, 'https://'); });
+      koWorker.postMessage({ prefetch: urls });
+    });
+  }
   async function koStyle(ml) {
     const style = googleLook(await (await fetch(OFM_STYLE)).json());
     for (const l of style.layers) {
@@ -2301,6 +2359,8 @@
         // ~190 KB glyph ranges before its labels showed, and the user found the slow drawing worse.
         // ?glyphs=server: the font server, to compare.
         localIdeographFontFamily: params.get('glyphs') === 'server' ? false : 'sans-serif',
+        // keep more decoded tiles, so panning back does not read and lay them out again
+        maxTileCacheSize: 200,
       });
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
       this.map.on('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
@@ -2314,6 +2374,7 @@
       // Stations: OpenFreeMap's own transit layer looks for class "rail" but the tiles say "railway",
       // so stations never show. Draw them: a dot from z12, "아사쿠사역 (浅草)" from z13, exits from z17.
       const vec = Object.entries(this.map.getStyle().sources).find(([, v]) => v.type === 'vector')?.[0];
+      if (vec && !params.has('noprefetch')) prefetchAhead(this.map, vec);
       const sd = await loadStations();
       // Every station from the map tiles, in Korean where the tile worker knows it; where the station data
       // (OpenStreetMap lines, operator logos) covers the area, that layer above it shows them instead.
@@ -2344,28 +2405,44 @@
       if (sd) {
         if (!this.map.hasImage('jrm-station')) this.map.addImage('jrm-station', stationIcon(), { pixelRatio: 2 });
         // under the name: the marks of every company there (station data st[6], else its lines'
-        // operators), four to a row; "?" where the company is not known
-        const opsOf = new Map(); // feature index → operators
-        const features = sd.stations.map((st, i) => {
-          const props = { i, ja: st[0] };
-          const ko = st[1] || N.ko(st[0], learned);
-          if (ko && !N.hasJapanese(ko)) props.ko = ko.replace(/〈.*〉$/, '').trim();
-          const companies = stationCompanies(st);
-          const shown = companies.length ? companies : [UNKNOWN_OPERATOR];
-          opsOf.set(i, shown);
-          shown.forEach((op, n) => { props[`o${n}`] = `op-${op.id}`; });
-          props.operatorCount = shown.length;
-          return { type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [st[4], st[3]] } };
-        });
-        // every mark is on the map before the source is made: the source is set once, never again
-        const allOps = new Map();
-        for (const shown of opsOf.values()) for (const op of shown) allOps.set(op.id, op);
-        await addOperatorLogos(this.map, [...allOps.values()]);
-        this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features } });
-        const logoCount = Math.max(1, ...features.map((f) => f.properties.operatorCount));
+        // operators), four to a row; "?" where the company is not known.
+        // From static vector tiles (data/station-tiles, tools/build-station-tiles.mjs: names, marks and
+        // transfer flag worked out at build time, z12 tiles overzoomed), so the browser neither resolves
+        // 9,219 stations' operators nor tiles them at start-up. Without the tiles: the same as GeoJSON.
+        const tiles = await loadStationTiles(ml);
+        let logoCount, src;
+        if (tiles) {
+          await addOperatorLogos(this.map, tiles.ops); // every mark is on the map before the source is made
+          this.map.addSource('jrm-stations', { type: 'vector', tiles: [`jrmst://${tiles.base}{z}/{x}/{y}.pbf`], minzoom: tiles.zoom, maxzoom: tiles.zoom });
+          logoCount = tiles.maxOps;
+          src = { source: 'jrm-stations', 'source-layer': 'stations' };
+        } else {
+          const opsOf = new Map(); // feature index → operators
+          const features = sd.stations.map((st, i) => {
+            const props = { i, ja: st[0] };
+            const ko = st[1] || N.ko(st[0], learned);
+            if (ko && !N.hasJapanese(ko)) props.ko = ko.replace(/〈.*〉$/, '').trim();
+            const companies = stationCompanies(st);
+            const shown = companies.length ? companies : [UNKNOWN_OPERATOR];
+            opsOf.set(i, shown);
+            shown.forEach((op, n) => { props[`o${n}`] = `op-${op.id}`; });
+            props.operatorCount = shown.length;
+            props.major = st[5].length >= 2 || companies.length >= 2 ? 1 : 0;
+            return { type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [st[4], st[3]] } };
+          });
+          const allOps = new Map();
+          for (const shown of opsOf.values()) for (const op of shown) allOps.set(op.id, op);
+          await addOperatorLogos(this.map, [...allOps.values()]);
+          // (points only: a smaller buffer, no simplifying)
+          this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features }, buffer: 64, tolerance: 0 });
+          logoCount = Math.max(1, ...features.map((f) => f.properties.operatorCount));
+          src = { source: 'jrm-stations' };
+        }
         const slot = (k) => [k ? ['case', ['has', `o${k}`], k % 4 === 0 ? '\n' : '  ', ''] : '', {},
           ['image', ['coalesce', ['get', `o${k}`], 'op-none']], {}];
-        this.map.addLayer({ id: 'jrm-station-label', type: 'symbol', source: 'jrm-stations', minzoom: 12,
+        // Stations of two or more lines or companies (major = 1) from z12; every station from z14, where
+        // the names start. Fewer dots to place while the map is zoomed out over a city.
+        const stationLayer = (id, extra) => ({ id, type: 'symbol', ...src, ...extra,
           layout: {
             'icon-image': 'jrm-station', 'icon-size': ['interpolate', ['linear'], ['zoom'], 12, 0.7, 16, 1.05],
             'icon-padding': 4, 'text-optional': true,
@@ -2376,15 +2453,19 @@
             'text-anchor': 'left', 'text-offset': [0.9, 0], 'text-justify': 'left', 'text-max-width': 10,
           },
           paint: { 'text-color': '#3c4043', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
-        this.map.on('click', 'jrm-station-label', (e) => {
-          const st = sd.stations[e.features?.[0]?.properties?.i];
-          if (!st) return;
-          // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)
-          const ko = st[1] || koOf(st[0], 'station', [st[3], st[4]]);
-          showPlace({ name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true });
-        });
-        this.map.on('mouseenter', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = 'pointer'; });
-        this.map.on('mouseleave', 'jrm-station-label', () => { this.map.getCanvas().style.cursor = ''; });
+        this.map.addLayer(stationLayer('jrm-station-major', { minzoom: 12, maxzoom: 14, filter: ['==', ['get', 'major'], 1] }));
+        this.map.addLayer(stationLayer('jrm-station-label', { minzoom: 14 }));
+        for (const layer of ['jrm-station-major', 'jrm-station-label']) {
+          this.map.on('click', layer, (e) => {
+            const st = sd.stations[e.features?.[0]?.properties?.i];
+            if (!st) return;
+            // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)
+            const ko = st[1] || koOf(st[0], 'station', [st[3], st[4]]);
+            showPlace({ name: `${ko && !N.hasJapanese(ko) ? ko.replace(/〈.*〉$/, '') : st[0]}역`, lat: st[3], lng: st[4], station: st, noDetails: true });
+          });
+          this.map.on('mouseenter', layer, () => { this.map.getCanvas().style.cursor = 'pointer'; });
+          this.map.on('mouseleave', layer, () => { this.map.getCanvas().style.cursor = ''; });
+        }
       }
       if (vec) {
         this.map.addLayer({ id: 'jrm-exits', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 17,

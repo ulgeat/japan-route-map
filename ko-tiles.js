@@ -261,15 +261,37 @@ function rewriteTile(u8) {
   return w.done();
 }
 
-self.onmessage = async (e) => {
-  const { id, url, names } = e.data;
-  if (names) { learned = { ...learned, ...names }; return; }
-  try {
-    const res = await fetch(url);
+// Caches, newest last (Map order): the tiles as fetched (a redraw after new names, a tile asked again,
+// a tile fetched ahead of the map do not go to the network) and the tiles as rewritten (cleared when
+// names arrive, since a rewrite may then come out different).
+const RAW_MAX = 120, DONE_MAX = 80; // dense city tiles are 100–300 KB: a few tens of MB at most
+const raw = new Map(), done = new Map(), inflight = new Map();
+const keep = (m, k, v, max) => { m.delete(k); m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); };
+function fetchRaw(url) {
+  if (raw.has(url)) { const v = raw.get(url); keep(raw, url, v, RAW_MAX); return Promise.resolve(v); }
+  if (inflight.has(url)) return inflight.get(url);
+  const job = fetch(url).then((res) => {
     if (!res.ok) throw new Error(`${res.status}`);
-    let u8 = new Uint8Array(await res.arrayBuffer());
-    try { u8 = rewriteTile(u8); } catch (err) { /* keep the original tile */ }
-    self.postMessage({ id, data: u8.buffer }, [u8.buffer]);
+    return res.arrayBuffer();
+  }).then((b) => { const u8 = new Uint8Array(b); keep(raw, url, u8, RAW_MAX); return u8; })
+    .finally(() => inflight.delete(url));
+  inflight.set(url, job);
+  return job;
+}
+
+self.onmessage = async (e) => {
+  const { id, url, names, prefetch } = e.data;
+  if (names) { learned = { ...learned, ...names }; done.clear(); return; }
+  if (prefetch) { for (const u of prefetch) fetchRaw(u).catch(() => {}); return; } // tiles ahead of the map
+  try {
+    let out = done.get(url);
+    if (!out) {
+      const u8 = await fetchRaw(url);
+      try { out = rewriteTile(u8); } catch (err) { out = u8; /* keep the original tile */ }
+      keep(done, url, out, DONE_MAX);
+    }
+    const copy = out.slice(); // the cached bytes stay; a copy is handed over
+    self.postMessage({ id, data: copy.buffer }, [copy.buffer]);
     if (missing.length) { self.postMessage({ missing }); missing = []; }
   } catch (err) {
     self.postMessage({ id, error: String(err.message || err) });

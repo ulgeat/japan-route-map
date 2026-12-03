@@ -147,6 +147,16 @@ function koFor(name, ko, hira, latin) {
 const reported = new Set();
 let missing = [];
 const REPORT_LAYERS = /^(poi|place|park|water_name|transportation_name|aerodrome_label|mountain_peak)$/;
+// Only these get Korean (user's choice, v134): towns and districts, big roads, water, airports. Shops,
+// restaurants and other POIs keep their Japanese names: rewriting every label about doubled the time a
+// new area took to draw. (Stations are drawn from the app's own station data, not from these tiles.)
+const KO_LAYERS = /^(place|transportation_name|water_name|waterway|aerodrome_label)$/;
+const BIG_ROADS = /^(motorway|trunk|primary|secondary)$/;
+// the layer's name without decoding the rest of it (field 1 of a Layer message)
+function layerNameOf(buf, from, to) {
+  const f = fields(buf, from, to).find((x) => x.field === 1);
+  return f ? dec.decode(buf.subarray(f.dataStart, f.dataEnd)) : '';
+}
 
 // ── protobuf ──
 function readVarint(buf, pos) {
@@ -213,6 +223,8 @@ function rewriteLayer(buf, from, to) {
       else if (tags[i] === kLatin) latin = values[tags[i + 1]];
       else if (tags[i] === kClass) cls = values[tags[i + 1]] || '';
     }
+    // small roads keep their Japanese names
+    if (layerName === 'transportation_name' && !BIG_ROADS.test(cls)) { w.bytes(buf.subarray(f.start, f.end)); continue; }
     const ja = name && isJa(name) ? name.normalize('NFKC') : null;
     const k = ja ? koFor(ja, ko, hira, rm || latin) : null;
     if (ja && !k && layerName && REPORT_LAYERS.test(layerName) && !reported.has(ja) && ja.length <= 40) {
@@ -240,7 +252,7 @@ function rewriteLayer(buf, from, to) {
 function rewriteTile(u8) {
   const w = new Writer();
   for (const f of fields(u8)) {
-    if (f.field === 3) {
+    if (f.field === 3 && KO_LAYERS.test(layerNameOf(u8, f.dataStart, f.dataEnd))) {
       const layer = rewriteLayer(u8, f.dataStart, f.dataEnd);
       if (layer) { w.lenField(3, layer); continue; }
     }

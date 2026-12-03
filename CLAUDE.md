@@ -400,3 +400,8 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - 전국 자료(`nationalCoverage`)가 있으면 타일 역 레이어(`jrm-station-tiles`)와 `stationCover`의 `within` 필터를 만들지 않는다.
 - 번역 후 타일 재로드는 v131 그대로(멈춘 뒤, 10초 간격, 20초 상한).
 - 측정(새 구역 8곳을 z16으로 이동해 idle까지, 실제 GPU·175% 배율): 한국어 라벨 타일 처리(`jrmko://` 재작성 + 스타일)가 있으면 총 23~25초, `?ko=off`(원본 OpenFreeMap)면 11~15초. 번역을 막아도 같고, ko 작업자를 3개로 늘려도 같아서(계산량이 병목이 아님) 풀은 넣지 않았다. 네트워크 편차가 커서 재작성과 스타일 중 어느 쪽인지는 아직 못 가림. `?ko=off`는 비교용으로 남김.
+
+## v134 한국어 라벨 범위 축소 (사용자 선택 "(가)")
+
+- `ko-tiles.js`가 `place`·`transportation_name`(motorway·trunk·primary·secondary만)·`water_name`·`waterway`·`aerodrome_label` 레이어에만 `name:jrm`을 붙인다(`KO_LAYERS`, `BIG_ROADS`). 가게·음식점 등 `poi`는 일본어 그대로(타일에 원래 name:ko가 있으면 그것은 나옴). 역 이름은 앱의 역 레이어가 그리므로 영향 없음.
+- 측정(실제 OpenFreeMap z14 타일 4장 — 신주쿠·시부야·난바·우메다): 타일당 재작성 62.0ms → 13.4ms, 번역 서버로 보낼 이름 2,476 → 47. 새 구역 그리기 시간은 `?ko=off`와 비슷해짐(네트워크 편차가 커서 그 측정은 참고용).

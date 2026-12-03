@@ -1484,35 +1484,25 @@
     return places;
   }
   async function searchGoogle(q, includedType) {
+    // REST only: the map is OpenFreeMap, so the Maps JavaScript library is never loaded
     const center = mapView?.center?.() || { lat: 35.68, lng: 139.76 };
-    try {
-      await loadGoogleMaps();
-      const { Place } = await google.maps.importLibrary('places');
-      const { places } = await Place.searchByText({
-        textQuery: q, fields: ['id', 'displayName', 'formattedAddress', 'location', 'types'],
-        language: 'ko', region: 'jp', maxResultCount: 8, locationBias: center, ...(includedType ? { includedType } : {}),
-      });
-      return places.map((p) => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), placeId: p.id, types: p.types }));
-    } catch (e) {
-      console.warn('Place.searchByText failed, falling back to REST', e);
-      const json = await fetchJson('https://places.googleapis.com/v1/places:searchText', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': S.googleKey,
-          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.types',
-        },
-        body: JSON.stringify({
-          textQuery: q, languageCode: 'ko', regionCode: 'JP', maxResultCount: 8,
-          locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } },
-          ...(includedType ? { includedType } : {}),
-        }),
-      }, 'Places API');
-      return (json.places || []).map((p) => ({
-        name: p.displayName?.text || '', address: p.formattedAddress || '',
-        lat: p.location.latitude, lng: p.location.longitude, placeId: p.id, types: p.types,
-      }));
-    }
+    const json = await fetchJson('https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': S.googleKey,
+        'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.types',
+      },
+      body: JSON.stringify({
+        textQuery: q, languageCode: 'ko', regionCode: 'JP', maxResultCount: 8,
+        locationBias: { circle: { center: { latitude: center.lat, longitude: center.lng }, radius: 50000 } },
+        ...(includedType ? { includedType } : {}),
+      }),
+    }, 'Places API');
+    return (json.places || []).map((p) => ({
+      name: p.displayName?.text || '', address: p.formattedAddress || '',
+      lat: p.location.latitude, lng: p.location.longitude, placeId: p.id, types: p.types,
+    }));
   }
 
   // ── Korean names ─────────────────────────────────────────
@@ -4659,9 +4649,10 @@
     }
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));
-    if (S.googleKey) startGoogleMap();
-    else if (MOCK) showMapNote('목업 모드 · 간이 미리보기 지도입니다. Google 키를 넣으면 실제 지도가 나옵니다.');
-    else startFallbackMap('Google 키를 넣으면 Google 지도가 표시됩니다.');
+    // The map is always OpenFreeMap (no key, no daily limit). The Google key is for place search,
+    // place details and walking routes only; GoogleMapView / startGoogleMap are kept but unused.
+    if (MOCK) showMapNote('목업 모드 · 간이 미리보기 지도입니다.');
+    else startFallbackMap('지도를 불러오지 못했습니다. 아래는 간이 미리보기입니다. 경로·시간은 그대로 맞습니다.');
     render();
   }
 

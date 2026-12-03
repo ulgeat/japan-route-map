@@ -4,7 +4,7 @@
 
 - 대중교통: [Transitous](https://transitous.org/)(공개 GTFS 시간표를 모은 무료 길찾기, 키 없음). 실패하면 도쿄는 도에이 시간표(ODPT)로 직접 길찾기. 운임은 도에이 경로에만 있습니다.
 - 도보·자동차: Google Routes API, 한도를 넘으면 OpenStreetMap 경로
-- 지도와 장소 검색: Google Maps JavaScript API, Places API (New)
+- 지도: [OpenFreeMap](https://openfreemap.org/)(OpenStreetMap, 키·한도 없음). 장소 검색·정보: Google Places API (New)
 - 백엔드 없음. 키는 브라우저 localStorage에만 저장됩니다.
 
 ## 바로 둘러보기 (키 없이)
@@ -25,8 +25,7 @@ python -m http.server 8000
 ### 1. Google Maps Platform 키
 
 1. [Google Cloud 콘솔](https://console.cloud.google.com/)에서 프로젝트를 만들고 결제 계정을 연결합니다. 카드 없이 시작하려면 [Maps Demo Key](https://developers.google.com/maps/demo-key)를 먼저 시도해 볼 수 있습니다(개인 Gmail 계정, 일일 한도 있음).
-2. **API 및 서비스 → 라이브러리**에서 다음 세 가지를 사용 설정합니다.
-   - Maps JavaScript API
+2. **API 및 서비스 → 라이브러리**에서 다음 두 가지를 사용 설정합니다. 지도는 OpenFreeMap이라 Maps JavaScript API는 필요 없습니다.
    - Places API (New)
    - Routes API
 3. **사용자 인증 정보 → API 키 만들기** 후 키를 제한합니다.

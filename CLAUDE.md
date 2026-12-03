@@ -367,3 +367,8 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 ## v128
 
 - 일차 탭(패널 탭·지도 위 탭)을 우클릭(안드로이드는 길게 누르기)하면 작은 메뉴(#dayMenu)에 "이 일차 삭제" → 누르면 바로 그 일차를 지운다(메뉴가 확인 역할, confirm 없음). 보고 있던 일차는 그대로, 지운 게 보던 일차면 앞 일차로. 일차가 하나뿐이거나 보기 전용이면 메뉴 없음. Esc·바깥 클릭·스크롤·창 크기 변경으로 닫힘. 헤더 휴지통은 그대로(confirm). `deleteDay(day, ask)`.
+
+## v129 지도는 항상 OpenFreeMap
+
+- 사용자 결정: Google 지도 대신 OpenFreeMap(MapLibre). `init`이 키와 상관없이 `startFallbackMap`(OFM → 실패 시 SVG). Google 키는 장소 검색(Places REST `searchText`·autocomplete), 장소 정보, 도보·자동차 경로(Routes), 긴 도보 보정에만 쓴다. Maps JavaScript 스크립트는 불러오지 않는다(`searchGoogle`도 REST만). `GoogleMapView`·`startGoogleMap`·`loadGoogleMaps`는 남겨 두었지만 호출되지 않는다.
+- 위의 "Maps Demo Key 한도" 절의 지도 로드 한도는 이제 해당 없음(Places·Routes 한도는 그대로).

@@ -418,3 +418,8 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - OSM 운영사 칸에 노선 이름이 든 8개 노선(東海道・伊東線, 池袋線系統, 名鉄線路線, 川越線 …)을 `loadStations` 때 `fixLineOperators`로 고친다: 西武→西武鉄道, 名鉄→名古屋鉄道, 都電→東京都交通局, 그 밖(JR)은 그 노선 역들의 다른 노선 중 가장 많은 `…旅客鉄道`.
 - `companyKo`는 JR 회사를 브랜드로(東日本旅客鉄道 → JR東日本 → "JR 동일본", "동일본여객철도" 아님).
 - names.js: 久里浜 구리하마, 根岸 네기시.
+
+## v137 신칸센 마크, 역 카드 이름 갱신
+
+- 열린 역(장소) 카드는 `render()`에 포함되지 않아, 이름 조회(위키백과 → /translate)가 끝나도 한자 그대로였다("JR宇都宮線"). `runNameLookup` 끝에서 `renderPlaceCard()`. 번역 Worker는 宇都宮線에 빈 결과, 위키백과는 우쓰노미야선. names.js에 宇都宮 추가.
+- `trainMark(s)`(TRAIN_MARKS 대체): N'EX, 그리고 신칸센(`s.highspeed` 또는 이름에 新幹線) → `icons/lines/shinkansen-{jre,jrc,jrw,jrk,jrh}.svg`(Commons, CC BY-SA 4.0). 회사는 노선 이름(東海道/山陽/九州/北海道) → 열차 이름(のぞみ·ひかり·こだま=JR도카이, みずほ·さくら·つばめ·かもめ=JR규슈) → 탄 곳의 JR 회사 → JR 동일본.

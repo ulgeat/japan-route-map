@@ -173,3 +173,8 @@ Wikimedia Commons에서 그대로 내려받았습니다. CC BY-SA / CC BY 파일
 ## 열차 마크
 
 - `jr-NEX.svg` ← [Sign of NEX in station.svg](https://commons.wikimedia.org/wiki/File:Sign_of_NEX_in_station.svg) (퍼블릭 도메인)
+- `shinkansen-jre.svg` ← [Shinkansen jre.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jre.svg) (CC BY-SA 4.0, 저작자: Original: Unknown Vector: Carnby and Perhelion)
+- `shinkansen-jrc.svg` ← [Shinkansen jrc.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrc.svg) (CC BY-SA 4.0, 저작자: KANAO22)
+- `shinkansen-jrw.svg` ← [Shinkansen jrw.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrw.svg) (CC BY-SA 4.0, 저작자: 西日本旅客鉄道)
+- `shinkansen-jrk.svg` ← [Shinkansen jrk.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrk.svg) (CC BY-SA 4.0, 저작자: Mliu92)
+- `shinkansen-jrh.svg` ← [Shinkansen jrh.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrh.svg) (CC BY-SA 4.0, 저작자: KANAO22)

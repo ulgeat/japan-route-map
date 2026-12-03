@@ -1675,6 +1675,7 @@
     }
     store(LS_NAMES, learned);
     scheduleRender();
+    if (placeShown) renderPlaceCard(); // an open place card is not part of render(): "JR宇都宮線" stayed in kanji
     syncMapNames();
     if (nameQueue.size) nameTimer = setTimeout(runNameLookup, 300);
   }
@@ -3024,11 +3025,21 @@
   }
   // A named train with a mark of its own, used before any line symbol (N'EX runs over the JO / JS lines
   // and the per-trip feed gives it no symbol at all)
-  const TRAIN_MARKS = [[/成田エクスプレス|N'?EX\b/, 'jr-NEX']];
+  // The shinkansen take the mark of the JR company that runs them (icons/lines/shinkansen-*.svg):
+  // by the line's name, else by the train's name (のぞみ …), else by the company where it is boarded.
+  const SHINKANSEN_BY_NAME = [[/東海道新幹線|のぞみ|ひかり|こだま/, 'jrc'], [/山陽新幹線/, 'jrw'],
+    [/九州新幹線|西九州新幹線|みずほ|さくら|つばめ|かもめ/, 'jrk'], [/北海道新幹線/, 'jrh']];
+  const SHINKANSEN_BY_OP = { JR東海: 'jrc', JR西日本: 'jrw', JR九州: 'jrk', JR北海道: 'jrh' };
+  function trainMark(s) {
+    const name = String(s.line || '').normalize('NFKC');
+    if (/成田エクスプレス|N'?EX\b/.test(name)) return 'jr-NEX';
+    if (!s.highspeed && !/新幹線/.test(name)) return null;
+    const by = SHINKANSEN_BY_NAME.find(([re]) => re.test(name))?.[1] || SHINKANSEN_BY_OP[jrCompany(rideOperator(s))] || 'jre';
+    return `shinkansen-${by}`;
+  }
   function lineIconKey(s) {
-    const name0 = String(s.line || '').normalize('NFKC');
-    const train = TRAIN_MARKS.find(([re]) => re.test(name0));
-    if (train) return train[1];
+    const train = trainMark(s);
+    if (train) return train;
     const sym = lineSymbol(s);
     if (!sym) return null;
     const op = rideOperator(s), name = String(s.line || '').normalize('NFKC');
@@ -3461,7 +3472,7 @@
     const sym = lineSymbol(s);
     // white face with line-colour letters; a light line colour (総武線 yellow) gets dark letters instead
     const mark = () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${inkFor(s.color) === '#fff' ? s.color : '#1c1d21'}` }, sym);
-    const src = lineIcon(s), train = TRAIN_MARKS.some(([re]) => re.test(String(s.line || '').normalize('NFKC')));
+    const src = lineIcon(s), train = !!trainMark(s);
     const logo = !sym && !src && operatorLogoKey(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
       // a train's own mark (N'EX, square) sits on a small white plate like the operator logos

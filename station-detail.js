@@ -1,18 +1,25 @@
 'use strict';
 // Station detail map (PROTO): platforms, tracks, passages, stairs, lifts and exits around a station, drawn
 // from the OSM fork's prebuilt tiles (data/station-detail/, read by station-tiles.js and its worker; ©
-// OpenStreetMap contributors). The data is the fork's; the drawing is this file's own: a calm indoor-map
-// look (pale concourses and platforms with thin edges, tracks in their line's colour, white walkways,
-// small yellow exit tags, round facility icons) and a floor picker that dims the other floors.
+// OpenStreetMap contributors). The data is the fork's; the drawing is this file's own, after the way
+// Korean map apps draw a station: the station's platforms and passages as one shape in its line's colour,
+// exits as yellow numbered discs on its edge, facilities as small grey discs, the floor picker dimming the
+// other floors.
 //
 //   JRMStationDetail.attach({ map, under, top, onFocus }) → { focus(station), destroy() }
 //     under: the layer the shapes go below (the route lines), top: the one the labels go below
 (() => {
   const SRC = 'jrm-station-detail';
-  const W =(a, b, c) => ['interpolate', ['exponential', 1.6], ['zoom'], 16.5, a, 18, b, 20, c];
+  const W = (a, b, c) => ['interpolate', ['exponential', 1.6], ['zoom'], 16.5, a, 18, b, 20, c];
   const kind = (k) => ['==', ['get', 'kind'], k];
+  const kinds = (k) => ['in', ['get', 'kind'], ['literal', k]];
   const geom = (g) => ['==', ['geometry-type'], g];
+  const AREA = ['any', geom('Polygon'), geom('MultiPolygon')];
   const DEFAULT_COLOR = '#438ab4'; // the data's colour when OSM gives none
+  const ON_TOP = Symbol('on top'); // add(): above every layer there is
+  const STATION = '#3b82d6';        // a station whose line colour is not known
+  // the station colour a feature was given (lineColours below), else the default
+  const LC = ['coalesce', ['feature-state', 'lc'], STATION];
 
   // ── images, drawn once on a canvas ──
   function canvas(w, h, draw) {
@@ -25,49 +32,103 @@
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
   }
   function addImages(map) {
-    // an exit tag: a yellow rounded box that stretches round its text (as station exit signs are yellow)
+    // an exit: a yellow disc with a dark edge that widens into a capsule round longer numbers ("3-1", "B2a")
     if (!map.hasImage('jrm-sd-exit')) {
-      map.addImage('jrm-sd-exit', canvas(40, 36, (g) => {
-        roundRect(g, 2, 2, 36, 32, 9); g.fillStyle = '#ffd84a'; g.fill();
-        g.lineWidth = 2; g.strokeStyle = '#d9ad12'; g.stroke();
-      }), { pixelRatio: 2, stretchX: [[12, 28]], stretchY: [[12, 24]], content: [9, 7, 31, 29] });
+      map.addImage('jrm-sd-exit', canvas(44, 44, (g) => {
+        roundRect(g, 3, 3, 38, 38, 19); g.fillStyle = '#ffd400'; g.fill();
+        g.lineWidth = 2.5; g.strokeStyle = '#3c3c3c'; g.stroke();
+      }), { pixelRatio: 2, stretchX: [[21, 23]], stretchY: [[21, 23]], content: [12, 10, 32, 34] });
     }
-    // facilities: a white disc with a grey edge and a simple glyph
+    // an exit with no number: a small yellow dot
+    if (!map.hasImage('jrm-sd-exit-dot')) {
+      map.addImage('jrm-sd-exit-dot', canvas(24, 24, (g) => {
+        g.beginPath(); g.arc(12, 12, 8.5, 0, Math.PI * 2); g.fillStyle = '#ffd400'; g.fill();
+        g.lineWidth = 2.5; g.strokeStyle = '#3c3c3c'; g.stroke();
+      }), { pixelRatio: 2 });
+    }
+    // facilities: a grey disc with a white glyph
     const icon = (name, glyph) => {
       if (map.hasImage(name)) return;
-      map.addImage(name, canvas(44, 44, (g) => {
-        g.beginPath(); g.arc(22, 22, 19, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
-        g.lineWidth = 2.5; g.strokeStyle = '#aab4be'; g.stroke();
-        g.strokeStyle = '#56616c'; g.fillStyle = '#56616c'; g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
+      map.addImage(name, canvas(40, 40, (g) => {
+        g.beginPath(); g.arc(20, 20, 17, 0, Math.PI * 2); g.fillStyle = '#8b939b'; g.fill();
+        g.lineWidth = 2; g.strokeStyle = '#ffffff'; g.stroke();
+        g.strokeStyle = '#ffffff'; g.fillStyle = '#ffffff'; g.lineWidth = 2.6; g.lineCap = 'round'; g.lineJoin = 'round';
         glyph(g);
       }), { pixelRatio: 2 });
     };
     icon('jrm-sd-elevator', (g) => {
-      roundRect(g, 13, 11, 18, 22, 3); g.lineWidth = 2.5; g.stroke();
-      g.beginPath(); g.moveTo(22, 14); g.lineTo(26, 19); g.lineTo(18, 19); g.closePath(); g.fill();
-      g.beginPath(); g.moveTo(22, 30); g.lineTo(26, 25); g.lineTo(18, 25); g.closePath(); g.fill();
+      roundRect(g, 12, 10, 16, 20, 2.5); g.lineWidth = 2.2; g.stroke();
+      g.beginPath(); g.moveTo(20, 13); g.lineTo(23.5, 17.5); g.lineTo(16.5, 17.5); g.closePath(); g.fill();
+      g.beginPath(); g.moveTo(20, 27); g.lineTo(23.5, 22.5); g.lineTo(16.5, 22.5); g.closePath(); g.fill();
     });
     icon('jrm-sd-escalator', (g) => {
-      g.beginPath(); g.moveTo(11, 30); g.lineTo(17, 30); g.lineTo(27, 16); g.lineTo(33, 16); g.stroke();
-      g.beginPath(); g.arc(25, 12, 2.2, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.moveTo(10, 27); g.lineTo(15, 27); g.lineTo(25, 14); g.lineTo(30, 14); g.stroke();
+      g.beginPath(); g.arc(22.5, 10.5, 2, 0, Math.PI * 2); g.fill();
     });
     icon('jrm-sd-stairs', (g) => {
-      g.beginPath(); g.moveTo(11, 31); g.lineTo(17, 31); g.lineTo(17, 25); g.lineTo(23, 25); g.lineTo(23, 19);
-      g.lineTo(29, 19); g.lineTo(29, 13); g.lineTo(33, 13); g.stroke();
+      g.beginPath(); g.moveTo(10, 28); g.lineTo(15, 28); g.lineTo(15, 23); g.lineTo(20, 23); g.lineTo(20, 18);
+      g.lineTo(25, 18); g.lineTo(25, 13); g.lineTo(30, 13); g.stroke();
     });
     icon('jrm-sd-gate', (g) => {
-      g.beginPath(); g.moveTo(15, 12); g.lineTo(15, 32); g.moveTo(29, 12); g.lineTo(29, 32); g.moveTo(15, 22); g.lineTo(29, 22); g.stroke();
+      g.beginPath(); g.moveTo(14, 11); g.lineTo(14, 29); g.moveTo(26, 11); g.lineTo(26, 29); g.moveTo(14, 20); g.lineTo(26, 20); g.stroke();
     });
   }
 
   // OSM levels as Japanese floors: 0 → 1F, 1 → 2F, -1 → B1
   const floorName = (n) => (n >= 0 ? `${n + 1}F` : `B${-n}`);
 
+  // ── a station's colour: a platform takes the colour of the track beside it, a passage the colour of the
+  // platform nearest it (the data has line colours on tracks only) ──
+  const M_LAT = 111320;
+  function lineColours(map, done) {
+    const feats = map.querySourceFeatures(SRC, { sourceLayer: 'detail' });
+    const lat0 = feats[0]?.geometry && pointsOf(feats[0].geometry)[0]?.[1] || 35;
+    const kx = M_LAT * Math.cos(lat0 * Math.PI / 180);
+    const xy = ([lng, lat]) => [lng * kx, lat * M_LAT];
+    const segs = [], plats = [], rest = [];
+    for (const f of feats) {
+      const p = f.properties, id = f.id ?? p.osm;
+      if (p.kind === 'track' && p.color && p.color !== DEFAULT_COLOR) {
+        for (const line of linesOf(f.geometry)) for (let i = 0; i + 1 < line.length; i++) segs.push([xy(line[i]), xy(line[i + 1]), p.color]);
+      } else if (p.kind === 'platform' && id != null && !done.has(id)) plats.push([id, centre(f.geometry, xy), f]);
+      else if (/^(corridor|stairs|escalator|elevator|area)$/.test(p.kind) && id != null && !done.has(id)) rest.push([id, centre(f.geometry, xy)]);
+    }
+    const near = (pt, list, max) => {
+      let best = null, bd = max;
+      for (const [a, b, c] of list) { const d = segDist(pt, a, b); if (d < bd) { bd = d; best = c; } }
+      return best;
+    };
+    const platColours = [];
+    for (const [id, pt] of plats) {
+      const c = near(pt, segs, 40);
+      if (c) { map.setFeatureState({ source: SRC, sourceLayer: 'detail', id }, { lc: c }); done.set(id, c); platColours.push([pt, pt, c]); }
+    }
+    // (platforms given a colour before this pass count too)
+    for (const [id, pt, f] of plats) if (!done.has(id)) done.set(id, null);
+    for (const [id, pt] of rest) {
+      const c = near(pt, platColours, 250) || near(pt, segs, 120);
+      if (c) map.setFeatureState({ source: SRC, sourceLayer: 'detail', id }, { lc: c });
+      done.set(id, c);
+    }
+  }
+  const pointsOf = (g) => (g.type === 'Point' ? [g.coordinates] : g.type === 'LineString' || g.type === 'MultiPoint' ? g.coordinates
+    : g.type === 'Polygon' || g.type === 'MultiLineString' ? g.coordinates.flat() : g.type === 'MultiPolygon' ? g.coordinates.flat(2) : []);
+  const linesOf = (g) => (g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []);
+  function centre(g, xy) {
+    const pts = pointsOf(g).map(xy);
+    return pts.reduce((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
+  }
+  function segDist(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }
+
   function attach({ map, under, top, onFocus }) {
     const client = window.JRMStationTiles.createWorkerClient({ workerURL: 'station-tiles-worker.js?v=1' });
     window.maplibregl.addProtocol('jrmstation', client.protocol); // (the library's, not the map's)
     map.addSource(SRC, { type: 'vector', tiles: ['jrmstation://detail/14/{x}/{y}'], minzoom: 14, maxzoom: 14, bounds: [122, 20, 154, 46],
-      attribution: '역 상세지도 © OpenStreetMap contributors' });
+      promoteId: 'osm', attribution: '역 상세지도 © OpenStreetMap contributors' });
     addImages(map);
 
     // the floor picked (null: every floor): its features at full strength, those OSM gives no floor (many
@@ -84,78 +145,68 @@
       const from = spec.minzoom ?? 16.4;
       const paint = { ...spec.paint };
       for (const [prop, full] of Object.entries(fade || {})) paint[prop] = strength(full, from);
-      map.addLayer({ source: SRC, 'source-layer': 'detail', ...spec, paint }, before);
+      map.addLayer({ source: SRC, 'source-layer': 'detail', ...spec, paint }, before === ON_TOP ? undefined : before);
       if (fade) layers.push([spec.id, fade, from]);
     };
     const repaint = () => { for (const [id, fade, from] of layers) for (const [prop, full] of Object.entries(fade)) map.setPaintProperty(id, prop, strength(full, from)); };
 
     // ── shapes (under the route lines) ──
-    const area = ['all', kind('area'), ['any', geom('Polygon'), geom('MultiPolygon')]];
-    add({ id: 'jrm-sd-area', type: 'fill', minzoom: 16.4, filter: area, fade: { 'fill-opacity': 1 },
-      paint: { 'fill-color': '#eceff3' } });
-    add({ id: 'jrm-sd-area-edge', type: 'line', minzoom: 16.4, filter: area, fade: { 'line-opacity': 1 },
-      paint: { 'line-color': '#d5dbe2', 'line-width': 0.8 } });
-    // tracks: thin, in the line's colour (grey when OSM has none)
-    const trackColor = ['case', ['==', ['coalesce', ['get', 'color'], DEFAULT_COLOR], DEFAULT_COLOR], '#a3acb6', ['get', 'color']];
-    add({ id: 'jrm-sd-track', type: 'line', minzoom: 16.4, filter: kind('track'), fade: { 'line-opacity': 0.75 },
+    // the station's floor area: a faint wash of its colour
+    add({ id: 'jrm-sd-area', type: 'fill', minzoom: 16.4, filter: ['all', kind('area'), AREA], fade: { 'fill-opacity': 0.12 },
+      paint: { 'fill-color': LC } });
+    // tracks: the line in its colour
+    const trackColor = ['case', ['==', ['coalesce', ['get', 'color'], DEFAULT_COLOR], DEFAULT_COLOR], '#9aa4ae', ['get', 'color']];
+    add({ id: 'jrm-sd-track', type: 'line', minzoom: 16.4, filter: kind('track'), fade: { 'line-opacity': 0.55 },
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': trackColor, 'line-width': W(0.8, 1.6, 3.2) } });
-    // platforms: pale blue-grey with a thin edge (drawn as areas, or as a wide line where OSM has a line)
-    const platArea = ['all', kind('platform'), ['any', geom('Polygon'), geom('MultiPolygon')]];
-    const platLine = ['all', kind('platform'), geom('LineString')];
-    add({ id: 'jrm-sd-platform', type: 'fill', minzoom: 16.4, filter: platArea, fade: { 'fill-opacity': 1 },
-      paint: { 'fill-color': '#dde6ef' } });
-    add({ id: 'jrm-sd-platform-edge', type: 'line', minzoom: 16.4, filter: platArea, fade: { 'line-opacity': 1 },
-      paint: { 'line-color': '#a9b9ca', 'line-width': W(0.6, 1, 1.4) } });
-    add({ id: 'jrm-sd-platform-line-edge', type: 'line', minzoom: 16.4, filter: platLine, fade: { 'line-opacity': 1 },
-      layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': '#a9b9ca', 'line-width': W(4, 9, 24) } });
-    add({ id: 'jrm-sd-platform-line', type: 'line', minzoom: 16.4, filter: platLine, fade: { 'line-opacity': 1 },
-      layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': '#dde6ef', 'line-width': W(2.6, 7, 21) } });
-    // walkways: white with a grey edge; stairs and escalators a shade darker; lifts as small boxes
-    const walk = (k) => ['all', ['in', ['get', 'kind'], ['literal', k]], geom('LineString')];
-    add({ id: 'jrm-sd-walk-edge', type: 'line', minzoom: 16.4, filter: walk(['corridor', 'stairs', 'escalator', 'elevator']), fade: { 'line-opacity': 1 },
+      paint: { 'line-color': trackColor, 'line-width': W(1, 1.8, 3.5) } });
+    // passages and stairs to the exits: lines in the station colour
+    const walk = ['all', kinds(['corridor', 'stairs', 'escalator', 'elevator']), geom('LineString')];
+    add({ id: 'jrm-sd-walk', type: 'line', minzoom: 16.4, filter: walk, fade: { 'line-opacity': 0.95 },
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': ['match', ['get', 'kind'], 'corridor', '#c9d1d9', '#9aa6b2'], 'line-width': W(2.4, 5.5, 12) } });
-    add({ id: 'jrm-sd-walk', type: 'line', minzoom: 16.4, filter: walk(['corridor', 'stairs', 'escalator', 'elevator']), fade: { 'line-opacity': 1 },
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': ['match', ['get', 'kind'], 'corridor', '#ffffff', '#e6eaee'], 'line-width': W(1.2, 3.8, 9.5) } });
-    const lift = ['all', kind('elevator'), ['any', geom('Polygon'), geom('MultiPolygon')]];
-    add({ id: 'jrm-sd-lift', type: 'fill', minzoom: 17.5, filter: lift, fade: { 'fill-opacity': 1 },
-      paint: { 'fill-color': '#e2e7ec', 'fill-outline-color': '#9aa6b2' } });
+      paint: { 'line-color': LC, 'line-width': W(1.6, 3.6, 8) } });
+    // platforms: solid in the station colour (as areas, or a wide line where OSM draws one)
+    add({ id: 'jrm-sd-platform', type: 'fill', minzoom: 16.4, filter: ['all', kind('platform'), AREA], fade: { 'fill-opacity': 0.85 },
+      paint: { 'fill-color': LC } });
+    // (a thin white edge keeps side-by-side platforms apart: 新宿 has a dozen)
+    add({ id: 'jrm-sd-platform-edge', type: 'line', minzoom: 16.4, filter: ['all', kind('platform'), AREA], fade: { 'line-opacity': 0.9 },
+      paint: { 'line-color': '#ffffff', 'line-width': W(0.5, 1, 1.6) } });
+    add({ id: 'jrm-sd-platform-line', type: 'line', minzoom: 16.4, filter: ['all', kind('platform'), geom('LineString')], fade: { 'line-opacity': 0.85 },
+      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      paint: { 'line-color': LC, 'line-width': W(3, 8, 22) } });
+    // lift shafts: grey like the facility icons
+    add({ id: 'jrm-sd-lift', type: 'fill', minzoom: 17.5, filter: ['all', kind('elevator'), AREA], fade: { 'fill-opacity': 0.9 },
+      paint: { 'fill-color': '#8b939b' } });
 
     // ── labels (above the route lines, below the station names) ──
-    const sym = (spec) => add({ ...spec, type: 'symbol' }, top);
-    // "5;6" → "5·6번선" on each platform (in its middle; along it where OSM draws it as a line)
+    // (no `top`: on top of everything there is now; the station names come later, above them. An undefined
+    // here would fall back to `under` and put the labels under the route lines and the shop icons.)
+    const sym = (spec) => add({ ...spec, type: 'symbol' }, top || ON_TOP);
+    // "5;6" → "5·6번선", white on the platform
     const ref = ['coalesce', ['get', 'ref'], ''], semi = ['index-of', ';', ref];
     const tracks = ['case', ['>=', semi, 0], ['concat', ['slice', ref, 0, semi], '·', ['slice', ref, ['+', semi, 1]]], ref];
-    const platName = (placement, g) => sym({ id: `jrm-sd-platform-name-${placement}`, minzoom: 17.3,
+    const platName = (placement, g) => sym({ id: `jrm-sd-platform-name-${placement}`, minzoom: 17.6,
       filter: ['all', kind('platform'), g, ['!=', ref, '']], fade: { 'text-opacity': 1 },
-      layout: { 'text-field': ['concat', tracks, '번선'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 17.3, 10.5, 19, 13],
-        'symbol-placement': placement, 'text-padding': 6, 'text-max-angle': 30 },
-      paint: { 'text-color': '#4a6582', 'text-halo-color': '#dde6ef', 'text-halo-width': 1.6 } });
-    platName('point', ['any', geom('Polygon'), geom('MultiPolygon')]);
+      layout: { 'text-field': ['concat', tracks, '번선'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 17.6, 10, 19, 12.5],
+        'symbol-placement': placement, 'text-padding': 4, 'text-max-angle': 30 },
+      paint: { 'text-color': '#ffffff', 'text-halo-color': LC, 'text-halo-width': 1.2 } });
+    platName('point', AREA);
     platName('line-center', geom('LineString'));
-    // a line's name along its tracks, close in, in the line's colour
-    sym({ id: 'jrm-sd-track-name', minzoom: 18.2, filter: ['all', kind('track'), ['!=', ['coalesce', ['get', 'color'], DEFAULT_COLOR], DEFAULT_COLOR], ['!=', ['coalesce', ['get', 'label'], ''], '']],
-      fade: { 'text-opacity': 1 },
-      layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'symbol-placement': 'line', 'symbol-spacing': 420, 'text-padding': 8 },
-      paint: { 'text-color': trackColor, 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
-    // facilities: round icons, close in
-    const facility = ['all', geom('Point'), ['in', ['get', 'kind'], ['literal', ['elevator', 'escalator', 'stairs', 'gate']]]];
-    sym({ id: 'jrm-sd-facility', minzoom: 18, filter: facility, fade: { 'icon-opacity': 1 },
-      layout: { 'icon-image': ['concat', 'jrm-sd-', ['get', 'kind']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 18, 0.72, 20, 1], 'icon-padding': 4 },
+    // facilities: small grey discs, close in
+    sym({ id: 'jrm-sd-facility', minzoom: 18, filter: ['all', geom('Point'), kinds(['elevator', 'escalator', 'stairs', 'gate'])], fade: { 'icon-opacity': 1 },
+      layout: { 'icon-image': ['concat', 'jrm-sd-', ['get', 'kind']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 18, 0.7, 20, 0.95], 'icon-padding': 2 },
       paint: {} });
-    // exits: the numbered ones from z17, the rest (only those joined to the station) from z18.5
+    // exits: always drawn (overlapping other labels), the numbered as yellow discs from z16.8, the others
+    // (only those joined to the station) as yellow dots from z17.6
     const hasRef = ['!=', ['coalesce', ['get', 'ref'], ''], ''];
-    const exitTag = (id, minzoom, filter) => sym({ id, minzoom, filter: ['all', kind('entrance'), geom('Point'), filter], fade: { 'icon-opacity': 1, 'text-opacity': 1 },
-      layout: { 'icon-image': 'jrm-sd-exit', 'icon-text-fit': 'both', 'icon-text-fit-padding': [1, 4, 1, 4],
-        'text-field': ['case', hasRef, ['get', 'ref'], '출구'], 'text-font': ['Noto Sans Bold'],
-        'text-size': ['interpolate', ['linear'], ['zoom'], 17, 10, 19, 12], 'icon-padding': 2, 'text-padding': 2 },
-      paint: { 'text-color': '#3b3100' } });
-    exitTag('jrm-sd-exit', 17, hasRef);
-    exitTag('jrm-sd-exit-plain', 18.5, ['all', ['!', hasRef], ['==', ['get', 'connected'], true]]);
+    sym({ id: 'jrm-sd-exit-dot', minzoom: 17.6, filter: ['all', kind('entrance'), geom('Point'), ['!', hasRef], ['==', ['get', 'connected'], true]],
+      fade: { 'icon-opacity': 1 },
+      layout: { 'icon-image': 'jrm-sd-exit-dot', 'icon-size': ['interpolate', ['linear'], ['zoom'], 17.6, 0.8, 19, 1], 'icon-allow-overlap': true },
+      paint: {} });
+    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), hasRef], fade: { 'icon-opacity': 1, 'text-opacity': 1 },
+      layout: { 'icon-image': 'jrm-sd-exit', 'icon-text-fit': 'both', 'icon-text-fit-padding': [2, 3, 2, 3],
+        'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 16.8, 9.5, 18.5, 12],
+        'icon-allow-overlap': true, 'text-allow-overlap': true, 'symbol-sort-key': ['length', ['get', 'ref']] },
+      paint: { 'text-color': '#1f1f1f' } });
 
     // ── the basemap's own station drawing, which the detail replaces from z17 ──
     // its underground walkways (the detail's passages instead), the walkway number boxes ("京王 新宿駅;
@@ -196,8 +247,14 @@
       };
       picker.replaceChildren(...floors.map((n) => btn(floorName(n), n, `${floorName(n)}만 진하게`)), btn('전체', null, '모든 층'));
     }
-    let pickTimer = null;
-    const later = () => { clearTimeout(pickTimer); pickTimer = setTimeout(drawPicker, 150); };
+
+    // colours and floors once tiles come in (and again as more come)
+    const coloured = new Map(); // feature id → colour (null: none found)
+    let timer = null;
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (map.getZoom() >= 16) lineColours(map, coloured); drawPicker(); }, 150);
+    };
     const onData = (e) => { if (e.sourceId === SRC && e.isSourceLoaded) later(); };
 
     // ── data ahead: the groups around the middle of the view, once the map stops close in ──
@@ -226,9 +283,9 @@
       const s = document.createElement('span'); s.textContent = lines.join(' · ');
       box.append(b, s);
       popup?.remove();
-      popup = new window.maplibregl.Popup({ closeButton: false, offset: 10, maxWidth: '240px' }).setLngLat(e.lngLat).setDOMContent(box).addTo(map);
+      popup = new window.maplibregl.Popup({ closeButton: false, offset: 12, maxWidth: '240px' }).setLngLat(e.lngLat).setDOMContent(box).addTo(map);
     };
-    for (const id of ['jrm-sd-exit', 'jrm-sd-exit-plain', 'jrm-sd-facility']) {
+    for (const id of ['jrm-sd-exit', 'jrm-sd-exit-dot', 'jrm-sd-facility']) {
       map.on('click', id, click);
       map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
@@ -237,7 +294,7 @@
     return {
       focus(st) { onFocus?.(); client.prefetch(st[4], st[3]).catch(() => {}); map.easeTo({ center: [st[4], st[3]], zoom: 18.3, duration: 900 }); },
       destroy() {
-        clearTimeout(pickTimer); popup?.remove(); picker.remove();
+        clearTimeout(timer); popup?.remove(); picker.remove();
         map.off('moveend', onMoveEnd); map.off('sourcedata', onData);
         client.destroy?.();
       },

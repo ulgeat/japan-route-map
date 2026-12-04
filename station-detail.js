@@ -50,7 +50,7 @@
   const closedExit = (ref) => /閉鎖/.test(ref);
   const measure = document.createElement('canvas').getContext('2d');
   function exitBadge(ref) {
-    // (an exit with no number, or one that reads as nothing: the same disc with an exit arrow)
+    // (an exit with no number, or one that reads as nothing: the same disc, empty)
     const text = exitText(ref), closed = closedExit(ref);
     const size = text.length > 2 ? 9.5 : 10; // css px
     const m = measure;
@@ -69,48 +69,56 @@
       g.fillStyle = closed ? '#d9dcdf' : '#ffd21f'; g.fill();
       g.lineWidth = 1; g.strokeStyle = closed ? '#9aa0a6' : 'rgba(60, 45, 0, 0.55)'; g.stroke();
       const ink = closed ? '#6b7076' : '#1d1d1d';
-      if (!text) { // ↗ out of a corner: "exit"
-        const cx = pad + W / 2, cy = pad + H / 2;
-        g.strokeStyle = ink; g.lineWidth = 1.7; g.lineCap = 'round'; g.lineJoin = 'round';
-        g.beginPath(); g.moveTo(cx - 3.6, cy + 3.6); g.lineTo(cx + 3.4, cy - 3.4); g.moveTo(cx - 0.4, cy - 3.6); g.lineTo(cx + 3.6, cy - 3.6); g.lineTo(cx + 3.6, cy + 0.4); g.stroke();
-        return;
-      }
+      if (!text) return;
       g.font = `700 ${size}px ${FONT}`; g.fillStyle = ink; g.textAlign = 'center';
       const mm = g.measureText(text);
       g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
     });
   }
-  // a line's badge in a station (Naver-style): a disc in the line's colour with its symbol in white ("JY",
-  // "G", "JR"), and the line's Korean name beside it, on a white rounded label
+  // a line's badge in a station, as Naver's map draws one: the line's symbol white on a disc of its colour
+  // with a white rim ("JY", "G", "JR"), and its name under it in dark letters with a white edge (no box);
+  // a line with no symbol: its name in its colour on a white tag with a rim of its colour (as "경의중앙")
+  const BADGE_D = 26, BADGE_PAD = 3;
   function lineBadge(info, colour) {
-    const sym = info?.sym || '', name = info?.name || '';
-    const symSize = sym.length > 2 ? 8 : sym.length === 2 ? 9 : 10.5, nameSize = 11.5;
-    const m = measure;
+    const sym = info?.sym || '', name = info?.name || '', col = colour || '#3b82d6';
+    const m = measure, pad = BADGE_PAD;
+    if (!sym) {
+      const text = name || '노선', size = 13;
+      m.font = `800 ${size * PR}px ${FONT}`;
+      const tw = m.measureText(text).width / PR, H = 24, W = Math.ceil(tw + 14);
+      return canvas((W + pad * 2) * PR, (H + pad * 2) * PR, (g) => {
+        g.scale(PR, PR);
+        roundRect(g, pad + 0.4, pad + 1, W, H, 7); g.fillStyle = 'rgba(0, 0, 0, 0.16)'; g.fill();
+        roundRect(g, pad, pad, W, H, 7); g.fillStyle = '#ffffff'; g.fill();
+        g.lineWidth = 2; g.strokeStyle = col; g.stroke();
+        g.font = `800 ${size}px ${FONT}`; g.fillStyle = col; g.textAlign = 'center';
+        const mm = g.measureText(text);
+        g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
+      });
+    }
+    const symSize = sym.length >= 3 ? 9.5 : sym.length === 2 ? 11 : 13.5, nameSize = 13.5;
     m.font = `800 ${symSize * PR}px ${FONT}`;
-    const sw = sym ? m.measureText(sym).width / PR : 0;
-    m.font = `700 ${nameSize * PR}px ${FONT}`;
+    const sw = m.measureText(sym).width / PR;
+    m.font = `800 ${nameSize * PR}px ${FONT}`;
     const nw = name ? m.measureText(name).width / PR : 0;
-    const D = Math.max(18, Math.ceil(sw + 7));                // the disc
-    const H = D + 4, W = name ? D + 4 + 5 + Math.ceil(nw) + 9 : H;
-    const pad = 2, w = (W + pad * 2) * PR, h = (H + pad * 2) * PR;
-    return canvas(w, h, (g) => {
+    const D = BADGE_D, Dw = Math.max(D, Math.ceil(sw + 11));   // the disc (a capsule round "SMR")
+    const nameH = name ? 19 : 0;
+    const W = Math.max(Dw, Math.ceil(nw + 8)), H = D + nameH;
+    return canvas((W + pad * 2) * PR, (H + pad * 2) * PR, (g) => {
       g.scale(PR, PR);
-      roundRect(g, pad - 0.6, pad - 0.2, W + 1.2, H + 1.4, (H + 1.4) / 2); g.fillStyle = 'rgba(0, 0, 0, 0.14)'; g.fill();
-      roundRect(g, pad, pad, W, H, H / 2); g.fillStyle = '#ffffff'; g.fill();
-      g.lineWidth = 1; g.strokeStyle = 'rgba(0, 0, 0, 0.12)'; g.stroke();
-      const cx = pad + 2 + D / 2, cy = pad + H / 2;
-      g.beginPath(); g.arc(cx, cy, D / 2, 0, Math.PI * 2); g.fillStyle = colour || '#3b82d6'; g.fill();
-      g.textAlign = 'center'; g.fillStyle = '#ffffff';
-      if (sym) {
-        g.font = `800 ${symSize}px ${FONT}`;
-        const mm = g.measureText(sym);
-        g.fillText(sym, cx, cy + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
-      }
-      if (name) {
-        g.font = `700 ${nameSize}px ${FONT}`; g.fillStyle = '#1f2328'; g.textAlign = 'left';
-        const mm = g.measureText(name);
-        g.fillText(name, pad + D + 4 + 5, cy + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
-      }
+      const x0 = pad + (W - Dw) / 2, cx = pad + W / 2, cy = pad + D / 2;
+      roundRect(g, x0 + 0.4, pad + 1, Dw, D, D / 2); g.fillStyle = 'rgba(0, 0, 0, 0.2)'; g.fill(); // a faint shade
+      roundRect(g, x0, pad, Dw, D, D / 2); g.fillStyle = '#ffffff'; g.fill();                     // the rim
+      roundRect(g, x0 + 2.5, pad + 2.5, Dw - 5, D - 5, (D - 5) / 2); g.fillStyle = col; g.fill();
+      g.font = `800 ${symSize}px ${FONT}`; g.fillStyle = '#ffffff'; g.textAlign = 'center';
+      let mm = g.measureText(sym);
+      g.fillText(sym, cx, cy + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
+      if (!name) return;
+      g.font = `800 ${nameSize}px ${FONT}`;
+      mm = g.measureText(name);
+      const y = pad + D + 2 + mm.actualBoundingBoxAscent;
+      g.lineJoin = 'round'; g.lineWidth = 4; g.strokeStyle = '#ffffff'; g.strokeText(name, cx, y);
+      g.fillStyle = '#26292e'; g.fillText(name, cx, y);
     });
   }
   function addImages(map) {
@@ -220,9 +228,11 @@
       paint: {} });
     // the lines of each station: one badge per line where its platforms are (kind "line", baked into the
     // data: `line` = the app's line index or "jr:<company>", `lc` = the colour the platforms have)
-    sym({ id: 'jrm-sd-line', minzoom: 17, filter: ['all', kind('line'), geom('Point')], fade: { 'icon-opacity': 1 },
+    // (from z16.4 with the shapes; the disc on the platform, the name under it; a tag of no symbol centred)
+    sym({ id: 'jrm-sd-line', minzoom: 16.4, filter: ['all', kind('line'), geom('Point')], fade: { 'icon-opacity': 1 },
       layout: { 'icon-image': ['concat', 'jrm-sd-l:', ['get', 'line'], '|', ['coalesce', ['get', 'lc'], '']],
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 17, 0.85, 18.5, 1], 'icon-padding': 4 },
+        'icon-anchor': 'top', 'icon-offset': [0, -(BADGE_PAD + BADGE_D / 2)],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 16.4, 0.88, 18.5, 1.08], 'icon-padding': 2 },
       paint: {} });
     // exits: always drawn (overlapping other labels) from z16.8, the numbered with their number, those
     // with none (only those joined to the station) with an exit arrow, the same yellow disc
@@ -313,7 +323,11 @@
       lastAhead = key;
       client.prefetch(c.lng, c.lat).catch(() => {});
     };
-    const onMoveEnd = () => { later(); ahead(); redrawPending(); };
+    // the line badges placed first, before the station names and shop icons added after them (a badge
+    // under the station name's logos was dropped)
+    const raise = () => { const o = map.getLayersOrder?.(); if (o && o[o.length - 1] !== 'jrm-sd-line' && map.getLayer('jrm-sd-line')) map.moveLayer('jrm-sd-line'); };
+    raise();
+    const onMoveEnd = () => { raise(); later(); ahead(); redrawPending(); };
     map.on('moveend', onMoveEnd);
     map.on('sourcedata', onData);
 

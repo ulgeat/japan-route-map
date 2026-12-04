@@ -4543,7 +4543,19 @@
   const JR_CO = { jre: 'JR東日本', jrc: 'JR東海', jrw: 'JR西日本', jrq: 'JR九州', jrh: 'JR北海道', jrs: 'JR四国' };
   // `icon`: the mark file the route cards show (lineMark: the train's or line's own mark, else the
   // operator's logo for a line with no symbol), drawn into the badge; `sym` for a line with no file
+  const SK_FILE = { jre: 'jre', jrc: 'jrc', jrw: 'jrw', jrq: 'jrk', jrh: 'jrh' };
   function detailLineInfo(line) {
+    // (a shinkansen the line data lacks, "sk:jrc:도카이도 신칸센": its company's shinkansen mark)
+    if (line.startsWith('sk:')) {
+      const [, co, name] = line.split(':');
+      return { sym: '', name, icon: SK_FILE[co] ? `icons/lines/shinkansen-${SK_FILE[co]}.svg` : null };
+    }
+    // (a company, where the line isn't known: its logo and name, 한신)
+    if (line.startsWith('op:')) {
+      const d = O.identify(line.slice(3))[0];
+      const label = d?.label || d?.name || '';
+      return d ? { sym: '', name: N.hasJapanese(label) ? koCompany(label) : label, icon: d.logo || null } : { sym: '', name: '' };
+    }
     // (a JR company: its logo, the name says which one, 동일본)
     if (line.startsWith('jr:')) {
       const ja = JR_CO[line.slice(3)] || 'JR';
@@ -4554,11 +4566,15 @@
     if (!L) return { sym: '', name: '' };
     const ko = koOf(lineTitle(L), 'line');
     // the line's own name, without its company ("오다큐 전철 오다와라선" → 오다와라선)
-    const name = ko && !N.hasJapanese(ko) ? ko.replace(OPERATOR_PREFIX, '').replace(OPERATOR_PREFIX, '').replace(/^(전철|철도|지하철)\s+/, '').trim() : '';
+    let name = ko && !N.hasJapanese(ko) ? ko.replace(OPERATOR_PREFIX, '').replace(OPERATOR_PREFIX, '').replace(/^(전철|철도|지하철)\s+/, '').trim() : '';
+    // (a name that says nothing without its company keeps it: 京急本線 → 게이큐 본선, not 본선)
+    if (/^(본선|지선|선|본)$/.test(name)) name = ko.replace(/^JR\s*/, '').trim();
     // (where the line is, for the marks of a region: its first station)
     const step = lineStep(L, stationsData.stations.find((st) => st[5].includes(idx)));
     const sym = lineSymbol(step) || '';
-    return { sym, name, icon: lineIcon(step) || (!sym && operatorLogoKey(step)) || null };
+    // wait: its Korean name is still being looked up (koOf asks the dictionary, then 위키백과): the badge
+    // gets it when it comes
+    return { sym, name, wait: !name, icon: lineIcon(step) || (!sym && operatorLogoKey(step)) || null };
   }
   // a station of the data as a place card opens it (no Google lookup)
   function stationPlace(st) {

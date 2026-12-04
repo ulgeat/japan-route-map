@@ -41,9 +41,13 @@
   // OSM's exit number as Korean, short enough for the badge: 北口 → 북, 南口2 → 남2, 北7 → 북7, EV専用 → EV,
   // "D1(1)" / "2(閉鎖中)" → D1 / 2, "The DIAMOND 南12" → 남12
   const DIRS = [['中央', '중앙'], ['北', '북'], ['南', '남'], ['東', '동'], ['西', '서']];
+  // (a name, as JR's exits have instead of a number: "東口" → 동, "神田駅北口" → 북, "JR中央東口" → 중앙동)
   function exitText(ref) {
     let t = String(ref).normalize('NFKC').replace(/\(.*?\)/g, '').replace(/専用|出入口|出口|口|番/g, '').trim();
     t = t.replace(/^[A-Za-z]+(?:\s+[A-Za-z]+)*\s+(?=\S*[㐀-鿿])/, ''); // a building's name before it
+    // (a name round it: its last direction or exit number, "新宿駅A1" → A1)
+    if (/[぀-ヿ㐀-鿿]/.test(t.replace(/中央|北|南|東|西/g, ''))) t = /(?:中央|北|南|東|西)+[0-9A-Za-z-]*$|[A-Z]{1,2}\d+[a-z]?$/.exec(t)?.[0] || t;
+    t = t.replace(/^JR\s*(?=\S)/, '');
     for (const [ja, ko] of DIRS) t = t.split(ja).join(ko);
     return /[぀-ヿ㐀-鿿]/.test(t) || !t ? '' : t.replace(/\s+/g, '');
   }
@@ -213,11 +217,14 @@
     add({ id: 'jrm-sd-track', type: 'line', minzoom: 16.4, filter: kind('track'), fade: { 'line-opacity': 0.55 },
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: { 'line-color': trackColor, 'line-width': W(1, 1.8, 3.5) } });
-    // passages and stairs to the exits: lines in the station colour
+    // passages and stairs to the exits: lines in the station colour, lighter than the platforms; a way OSM
+    // gives no floor (in the data: the pavements round a station, 神田's along 中央通り) thin and grey
     const walk = ['all', kinds(['corridor', 'stairs', 'escalator', 'elevator']), geom('LineString')];
-    add({ id: 'jrm-sd-walk', type: 'line', minzoom: 16.4, filter: walk, fade: { 'line-opacity': 0.95 },
+    const outside = ['==', ['coalesce', ['get', 'floors'], ''], ''];
+    add({ id: 'jrm-sd-walk', type: 'line', minzoom: 16.4, filter: walk, fade: { 'line-opacity': 0.7 },
       layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': LC, 'line-width': W(1.6, 3.6, 8) } });
+      paint: { 'line-color': ['case', outside, '#a7afb8', LC],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 16.4, ['case', outside, 1, 1.4], 18, ['case', outside, 2, 3.2], 20, ['case', outside, 4, 7]] } });
     // platforms: solid in the station colour (as areas, or a wide line where OSM draws one)
     add({ id: 'jrm-sd-platform', type: 'fill', minzoom: 16.4, filter: ['all', kind('platform'), AREA], fade: { 'fill-opacity': 0.85 },
       paint: { 'fill-color': LC } });
@@ -257,14 +264,16 @@
         'icon-anchor': 'top', 'icon-offset': [0, -(BADGE_PAD + BADGE_D / 2)],
         'icon-size': ['interpolate', ['linear'], ['zoom'], 16.4, 0.88, 18.5, 1.08], 'icon-padding': 2 },
       paint: {} });
-    // exits: always drawn (overlapping other labels) from z16.8, the numbered with their number, those
-    // with none (only those joined to the station) with an exit arrow, the same yellow disc
+    // exits: always drawn (overlapping other labels) from z16.8, the same yellow disc: with their number,
+    // else the direction their name says (JR's: 東口 → 동), else empty (only those joined to the station)
     const hasRef = ['!=', ['coalesce', ['get', 'ref'], ''], ''];
+    const named = ['in', '口', ['coalesce', ['get', 'label'], '']];
+    const exitKey = ['case', hasRef, ['get', 'ref'], named, ['get', 'label'], ''];
     // (each badge is drawn the first time the map asks for it: styleimagemissing below)
-    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), ['any', hasRef, ['==', ['get', 'connected'], true]]],
+    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), ['any', hasRef, named, ['==', ['get', 'connected'], true]]],
       fade: { 'icon-opacity': 1 },
-      layout: { 'icon-image': ['concat', 'jrm-sd-x:', ['coalesce', ['get', 'ref'], '']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
-        'icon-allow-overlap': true, 'symbol-sort-key': ['length', ['coalesce', ['get', 'ref'], '']] },
+      layout: { 'icon-image': ['concat', 'jrm-sd-x:', exitKey], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
+        'icon-allow-overlap': true, 'symbol-sort-key': ['length', exitKey] },
       paint: {} });
     // the line marks: the app's SVG files, each loaded once (an <img> → drawn into the badge's canvas)
     const marks = new Map(); // url → the image, null (failed) or a promise (loading)
@@ -281,28 +290,50 @@
     }
     const BLANK = { width: 1, height: 1, data: new Uint8Array(4) };
     let gone = false;
-    const drawn = new Set(), pending = new Set(); // pending: asked before the app had its line data
+    // pending: badges asked before the app had its line data (drawn blank), or before it had the line's
+    // Korean name (drawn without it): drawn again when it has, tried for half a minute
+    const drawn = new Set(), pending = new Map(), givenUp = new Set(); // pending: id → tries
+    let retry = null;
+    const later2 = () => { if (!retry && pending.size && !gone) retry = setTimeout(() => { retry = null; redrawPending(); later2(); }, 2500); };
     // a line badge: nothing until the app knows the line and its mark is in, then the badge
     const lineImage = (id) => {
       const [line, colour] = id.slice(9).split('|');
       const info = lineInfo?.(line);
-      if (!info) { pending.add(id); return BLANK; }
-      pending.delete(id);
+      if (!info || (info.wait && !givenUp.has(id))) { if (!pending.has(id)) pending.set(id, 0); later2(); if (!info) return BLANK; }
+      else pending.delete(id);
       if (info.icon) {
-        const img = markImage(info.icon, () => replace(id));
+        const img = markImage(info.icon, () => swap(id));
         if (img === undefined) return BLANK;
         if (img) return lineBadge(info, colour, img);
       }
       return lineBadge(info, colour);
     };
-    // (a new size: remove and add)
+    // (a new size: remove and add; each makes the map lay its labels out again, so the badges whose marks
+    // came in go together, once the map is still)
     const replace = (id) => { if (gone) return; if (map.hasImage(id)) map.removeImage(id); map.addImage(id, lineImage(id), { pixelRatio: PR }); };
+    const swaps = new Set();
+    let swapTimer = null;
+    const flushSwaps = () => {
+      swapTimer = null;
+      if (gone) return;
+      if (map.isMoving()) { map.once('moveend', flushSwaps); return; }
+      for (const id of swaps) replace(id);
+      swaps.clear();
+    };
+    const swap = (id) => { swaps.add(id); if (!swapTimer) swapTimer = setTimeout(flushSwaps, 120); };
     const onMissing = (e) => {
       if (!e.id || map.hasImage(e.id)) return;
       if (e.id.startsWith('jrm-sd-x:')) { map.addImage(e.id, exitBadge(e.id.slice(9)), { pixelRatio: PR }); drawn.add(e.id); }
       else if (e.id.startsWith('jrm-sd-l:')) { map.addImage(e.id, lineImage(e.id), { pixelRatio: PR }); drawn.add(e.id); }
     };
-    const redrawPending = () => { for (const id of [...pending]) if (lineInfo?.(id.slice(9).split('|')[0])) replace(id); };
+    const redrawPending = () => {
+      for (const [id, tries] of [...pending]) {
+        const info = lineInfo?.(id.slice(9).split('|')[0]);
+        if (info && !info.wait) { pending.delete(id); swap(id); }
+        else if (tries >= 12) { pending.delete(id); givenUp.add(id); if (info) swap(id); }
+        else pending.set(id, tries + 1);
+      }
+    };
     map.on('styleimagemissing', onMissing);
     // badges drawn before the page's font came in: again in it
     document.fonts?.load(`700 11px ${FONT}`).then(() => {
@@ -386,8 +417,9 @@
       if (p.wheelchair) lines.push(`휠체어 ${({ yes: '가능', no: '불가', limited: '일부 가능', designated: '전용' })[p.wheelchair] || p.wheelchair}`);
       // the title in Korean from the number and kind (OSM's own label is often the Japanese name:
       // "新宿駅A1出入口", "JR中央東口")
-      const num = p.ref ? exitText(p.ref) : '';
-      const title = p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${closedExit(p.ref || '') ? ' (폐쇄)' : ''}`
+      const key = p.ref || (p.kind === 'entrance' && /口/.test(p.label || '') ? p.label : '');
+      const num = key ? exitText(key) : '';
+      const title = p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${closedExit(key) ? ' (폐쇄)' : ''}`
         : `${({ elevator: '엘리베이터', escalator: '에스컬레이터', stairs: '계단', gate: '개찰구' })[p.kind] || '시설'}${num ? ` ${num}` : ''}`;
       const box = document.createElement('div'); box.className = 'sd-pop';
       const b = document.createElement('b'); b.textContent = title;
@@ -406,7 +438,7 @@
       focus(st) { onFocus?.(); client.prefetch(st[4], st[3]).catch(() => {}); map.easeTo({ center: [st[4], st[3]], zoom: 18.3, duration: 900 }); },
       destroy() {
         clearTimeout(timer); popup?.remove(); picker.remove();
-        gone = true;
+        gone = true; clearTimeout(retry); clearTimeout(swapTimer);
         map.off('moveend', onMoveEnd); map.off('sourcedata', onData); map.off('styleimagemissing', onMissing);
         client.destroy?.();
       },

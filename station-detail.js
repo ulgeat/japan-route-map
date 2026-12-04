@@ -75,13 +75,36 @@
       g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
     });
   }
-  // a line's badge in a station, as Naver's map draws one: the line's symbol white on a disc of its colour
-  // with a white rim ("JY", "G", "JR"), and its name under it in dark letters with a white edge (no box);
-  // a line with no symbol: its name in its colour on a white tag with a rim of its colour (as "경의중앙")
+  // a line's badge in a station, as Naver's map draws one: the line's mark (the app's own file, the one
+  // the route cards show: `img`), else its symbol white on a disc of its colour with a white rim, and its
+  // name under it in dark letters with a white edge (no box); a line with neither: its name in its colour
+  // on a white tag with a rim of its colour (as "경의중앙")
   const BADGE_D = 26, BADGE_PAD = 3;
-  function lineBadge(info, colour) {
+  function lineBadge(info, colour, img) {
     const sym = info?.sym || '', name = info?.name || '', col = colour || '#3b82d6';
     const m = measure, pad = BADGE_PAD;
+    if (img) {
+      const nameSize = 13.5, ratio = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1;
+      const D = BADGE_D, Dw = Math.min(D * 3, Math.round(D * ratio));
+      m.font = `800 ${nameSize * PR}px ${FONT}`;
+      const nw = name ? m.measureText(name).width / PR : 0;
+      // (a wide one is a company's logo, often in the platform's own colour: on a white tag)
+      const tag = ratio > 1.15, Tw = tag ? Dw + 8 : Dw;
+      const W = Math.max(Tw, Math.ceil(nw + 8)) + 2, H = D + (name ? 19 : 0);
+      return canvas((W + pad * 2) * PR, (H + pad * 2) * PR, (g) => {
+        g.scale(PR, PR);
+        const cx = pad + W / 2;
+        // (a soft shade lifts it off the platform's colour)
+        g.save(); g.shadowColor = 'rgba(0, 0, 0, 0.35)'; g.shadowBlur = 3 * PR; g.shadowOffsetY = 0.8 * PR;
+        if (tag) { roundRect(g, cx - Tw / 2, pad, Tw, D, 6); g.fillStyle = '#ffffff'; g.fill(); g.restore(); g.drawImage(img, cx - Dw / 2 + 1, pad + 3, Dw - 2, D - 6); }
+        else { g.drawImage(img, cx - Dw / 2, pad, Dw, D); g.restore(); g.drawImage(img, cx - Dw / 2, pad, Dw, D); }
+        if (!name) return;
+        g.font = `800 ${nameSize}px ${FONT}`; g.textAlign = 'center';
+        const mm = g.measureText(name), y = pad + D + 2 + mm.actualBoundingBoxAscent;
+        g.lineJoin = 'round'; g.lineWidth = 4; g.strokeStyle = '#ffffff'; g.strokeText(name, cx, y);
+        g.fillStyle = '#26292e'; g.fillText(name, cx, y);
+      });
+    }
     if (!sym) {
       const text = name || '노선', size = 13;
       m.font = `800 ${size * PR}px ${FONT}`;
@@ -243,25 +266,47 @@
       layout: { 'icon-image': ['concat', 'jrm-sd-x:', ['coalesce', ['get', 'ref'], '']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
         'icon-allow-overlap': true, 'symbol-sort-key': ['length', ['coalesce', ['get', 'ref'], '']] },
       paint: {} });
-    const drawn = new Set(), pending = new Set(); // pending: line badges drawn before the app knew the line
+    // the line marks: the app's SVG files, each loaded once (an <img> → drawn into the badge's canvas)
+    const marks = new Map(); // url → the image, null (failed) or a promise (loading)
+    function markImage(url, then) {
+      let m = marks.get(url);
+      if (m === undefined) {
+        const img = new Image();
+        m = new Promise((done) => { img.onload = () => { marks.set(url, img); done(); }; img.onerror = () => { marks.set(url, null); done(); }; });
+        marks.set(url, m);
+        img.src = url;
+      }
+      if (m instanceof Promise) { m.then(then); return undefined; }
+      return m;
+    }
+    const BLANK = { width: 1, height: 1, data: new Uint8Array(4) };
+    let gone = false;
+    const drawn = new Set(), pending = new Set(); // pending: asked before the app had its line data
+    // a line badge: nothing until the app knows the line and its mark is in, then the badge
     const lineImage = (id) => {
       const [line, colour] = id.slice(9).split('|');
       const info = lineInfo?.(line);
-      if (!info) pending.add(id); else pending.delete(id);
+      if (!info) { pending.add(id); return BLANK; }
+      pending.delete(id);
+      if (info.icon) {
+        const img = markImage(info.icon, () => replace(id));
+        if (img === undefined) return BLANK;
+        if (img) return lineBadge(info, colour, img);
+      }
       return lineBadge(info, colour);
     };
+    // (a new size: remove and add)
+    const replace = (id) => { if (gone) return; if (map.hasImage(id)) map.removeImage(id); map.addImage(id, lineImage(id), { pixelRatio: PR }); };
     const onMissing = (e) => {
       if (!e.id || map.hasImage(e.id)) return;
       if (e.id.startsWith('jrm-sd-x:')) { map.addImage(e.id, exitBadge(e.id.slice(9)), { pixelRatio: PR }); drawn.add(e.id); }
       else if (e.id.startsWith('jrm-sd-l:')) { map.addImage(e.id, lineImage(e.id), { pixelRatio: PR }); drawn.add(e.id); }
     };
-    // a line badge drawn before the app's line data came: again (its width changes, so remove and add)
-    const redrawPending = () => {
-      for (const id of [...pending]) if (lineInfo?.(id.slice(9).split('|')[0])) { map.removeImage(id); map.addImage(id, lineImage(id), { pixelRatio: PR }); }
-    };
+    const redrawPending = () => { for (const id of [...pending]) if (lineInfo?.(id.slice(9).split('|')[0])) replace(id); };
     map.on('styleimagemissing', onMissing);
     // badges drawn before the page's font came in: again in it
     document.fonts?.load(`700 11px ${FONT}`).then(() => {
+      if (gone) return;
       for (const id of drawn) if (map.hasImage(id)) { map.removeImage(id); map.addImage(id, id.startsWith('jrm-sd-l:') ? lineImage(id) : exitBadge(id.slice(9)), { pixelRatio: PR }); }
     }).catch(() => {});
 
@@ -361,6 +406,7 @@
       focus(st) { onFocus?.(); client.prefetch(st[4], st[3]).catch(() => {}); map.easeTo({ center: [st[4], st[3]], zoom: 18.3, duration: 900 }); },
       destroy() {
         clearTimeout(timer); popup?.remove(); picker.remove();
+        gone = true;
         map.off('moveend', onMoveEnd); map.off('sourcedata', onData); map.off('styleimagemissing', onMissing);
         client.destroy?.();
       },

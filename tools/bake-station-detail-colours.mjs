@@ -194,29 +194,42 @@ for (const [id, s] of sums) {
   if (PROBE && dist(pt, PROBE) < 400) console.log(id, pt.map((v) => v.toFixed(5)).join(','), '| track', tr && `${tr.ref}/${tr.label}/${tr.color}`, nameKey(tr?.label),
     '| coloured', ctr && `${ctr.ref}/${ctr.label}/${ctr.color}`, '| line', li != null ? `${li} ${national.lines[li].n} ${lineRef(li)}` : lineOf.get(id), c);
 }
-if (PROBE) { console.log('candidates', [...new Set(stationsNear(PROBE, 500).flatMap((st) => st[5]))].map((i) => `${i}:${national.lines[i].n}:${lineRef(i)}:${lineKeys[i]}`).join('  ')); process.exit(0); }
-// one badge per line per station: platforms of the same line within 350 m of each other. Where on them: at
-// a station of several lines the badges would all meet in the middle (where the lines cross) and hide each
-// other, so each goes somewhere along its own platforms (their middle first, then towards their ends) as far
-// as it can from the badges already placed (at least 90 m apart if it can be: a badge is ~60 px wide, ~1.5 m
-// a pixel at z16.4)
+if (PROBE) console.log('candidates', [...new Set(stationsNear(PROBE, 500).flatMap((st) => st[5]))].map((i) => `${i}:${national.lines[i].n}:${lineRef(i)}:${lineKeys[i]}`).join('  '));
+// one badge per line per station: platforms of the same line within 350 m of each other, in the middle of
+// those platforms' rectangle (the platforms only: no exits, passages or tracks). A badge that would overlap
+// one placed before it (at z16.8, where both show) moves along its platforms just far enough not to; where
+// they are too short for that (two lines on one island), far enough not to from z17.5, else z18.2 (below
+// that the map shows one of the two).
 const badges = []; // { lng, lat, line, lc }
 {
-  // spots along a platform: its middle, then out along its long axis (on its own points for a line)
-  const FRACTIONS = [0.5, 0.35, 0.65, 0.2, 0.8, 0.08, 0.92];
-  function spots(id) {
-    const s = sums.get(id), pts = s.pts, c = centre(s), k = Math.cos(c[1] * Math.PI / 180), dir = axis(pts);
-    if (dir == null) return [platCentre.get(id)];
-    const ux = Math.cos(dir * Math.PI / 180), uy = Math.sin(dir * Math.PI / 180);
-    const ts = pts.map((p) => (p[0] - c[0]) * M * k * ux + (p[1] - c[1]) * M * uy);
-    const lo = Math.min(...ts), hi = Math.max(...ts);
-    return FRACTIONS.map((f) => {
-      const t = lo + (hi - lo) * f, q = [c[0] + t * ux / (M * k), c[1] + t * uy / M];
-      return s.line ? pts.reduce((b, p) => (dist(p, q) < dist(b, q) ? p : b), pts[0]) : q;
-    });
+  const local = (c) => { const k = Math.cos(c[1] * Math.PI / 180); return { to: (p) => [(p[0] - c[0]) * M * k, (p[1] - c[1]) * M], from: (x, y) => [c[0] + x / (M * k), c[1] + y / M] }; };
+  // a rectangle round points, along `dir` (degrees): its middle, its axes, half its length and width
+  function box(pts, dir) {
+    const c = [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length], L = local(c);
+    const u = [Math.cos(dir * Math.PI / 180), Math.sin(dir * Math.PI / 180)], v = [-u[1], u[0]];
+    let lu = Infinity, hu = -Infinity, lv = Infinity, hv = -Infinity;
+    for (const p of pts) { const [x, y] = L.to(p), a = x * u[0] + y * u[1], b = x * v[0] + y * v[1]; lu = Math.min(lu, a); hu = Math.max(hu, a); lv = Math.min(lv, b); hv = Math.max(hv, b); }
+    const mu = (lu + hu) / 2, mv = (lv + hv) / 2;
+    return { mid: L.from(mu * u[0] + mv * v[0], mu * u[1] + mv * v[1]), u, v, half: (hu - lu) / 2, wide: (hv - lv) / 2 };
   }
-  const placed = new Map(); // cell → [lng, lat]
-  const room = (q) => { let d = 300; around(placed, q, (p) => { d = Math.min(d, dist(p, q)); }); return d; };
+  const along = (b, q) => { const [x, y] = local(b.mid).to(q); return [x * b.u[0] + y * b.u[1], x * b.v[0] + y * b.v[1]]; };
+  // the badge's box on screen (icon size ~0.9 at z16.8): the disc's middle on the point, the name under it
+  const LEVELS = [[16.8, 0.9], [17.5, 0.95], [18.2, 1.02]], UP = 16, DOWN = 35;
+  const nameWidth = (line) => {
+    const n = String(line).startsWith('jr:') ? 3 : (lineKeys[line] ? [...lineKeys[line]].length + 1 : 5);
+    return Math.max(26, n * 13.5 + 8);
+  };
+  const placed = new Map(); // cell → { pt, w }
+  const clash = (q, w, [Z, SCALE] = LEVELS[0]) => {
+    let hit = false;
+    const mpp = 156543.034 * Math.cos(q[1] * Math.PI / 180) / 2 ** Z;
+    around(placed, q, (o) => {
+      if (hit) return;
+      const [x, y] = local(q).to(o.pt), dx = x / mpp, dy = -y / mpp;
+      if (Math.abs(dx) < (w + o.w) / 2 * SCALE + 4 && Math.abs(dy) < (UP + DOWN) * SCALE + 4) hit = true;
+    });
+    return hit;
+  };
   // (lines of the same symbol in a station are one badge: the data has JR常磐線 and 常磐快速線, both JJ, in
   // two greens)
   const byLine = new Map();
@@ -235,27 +248,50 @@ const badges = []; // { lng, lat, line, lc }
       groups.push({ line: [...count].sort((a, b) => b[1] - a[1])[0][0], group });
     }
   }
-  // (lines with a symbol first: a JR company's badge gives way)
+  // (the lines with most platforms keep their middle; a JR company's badge gives way)
   groups.sort((a, b) => (String(a.line).startsWith('jr:') - String(b.line).startsWith('jr:')) || b.group.length - a.group.length);
+  let moved = 0, stuck = 0;
   for (const { line, group } of groups) {
-    const pts = group.map((g) => platCentre.get(g));
-    const mid = [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
-    // its platforms from the middle one out; on each its spots from the middle out
-    const order = [...group].sort((a, b) => dist(platCentre.get(a), mid) - dist(platCentre.get(b), mid));
-    let best = null, bestRoom = -1, at = order[0];
-    for (const f of FRACTIONS.keys()) {
-      for (const id of order) {
-        const q = spots(id)[f];
-        if (!q) continue;
-        const r = room(q);
-        if (r > bestRoom) { best = q; bestRoom = r; at = id; }
-        if (r >= 90) break;
-      }
-      if (bestRoom >= 90) break;
+    const plats = group.map((id) => { const s = sums.get(id); return { id, pts: s.pts, dir: axis(s.pts) }; });
+    const main = plats.reduce((a, b) => (b.pts.length > a.pts.length ? b : a));
+    const dir = axis(plats.flatMap((p) => p.pts)) ?? main.dir ?? 0;
+    const each = plats.map((p) => ({ ...p, b: box(p.pts, p.dir ?? dir) }));
+    const all = box(plats.flatMap((p) => p.pts), dir);
+    // on one of its platforms along their length (a gap between two sets of platforms is not)
+    const onPlatform = (q, slack) => each.some(({ b }) => { const [a, c] = along(b, q); return Math.abs(a) <= b.half - slack && Math.abs(c) <= b.wide + slack + 3; });
+    // the middle of all its platforms where that is one block (side by side, not 60 m apart across), else
+    // the middle of the platform nearest that
+    let mid = all.mid;
+    if (all.wide > 30 || !each.some(({ b }) => Math.abs(along(b, mid)[0]) <= b.half)) {
+      mid = each.reduce((a, b) => (dist(b.b.mid, all.mid) < dist(a.b.mid, all.mid) ? b : a)).b.mid;
     }
-    grid(placed, best[0], best[1], best);
-    badges.push({ lng: best[0], lat: best[1], line: String(line), lc: colour.get(at) });
+    const w = nameWidth(line);
+    let at = mid;
+    if (clash(mid, w)) {
+      // along the platforms, 4 m at a time, either way, nearest first
+      const L = local(mid), u = all.u;
+      at = null;
+      for (const level of LEVELS) {
+        for (let t = 4; t <= all.half + 40 && !at; t += 4) {
+          for (const sgn of [1, -1]) {
+            const q = L.from(sgn * t * u[0], sgn * t * u[1]);
+            if (onPlatform(q, 4) && !clash(q, w, level)) { at = q; break; }
+          }
+        }
+        if (at) break;
+      }
+      if (at) moved++; else { at = mid; stuck++; }
+      if (PROBE && dist(mid, PROBE) < 400) console.log('nudge', line, at === mid ? 'stuck' : 'moved', `half ${all.half.toFixed(0)} wide ${all.wide.toFixed(0)} platforms ${group.length}`);
+    }
+    grid(placed, at[0], at[1], { pt: at, w });
+    const near = each.reduce((a, b) => (dist(b.b.mid, at) < dist(a.b.mid, at) ? b : a));
+    badges.push({ lng: at[0], lat: at[1], line: String(line), lc: colour.get(near.id) || colour.get(group[0]) });
   }
+  console.log(`badges moved off the middle ${moved}, left overlapping ${stuck}`);
+}
+if (PROBE) {
+  for (const b of badges) if (dist([b.lng, b.lat], PROBE) < 400) console.log('badge', b.line, b.lng.toFixed(5), b.lat.toFixed(5), b.lc);
+  process.exit(0);
 }
 for (const [id, s] of sums) {
   if (s.kind === 'platform' || !s.n) continue;

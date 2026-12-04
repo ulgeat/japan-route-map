@@ -4541,16 +4541,24 @@
   // ("JY" 야마노테선, "G" 긴자선), or a JR company ("JR" JR 동일본) where the platforms' line is not known;
   // null until the station data is in
   const JR_CO = { jre: 'JR東日本', jrc: 'JR東海', jrw: 'JR西日本', jrq: 'JR九州', jrh: 'JR北海道', jrs: 'JR四国' };
+  // `icon`: the mark file the route cards show (lineMark: the train's or line's own mark, else the
+  // operator's logo for a line with no symbol), drawn into the badge; `sym` for a line with no file
   function detailLineInfo(line) {
-    // ("JR" is on the disc: the name says which one, 동일본)
-    if (line.startsWith('jr:')) return { sym: 'JR', name: koCompany(JR_CO[line.slice(3)] || 'JR').replace(/^JR\s*/, '') };
+    // (a JR company: its logo, the name says which one, 동일본)
+    if (line.startsWith('jr:')) {
+      const ja = JR_CO[line.slice(3)] || 'JR';
+      return { sym: 'JR', name: koCompany(ja).replace(/^JR\s*/, ''), icon: O.identify(ja, { knownOnly: true }).find((x) => x.logo)?.logo || null };
+    }
     if (!stationsData) { loadStations(); return null; }
-    const L = stationsData.lines[Number(line)];
+    const idx = Number(line), L = stationsData.lines[idx];
     if (!L) return { sym: '', name: '' };
     const ko = koOf(lineTitle(L), 'line');
     // the line's own name, without its company ("오다큐 전철 오다와라선" → 오다와라선)
     const name = ko && !N.hasJapanese(ko) ? ko.replace(OPERATOR_PREFIX, '').replace(OPERATOR_PREFIX, '').replace(/^(전철|철도|지하철)\s+/, '').trim() : '';
-    return { sym: lineSymbol(lineStep(L)) || '', name };
+    // (where the line is, for the marks of a region: its first station)
+    const step = lineStep(L, stationsData.stations.find((st) => st[5].includes(idx)));
+    const sym = lineSymbol(step) || '';
+    return { sym, name, icon: lineIcon(step) || (!sym && operatorLogoKey(step)) || null };
   }
   // a station of the data as a place card opens it (no Google lookup)
   function stationPlace(st) {

@@ -2478,7 +2478,8 @@
           this.map.on('mouseleave', layer, () => { this.map.getCanvas().style.cursor = ''; });
         }
       }
-      if (vec) {
+      // (the station detail map draws the exits instead: PROTO)
+      if (vec && !(window.JRMStationDetail && params.get('detail') !== '0')) {
         this.map.addLayer({ id: 'jrm-exits', type: 'symbol', source: vec, 'source-layer': 'poi', minzoom: 17,
           filter: ['all', ['==', ['get', 'class'], 'entrance'], ['==', ['get', 'subclass'], 'subway_entrance']],
           layout: { 'text-field': ['coalesce', ['get', 'name:jrm'], ['get', 'ref'], ['get', 'name']], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5 },

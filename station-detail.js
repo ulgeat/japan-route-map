@@ -18,8 +18,9 @@
   const DEFAULT_COLOR = '#438ab4'; // the data's colour when OSM gives none
   const ON_TOP = Symbol('on top'); // add(): above every layer there is
   const STATION = '#3b82d6';        // a station whose line colour is not known
-  // the station colour a feature was given (lineColours below), else the default
-  const LC = ['coalesce', ['feature-state', 'lc'], STATION];
+  // the station colour baked into the data (tools/bake-station-detail-colours.mjs: a platform's from the
+  // track beside it, a passage's from the nearest platform), else the default
+  const LC = ['coalesce', ['get', 'lc'], STATION];
 
   // ── images, drawn once on a canvas ──
   function canvas(w, h, draw) {
@@ -45,10 +46,11 @@
     return /[぀-ヿ㐀-鿿]/.test(t) || !t ? '' : t.replace(/\s+/g, '');
   }
   const closedExit = (ref) => /閉鎖/.test(ref);
+  const measure = document.createElement('canvas').getContext('2d');
   function exitBadge(ref) {
     const text = exitText(ref) || '출구', closed = closedExit(ref);
     const size = text.length > 2 ? 9.5 : 10; // css px
-    const m = document.createElement('canvas').getContext('2d');
+    const m = measure;
     m.font = `700 ${size * PR}px ${FONT}`;
     const tw = m.measureText(text).width / PR;
     // a disc round up to two characters ("A4", "12", "북"), a capsule round more ("B12b", "3-1")
@@ -58,10 +60,10 @@
     const pad = 2, w = (W + pad * 2) * PR, h = (H + pad * 2) * PR;
     return canvas(w, h, (g) => {
       g.scale(PR, PR);
-      g.shadowColor = 'rgba(0, 0, 0, 0.22)'; g.shadowBlur = 2; g.shadowOffsetY = 0.6;
+      // a faint ring a little below for depth (cheaper than a blurred shadow)
+      roundRect(g, pad - 0.6, pad - 0.2, W + 1.2, H + 1.4, (H + 1.4) / 2); g.fillStyle = 'rgba(0, 0, 0, 0.16)'; g.fill();
       roundRect(g, pad, pad, W, H, H / 2);
       g.fillStyle = closed ? '#d9dcdf' : '#ffd21f'; g.fill();
-      g.shadowColor = 'transparent';
       g.lineWidth = 1; g.strokeStyle = closed ? '#9aa0a6' : 'rgba(60, 45, 0, 0.55)'; g.stroke();
       g.font = `700 ${size}px ${FONT}`; g.fillStyle = closed ? '#6b7076' : '#1d1d1d'; g.textAlign = 'center';
       const mm = g.measureText(text);
@@ -73,9 +75,9 @@
     if (!map.hasImage('jrm-sd-exit-dot')) {
       map.addImage('jrm-sd-exit-dot', canvas(12 * PR, 12 * PR, (g) => {
         g.scale(PR, PR);
-        g.shadowColor = 'rgba(0, 0, 0, 0.2)'; g.shadowBlur = 1.5; g.shadowOffsetY = 0.5;
+        g.beginPath(); g.arc(6, 6.3, 4.9, 0, Math.PI * 2); g.fillStyle = 'rgba(0, 0, 0, 0.16)'; g.fill();
         g.beginPath(); g.arc(6, 6, 4.2, 0, Math.PI * 2); g.fillStyle = '#ffd21f'; g.fill();
-        g.shadowColor = 'transparent'; g.lineWidth = 1; g.strokeStyle = 'rgba(60, 45, 0, 0.55)'; g.stroke();
+        g.lineWidth = 1; g.strokeStyle = 'rgba(60, 45, 0, 0.55)'; g.stroke();
       }), { pixelRatio: PR });
     }
     // facilities: a grey disc with a white glyph
@@ -109,58 +111,11 @@
   // OSM levels as Japanese floors: 0 → 1F, 1 → 2F, -1 → B1
   const floorName = (n) => (n >= 0 ? `${n + 1}F` : `B${-n}`);
 
-  // ── a station's colour: a platform takes the colour of the track beside it, a passage the colour of the
-  // platform nearest it (the data has line colours on tracks only) ──
-  const M_LAT = 111320;
-  function lineColours(map, done) {
-    const feats = map.querySourceFeatures(SRC, { sourceLayer: 'detail' });
-    const lat0 = feats[0]?.geometry && pointsOf(feats[0].geometry)[0]?.[1] || 35;
-    const kx = M_LAT * Math.cos(lat0 * Math.PI / 180);
-    const xy = ([lng, lat]) => [lng * kx, lat * M_LAT];
-    const segs = [], plats = [], rest = [];
-    for (const f of feats) {
-      const p = f.properties, id = f.id ?? p.osm;
-      if (p.kind === 'track' && p.color && p.color !== DEFAULT_COLOR) {
-        for (const line of linesOf(f.geometry)) for (let i = 0; i + 1 < line.length; i++) segs.push([xy(line[i]), xy(line[i + 1]), p.color]);
-      } else if (p.kind === 'platform' && id != null && !done.has(id)) plats.push([id, centre(f.geometry, xy), f]);
-      else if (/^(corridor|stairs|escalator|elevator|area)$/.test(p.kind) && id != null && !done.has(id)) rest.push([id, centre(f.geometry, xy)]);
-    }
-    const near = (pt, list, max) => {
-      let best = null, bd = max;
-      for (const [a, b, c] of list) { const d = segDist(pt, a, b); if (d < bd) { bd = d; best = c; } }
-      return best;
-    };
-    const platColours = [];
-    for (const [id, pt] of plats) {
-      const c = near(pt, segs, 40);
-      if (c) { map.setFeatureState({ source: SRC, sourceLayer: 'detail', id }, { lc: c }); done.set(id, c); platColours.push([pt, pt, c]); }
-    }
-    // (platforms given a colour before this pass count too)
-    for (const [id, pt, f] of plats) if (!done.has(id)) done.set(id, null);
-    for (const [id, pt] of rest) {
-      const c = near(pt, platColours, 250) || near(pt, segs, 120);
-      if (c) map.setFeatureState({ source: SRC, sourceLayer: 'detail', id }, { lc: c });
-      done.set(id, c);
-    }
-  }
-  const pointsOf = (g) => (g.type === 'Point' ? [g.coordinates] : g.type === 'LineString' || g.type === 'MultiPoint' ? g.coordinates
-    : g.type === 'Polygon' || g.type === 'MultiLineString' ? g.coordinates.flat() : g.type === 'MultiPolygon' ? g.coordinates.flat(2) : []);
-  const linesOf = (g) => (g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : []);
-  function centre(g, xy) {
-    const pts = pointsOf(g).map(xy);
-    return pts.reduce((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
-  }
-  function segDist(p, a, b) {
-    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
-    const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
-    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
-  }
-
   function attach({ map, under, top, onFocus }) {
     const client = window.JRMStationTiles.createWorkerClient({ workerURL: 'station-tiles-worker.js?v=1' });
     window.maplibregl.addProtocol('jrmstation', client.protocol); // (the library's, not the map's)
     map.addSource(SRC, { type: 'vector', tiles: ['jrmstation://detail/14/{x}/{y}'], minzoom: 14, maxzoom: 14, bounds: [122, 20, 154, 46],
-      promoteId: 'osm', attribution: '역 상세지도 © OpenStreetMap contributors' });
+      attribution: '역 상세지도 © OpenStreetMap contributors' });
     addImages(map);
 
     // the floor picked (null: every floor): its features at full strength, those OSM gives no floor (many
@@ -173,8 +128,9 @@
     // faded in over 0.3 zoom levels from where it starts (a zoom curve must be the outermost expression, the floor test inside it)
     const strength = (full, from = 16.4) => ['interpolate', ['linear'], ['zoom'], from, 0, from + 0.3, floorStrength(full)];
     const layers = []; // [id, { paint property: full strength }, start]
-    const add = ({ fade, ...spec }, before = under) => {
-      const from = spec.minzoom ?? 16.4;
+    // (showFrom: where a layer on early only to have its tiles read becomes visible)
+    const add = ({ fade, showFrom, ...spec }, before = under) => {
+      const from = showFrom ?? spec.minzoom ?? 16.4;
       const paint = { ...spec.paint };
       for (const [prop, full] of Object.entries(fade || {})) paint[prop] = strength(full, from);
       map.addLayer({ source: SRC, 'source-layer': 'detail', ...spec, paint }, before === ON_TOP ? undefined : before);
@@ -184,7 +140,8 @@
 
     // ── shapes (under the route lines) ──
     // the station's floor area: a faint wash of its colour
-    add({ id: 'jrm-sd-area', type: 'fill', minzoom: 16.4, filter: ['all', kind('area'), AREA], fade: { 'fill-opacity': 0.12 },
+    // (on, unseen, from z15: the map then reads the detail tiles while zooming in, and they are ready at z16.4)
+    add({ id: 'jrm-sd-area', type: 'fill', minzoom: 15, showFrom: 16.4, filter: ['all', kind('area'), AREA], fade: { 'fill-opacity': 0.12 },
       paint: { 'fill-color': LC } });
     // tracks: the line in its colour
     const trackColor = ['case', ['==', ['coalesce', ['get', 'color'], DEFAULT_COLOR], DEFAULT_COLOR], '#9aa4ae', ['get', 'color']];
@@ -269,7 +226,8 @@
     let floorsKey = '';
     function floorsInView() {
       const set = new Set();
-      for (const f of map.queryRenderedFeatures({ layers: ['jrm-sd-platform', 'jrm-sd-platform-line', 'jrm-sd-walk', 'jrm-sd-exit', 'jrm-sd-area'] })) {
+      // (platforms and passages carry every floor there is; the other layers add nothing)
+      for (const f of map.queryRenderedFeatures({ layers: ['jrm-sd-platform', 'jrm-sd-walk'] })) {
         for (const x of String(f.properties.floors || '').split('|')) if (/^-?\d+$/.test(x)) set.add(Number(x));
       }
       return [...set].filter((n) => n >= -6 && n <= 8).sort((a, b) => b - a);
@@ -291,12 +249,11 @@
       picker.replaceChildren(...floors.map((n) => btn(floorName(n), n, `${floorName(n)}만 진하게`)), btn('전체', null, '모든 층'));
     }
 
-    // colours and floors once tiles come in (and again as more come)
-    const coloured = new Map(); // feature id → colour (null: none found)
+    // the floors once tiles come in (and again as more come), not while the map moves
     let timer = null;
     const later = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { if (map.getZoom() >= 16) lineColours(map, coloured); drawPicker(); }, 150);
+      timer = setTimeout(() => { if (!map.isMoving()) drawPicker(); }, 300);
     };
     const onData = (e) => { if (e.sourceId === SRC && e.isSourceLoaded) later(); };
 

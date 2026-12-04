@@ -2532,6 +2532,14 @@
           'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 14, 2.5] } }, under);
       if (this.model) this.draw(this.model);
       if (this.lineModel) this.showLine(this.lineModel);
+      // PROTO: the station detail map (station-detail.js; the OSM fork's data, drawn anew): platforms,
+      // tracks, passages, exits, lifts from z17 with a floor picker. Shapes under the route lines, labels
+      // above them (the station names, added later, above those). ?detail=0 leaves it out (for comparing).
+      if (window.JRMStationDetail && params.get('detail') !== '0' && !this.detail) {
+        try {
+          this.detail = window.JRMStationDetail.attach({ map: this.map, under: 'jrm-casing', onFocus: () => { if (isPhone()) setSheet('peek'); } });
+        } catch (e) { console.warn('station detail map', e); }
+      }
     }
     // the ride picked on the route card drawn bold on top (the rest as it is); the route faint while a line is shown
     routeStyle() {
@@ -2570,7 +2578,7 @@
         maxZoom: 15, duration: 600,
       });
     }
-    destroy() { this.clear(); this.temp?.(); this.map?.remove(); this.el.classList.remove('ml'); this.el.replaceChildren(); }
+    destroy() { this.detail?.destroy?.(); this.clear(); this.temp?.(); this.map?.remove(); this.el.classList.remove('ml'); this.el.replaceChildren(); }
     center() { const c = this.map.getCenter(); return { lat: c.lat, lng: c.lng }; }
     clear() { this.markers.forEach((m) => m.remove()); this.markers = []; }
     draw(model) {
@@ -4598,6 +4606,8 @@
   function stationSection(st) {
     const lines = stationLines(st), companies = stationCompanies(st);
     return h('div', { class: 'pc-station' },
+      // PROTO: zoom into the station's detail map
+      mapView?.detail?.focus && h('button', { type: 'button', class: 'station-detail-open', onclick: () => mapView.detail.focus(st) }, '역 상세지도 보기'),
       h('div', { class: 'pc-sec' }, '운영사'),
       companies.length
         ? h('ul', { class: 'pc-operators' }, companies.map((op) => h('li', null, operatorLogos(op), h('span', { title: op.label }, koCompany(op.label)))))

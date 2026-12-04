@@ -31,20 +31,52 @@
     g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
   }
+  // ── exit badges: a yellow disc with the number, drawn as an image per number (the page's font, exactly
+  // centred, sharp at the screen's pixel ratio) instead of map text on a stretched icon ──
+  const PR = Math.max(2, Math.ceil(window.devicePixelRatio || 1));
+  const FONT = '"Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif';
+  // OSM's exit number as Korean, short enough for the badge: 北口 → 북, 南口2 → 남2, 北7 → 북7, EV専用 → EV,
+  // "D1(1)" / "2(閉鎖中)" → D1 / 2, "The DIAMOND 南12" → 남12
+  const DIRS = [['中央', '중앙'], ['北', '북'], ['南', '남'], ['東', '동'], ['西', '서']];
+  function exitText(ref) {
+    let t = String(ref).normalize('NFKC').replace(/\(.*?\)/g, '').replace(/専用|出入口|出口|口|番/g, '').trim();
+    t = t.replace(/^[A-Za-z]+(?:\s+[A-Za-z]+)*\s+(?=\S*[㐀-鿿])/, ''); // a building's name before it
+    for (const [ja, ko] of DIRS) t = t.split(ja).join(ko);
+    return /[぀-ヿ㐀-鿿]/.test(t) || !t ? '' : t.replace(/\s+/g, '');
+  }
+  const closedExit = (ref) => /閉鎖/.test(ref);
+  function exitBadge(ref) {
+    const text = exitText(ref) || '출구', closed = closedExit(ref);
+    const size = text.length > 2 ? 9.5 : 10; // css px
+    const m = document.createElement('canvas').getContext('2d');
+    m.font = `700 ${size * PR}px ${FONT}`;
+    const tw = m.measureText(text).width / PR;
+    // a disc round up to two characters ("A4", "12", "북"), a capsule round more ("B12b", "3-1")
+    const disc = text.length <= 2;
+    const H = disc ? Math.max(18, Math.ceil(tw + 6)) : 17;
+    const W = disc ? H : Math.max(H, Math.ceil(tw + 9));
+    const pad = 2, w = (W + pad * 2) * PR, h = (H + pad * 2) * PR;
+    return canvas(w, h, (g) => {
+      g.scale(PR, PR);
+      g.shadowColor = 'rgba(0, 0, 0, 0.22)'; g.shadowBlur = 2; g.shadowOffsetY = 0.6;
+      roundRect(g, pad, pad, W, H, H / 2);
+      g.fillStyle = closed ? '#d9dcdf' : '#ffd21f'; g.fill();
+      g.shadowColor = 'transparent';
+      g.lineWidth = 1; g.strokeStyle = closed ? '#9aa0a6' : 'rgba(60, 45, 0, 0.55)'; g.stroke();
+      g.font = `700 ${size}px ${FONT}`; g.fillStyle = closed ? '#6b7076' : '#1d1d1d'; g.textAlign = 'center';
+      const mm = g.measureText(text);
+      g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
+    });
+  }
   function addImages(map) {
-    // an exit: a yellow disc with a dark edge that widens into a capsule round longer numbers ("3-1", "B2a")
-    if (!map.hasImage('jrm-sd-exit')) {
-      map.addImage('jrm-sd-exit', canvas(44, 44, (g) => {
-        roundRect(g, 3, 3, 38, 38, 19); g.fillStyle = '#ffd400'; g.fill();
-        g.lineWidth = 2.5; g.strokeStyle = '#3c3c3c'; g.stroke();
-      }), { pixelRatio: 2, stretchX: [[21, 23]], stretchY: [[21, 23]], content: [12, 10, 32, 34] });
-    }
     // an exit with no number: a small yellow dot
     if (!map.hasImage('jrm-sd-exit-dot')) {
-      map.addImage('jrm-sd-exit-dot', canvas(24, 24, (g) => {
-        g.beginPath(); g.arc(12, 12, 8.5, 0, Math.PI * 2); g.fillStyle = '#ffd400'; g.fill();
-        g.lineWidth = 2.5; g.strokeStyle = '#3c3c3c'; g.stroke();
-      }), { pixelRatio: 2 });
+      map.addImage('jrm-sd-exit-dot', canvas(12 * PR, 12 * PR, (g) => {
+        g.scale(PR, PR);
+        g.shadowColor = 'rgba(0, 0, 0, 0.2)'; g.shadowBlur = 1.5; g.shadowOffsetY = 0.5;
+        g.beginPath(); g.arc(6, 6, 4.2, 0, Math.PI * 2); g.fillStyle = '#ffd21f'; g.fill();
+        g.shadowColor = 'transparent'; g.lineWidth = 1; g.strokeStyle = 'rgba(60, 45, 0, 0.55)'; g.stroke();
+      }), { pixelRatio: PR });
     }
     // facilities: a grey disc with a white glyph
     const icon = (name, glyph) => {
@@ -202,11 +234,22 @@
       fade: { 'icon-opacity': 1 },
       layout: { 'icon-image': 'jrm-sd-exit-dot', 'icon-size': ['interpolate', ['linear'], ['zoom'], 17.6, 0.8, 19, 1], 'icon-allow-overlap': true },
       paint: {} });
-    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), hasRef], fade: { 'icon-opacity': 1, 'text-opacity': 1 },
-      layout: { 'icon-image': 'jrm-sd-exit', 'icon-text-fit': 'both', 'icon-text-fit-padding': [2, 3, 2, 3],
-        'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 16.8, 9.5, 18.5, 12],
-        'icon-allow-overlap': true, 'text-allow-overlap': true, 'symbol-sort-key': ['length', ['get', 'ref']] },
-      paint: { 'text-color': '#1f1f1f' } });
+    // (each number's badge is drawn the first time the map asks for it: styleimagemissing below)
+    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), hasRef], fade: { 'icon-opacity': 1 },
+      layout: { 'icon-image': ['concat', 'jrm-sd-x:', ['get', 'ref']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
+        'icon-allow-overlap': true, 'symbol-sort-key': ['length', ['get', 'ref']] },
+      paint: {} });
+    const drawn = new Set();
+    const onMissing = (e) => {
+      if (!e.id?.startsWith('jrm-sd-x:') || map.hasImage(e.id)) return;
+      map.addImage(e.id, exitBadge(e.id.slice(9)), { pixelRatio: PR });
+      drawn.add(e.id);
+    };
+    map.on('styleimagemissing', onMissing);
+    // badges drawn before the page's font came in: again in it
+    document.fonts?.load(`700 11px ${FONT}`).then(() => {
+      for (const id of drawn) if (map.hasImage(id)) map.updateImage(id, exitBadge(id.slice(9)));
+    }).catch(() => {});
 
     // ── the basemap's own station drawing, which the detail replaces from z17 ──
     // its underground walkways (the detail's passages instead), the walkway number boxes ("京王 新宿駅;
@@ -278,8 +321,13 @@
       const p = f.properties, floors = String(p.floors || '').split('|').filter((x) => /^-?\d+$/.test(x)).map(Number);
       const lines = [floors.length ? floors.map(floorName).join('·') : '층 정보 없음'];
       if (p.wheelchair) lines.push(`휠체어 ${({ yes: '가능', no: '불가', limited: '일부 가능', designated: '전용' })[p.wheelchair] || p.wheelchair}`);
+      // the title in Korean from the number and kind (OSM's own label is often the Japanese name:
+      // "新宿駅A1出入口", "JR中央東口")
+      const num = p.ref ? exitText(p.ref) : '';
+      const title = p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${closedExit(p.ref || '') ? ' (폐쇄)' : ''}`
+        : `${({ elevator: '엘리베이터', escalator: '에스컬레이터', stairs: '계단', gate: '개찰구' })[p.kind] || '시설'}${num ? ` ${num}` : ''}`;
       const box = document.createElement('div'); box.className = 'sd-pop';
-      const b = document.createElement('b'); b.textContent = p.label || '';
+      const b = document.createElement('b'); b.textContent = title;
       const s = document.createElement('span'); s.textContent = lines.join(' · ');
       box.append(b, s);
       popup?.remove();
@@ -295,7 +343,7 @@
       focus(st) { onFocus?.(); client.prefetch(st[4], st[3]).catch(() => {}); map.easeTo({ center: [st[4], st[3]], zoom: 18.3, duration: 900 }); },
       destroy() {
         clearTimeout(timer); popup?.remove(); picker.remove();
-        map.off('moveend', onMoveEnd); map.off('sourcedata', onData);
+        map.off('moveend', onMoveEnd); map.off('sourcedata', onData); map.off('styleimagemissing', onMissing);
         client.destroy?.();
       },
     };

@@ -2379,7 +2379,8 @@
       });
       if (params.has('debug')) window.__jrmMap = this.map; // for checking the map from the console
       // a place kind without an icon in the sprite: draw its name without one, quietly
-      this.map.on('styleimagemissing', (e) => { if (!this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
+      // (an empty stand-in, but not for the station detail map's exit badges: station-detail.js draws those)
+      this.map.on('styleimagemissing', (e) => { if (!e.id.startsWith('jrm-sd-x:') && !this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
       await new Promise((resolve, reject) => {
         this.map.once('load', resolve);
         this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });

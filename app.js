@@ -1582,8 +1582,8 @@
     if (Object.keys(fresh).length) {
       Object.assign(learned, fresh);
       store(LS_NAMES, learned);
+      // (the worker answers with the tiles holding them: refreshKoTiles then)
       koWorker?.postMessage({ names: fresh });
-      refreshKoTiles();
     }
     if (mapMissing.size) mapMissingTimer = setTimeout(flushMapNames, 1500);
   }
@@ -2053,11 +2053,13 @@
   // tiles fetched as jrmko://host/path go through the worker, which adds the Korean names
   let koWorker = null, koSeq = 0, koSentNames = 0, koRefreshTimer = null;
   // Names learned after the map loaded (route cards, the translator) reach the map too: the worker gets
-  // them and the Korean tiles are fetched again (from the browser cache, rewritten with the new names).
-  // Redrawing re-reads every tile in view (a visible hitch), so it waits until the translation batches
-  // still coming are in, until the map stops moving, and comes at most every KO_REFRESH_GAP.
+  // them, rewrites the tiles that hold them and names those (koStale); the map reads just those again
+  // (map.refreshTiles; it used to re-read every tile in view, a visible hitch). It still waits until the
+  // translation batches still coming are in and the map stops moving, at most every KO_REFRESH_GAP.
   // (a long stream of batches in a name-rich area still shows what came in after KO_REFRESH_MAX_WAIT)
-  const KO_REFRESH_GAP = 10000, KO_REFRESH_MAX_WAIT = 20000;
+  // ?korefresh=all: every tile, as before (for comparing)
+  const KO_REFRESH_GAP = 5000, KO_REFRESH_MAX_WAIT = 15000, KO_REFRESH_ALL = params.get('korefresh') === 'all';
+  const koStale = new Map(); // "z/x/y" → { z, x, y }
   let koLastRefresh = 0, koDirtySince = 0;
   function refreshKoTiles() {
     clearTimeout(koRefreshTimer);
@@ -2069,9 +2071,14 @@
       if (mapNamesPending() && Date.now() - koDirtySince < KO_REFRESH_MAX_WAIT) { refreshKoTiles(); return; }
       if (map.isMoving?.()) { map.once('moveend', refreshKoTiles); return; }
       koLastRefresh = Date.now(); koDirtySince = 0;
+      const ids = [...koStale.values()];
+      koStale.clear();
       for (const [id, src] of Object.entries(map.getStyle().sources || {})) {
         if (!src.tiles?.some((u) => u.startsWith('jrmko://'))) continue;
-        try { map.getSource(id)?.setTiles?.(src.tiles); } catch (e) { console.warn('tile refresh failed', e); }
+        try {
+          if (!KO_REFRESH_ALL && map.refreshTiles) { if (ids.length) map.refreshTiles(id, ids); }
+          else map.getSource(id)?.setTiles?.(src.tiles);
+        } catch (e) { console.warn('tile refresh failed', e); }
       }
     }, wait);
   }
@@ -2081,7 +2088,34 @@
     if (n === koSentNames) return;
     koSentNames = n;
     koWorker.postMessage({ names: learned });
-    refreshKoTiles();
+  }
+  // Letters drawn ahead. MapLibre draws each new CJK letter of a label on the page (TinySDF: the font
+  // drawn to a canvas, read back, its distance field worked out: about 1 ms a letter) the first time a
+  // tile's labels need it, and a zoom into a town with a thousand shop names stalls on that (新宿 z13 →
+  // 17: 1,700 letters). The tile worker sends the letters of each z14 tile's labels; while the page is
+  // idle they are drawn a few at a time into the map's own letter cache, so the zoom then finds them
+  // there. (MapLibre's glyph manager is not public API: if it is not there, nothing is done. The shop
+  // and road labels are in Noto Sans Regular; the station names, drawn by the app, are few.)
+  // ?letters=0 turns it off (for comparing).
+  const lettersQueue = [];
+  let lettersBusy = false;
+  const LETTERS_OFF = params.get('letters') === '0';
+  const idleCall = window.requestIdleCallback || ((f) => setTimeout(() => f({ timeRemaining: () => 6 }), 120));
+  function lettersAhead(text) {
+    if (LETTERS_OFF) return;
+    for (const ch of text) lettersQueue.push(ch.codePointAt(0));
+    if (!lettersBusy) { lettersBusy = true; idleCall(drawLetters); }
+  }
+  function drawLetters(dl) {
+    const gm = mapView?.map?.style?.glyphManager;
+    if (!gm?.getGlyphs || !lettersQueue.length) { lettersBusy = false; return; }
+    // (not while the map moves: the frames then are the map's)
+    if (!mapView.map.isMoving()) {
+      while (lettersQueue.length && dl.timeRemaining() > 3) {
+        try { gm.getGlyphs({ 'Noto Sans Regular': lettersQueue.splice(0, 2) }); } catch (e) { lettersQueue.length = 0; }
+      }
+    }
+    if (lettersQueue.length) idleCall(drawLetters); else lettersBusy = false;
   }
   const koWait = new Map();
   function koTiles(ml) {
@@ -2091,6 +2125,12 @@
     } catch (e) { console.warn('Korean tile worker unavailable', e); return false; }
     koWorker.onmessage = ({ data }) => {
       if (data.missing) { queueMapNames(data.missing); return; }
+      if (data.letters) { lettersAhead(data.letters); return; }
+      if (data.refresh) {
+        for (const u of data.refresh) { const m = /\/(\d+)\/(\d+)\/(\d+)\.pbf/.exec(u); if (m) koStale.set(`${m[1]}/${m[2]}/${m[3]}`, { z: +m[1], x: +m[2], y: +m[3] }); }
+        refreshKoTiles();
+        return;
+      }
       const w = koWait.get(data.id);
       if (!w) return;
       koWait.delete(data.id);
@@ -2122,6 +2162,8 @@
       else if (id === 'water') set(l, 'fill-color', '#a6d3f7');
       else if (/^waterway_(river|other|tunnel)$/.test(id)) set(l, 'line-color', '#a6d3f7');
       // flat buildings without an outline colour (one GPU pass fewer); the fill alone reads as the block
+      // (still from z13: Liberty draws the buildings over the streets, and without them the z13 view shows
+      // the whole mesh of lanes; moving them to z14 measured no smoother either)
       else if (id === 'building') { set(l, 'fill-color', '#e6e4e0'); delete l.paint['fill-outline-color']; delete l.maxzoom; }
       else if (id === 'building-3d') hide(l);
       else if (l.type === 'line' && /motorway/.test(id)) set(l, 'line-color', /casing/.test(id) ? '#e2b35c' : '#fbd27f');
@@ -2130,6 +2172,9 @@
       else if (l.type === 'line' && /(secondary_tertiary|_link|minor|street|service_track)$/.test(id)) set(l, 'line-color', '#ffffff');
       else if (l.type === 'line' && /rail$/.test(id)) set(l, 'line-color', '#c4c4c4');
       else if (id === 'poi_transit') hide(l);
+      // the lanes: drawn 0 wide until z13.5 (Liberty), so not made until then; their grey edges from z13
+      else if (id === 'road_minor') l.minzoom = 13.5;
+      else if (id === 'road_minor_casing') l.minzoom = 13;
       // places of interest like Google: the important ones (low rank) first, ordinary shops when zoomed in
       else if (id === 'poi_r1') l.minzoom = 14.5;
       else if (id === 'poi_r7') l.minzoom = 15.5;
@@ -2140,7 +2185,10 @@
       if (/^poi_r/.test(id)) l.filter = ['all', l.filter, ['!', ['match', ['get', 'class'], ['bus', 'railway', 'entrance'], true, false]]];
       // block names (浅草四丁目 …) fill the map at street zoom and push out sights and shops: Google
       // shows them only close in
-      if (id === 'label_other') { l.minzoom = Math.max(l.minzoom || 0, 15.8); set(l, 'text-color', '#8a8d91'); }
+      // (z16, not 15.8: the map makes a layer's labels at the whole zoom below its start, so 15.8 made
+      // them at z15 with the shop labels)
+      if (id === 'label_other') { l.minzoom = Math.max(l.minzoom || 0, 16); set(l, 'text-color', '#8a8d91'); }
+      if (id === 'highway-name-path') l.minzoom = 16;
       if (/^poi_r/.test(id)) {
         set(l, 'text-color', ['match', ['get', 'class'],
           ['restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'ice_cream', 'bakery', 'food'], '#c2581d',
@@ -2153,9 +2201,20 @@
         set(l, 'text-halo-color', '#ffffff'); set(l, 'text-halo-width', 1.4);
       }
     }
+    // Road number shields: the big roads' only until z14 (Liberty shows every numbered road from z8: a
+    // dozen prefectural road numbers in a z12 view of Tokyo), the rest from z14
+    for (const sh of style.layers.filter((l) => /^highway-shield/.test(l.id) || l.id === 'road_shield_us')) {
+      const big = ['match', ['get', 'class'], ['motorway', 'trunk', 'primary'], true, false];
+      const minor = { ...sh, id: `${sh.id}-minor`, minzoom: Math.max(sh.minzoom || 0, 14), filter: ['all', sh.filter, ['!', big]] };
+      sh.filter = ['all', sh.filter, big];
+      style.layers.splice(style.layers.indexOf(sh) + 1, 0, minor);
+    }
     // The tiles' rank puts stations and bus stops first, so poi_r1 (rank 1–6) is nearly all transit
     // and sights / restaurants sit at rank 20+. Pick by kind instead: sights and parks from z14, food,
     // shops and hotels from z15.5, everything else from z16.5 (rank still orders them within a kind).
+    // (Splitting the shops by the tile's rank, to make fewer of their letters at once, emptied the map:
+    // rank is counted over the whole z14 tile, so a z16 view of 新宿 kept 3 of its 40 shop names. The
+    // letters are drawn ahead while the page is idle instead: lettersAhead.)
     const tpl = style.layers.find((l) => l.id === 'poi_r1');
     if (tpl) {
       const i = style.layers.indexOf(tpl);
@@ -2377,7 +2436,11 @@
         const stationLayers = ['jrm-station-major', 'jrm-station-label'].filter((id) => this.map.getLayer(id));
         if (!stationLayers.length || !this.map.queryRenderedFeatures(e.point, { layers: stationLayers }).length) clearHighlight();
       });
-      if (params.has('debug')) window.__jrmMap = this.map; // for checking the map from the console
+      if (params.has('debug')) {
+        window.__jrmMap = this.map; // for checking the map from the console
+        // (and for the tests: the map's names still unread, and names to give it as if translated)
+        window.__jrmKo = { unread: () => [...mapMissing.keys(), ...mapAskedNames], learn: (fresh) => { Object.assign(learned, fresh); koWorker?.postMessage({ names: fresh }); }, worker: () => koWorker };
+      }
       // a place kind without an icon in the sprite: draw its name without one, quietly
       // (an empty stand-in, but not for the station detail map's badges: station-detail.js draws those)
       this.map.on('styleimagemissing', (e) => { if (!e.id.startsWith('jrm-sd-') && !this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });

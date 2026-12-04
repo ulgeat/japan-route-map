@@ -51,11 +51,11 @@
     for (const [ja, ko] of DIRS) t = t.split(ja).join(ko);
     return /[぀-ヿ㐀-鿿]/.test(t) || !t ? '' : t.replace(/\s+/g, '');
   }
-  const closedExit = (ref) => /閉鎖/.test(ref);
   const measure = document.createElement('canvas').getContext('2d');
-  function exitBadge(ref) {
+  // key: the exit's text as the data has it (xk, baked from OSM's number or name), "!" after it if closed
+  function exitBadge(key) {
     // (an exit with no number, or one that reads as nothing: the same disc, empty)
-    const text = exitText(ref), closed = closedExit(ref);
+    const closed = key.endsWith('!'), text = closed ? key.slice(0, -1) : key;
     const size = text.length > 2 ? 9.5 : 10; // css px
     const m = measure;
     m.font = `700 ${size * PR}px ${FONT}`;
@@ -268,7 +268,7 @@
     // else the direction their name says (JR's: 東口 → 동), else empty (only those joined to the station)
     const hasRef = ['!=', ['coalesce', ['get', 'ref'], ''], ''];
     const named = ['in', '口', ['coalesce', ['get', 'label'], '']];
-    const exitKey = ['case', hasRef, ['get', 'ref'], named, ['get', 'label'], ''];
+    const exitKey = ['coalesce', ['get', 'xk'], ''];
     // (each badge is drawn the first time the map asks for it: styleimagemissing below)
     sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), ['any', hasRef, named, ['==', ['get', 'connected'], true]]],
       fade: { 'icon-opacity': 1 },
@@ -335,6 +335,22 @@
       }
     };
     map.on('styleimagemissing', onMissing);
+    // the exit badges most stations use (the data's 80 commonest texts: 92% of its exits), drawn a few at
+    // a time while the page is idle, so zooming in to the exits draws hardly any
+    const COMMON = ['', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21',
+      'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7',
+      '남', '북', '동', '서', '중앙', '남1', '남2', '북1', '북2', '동1', '동2', '서1', '서2', '1a', '1b', '2a', '2b', '3a', '3b', 'A', 'B', 'C', 'D1', 'D2', 'E1', 'E2', '2-B'];
+    const idle = window.requestIdleCallback || ((f) => setTimeout(() => f({ timeRemaining: () => 8 }), 200));
+    let drawnAhead = 0;
+    const drawAhead = (dl) => {
+      if (gone) return;
+      while (drawnAhead < COMMON.length && dl.timeRemaining() > 2) {
+        const id = `jrm-sd-x:${COMMON[drawnAhead++]}`;
+        if (!map.hasImage(id)) { map.addImage(id, exitBadge(id.slice(9)), { pixelRatio: PR }); drawn.add(id); }
+      }
+      if (drawnAhead < COMMON.length) idle(drawAhead);
+    };
+    document.fonts?.ready.then(() => idle(drawAhead));
     // badges drawn before the page's font came in: again in it
     document.fonts?.load(`700 11px ${FONT}`).then(() => {
       if (gone) return;
@@ -418,8 +434,8 @@
       // the title in Korean from the number and kind (OSM's own label is often the Japanese name:
       // "新宿駅A1出入口", "JR中央東口")
       const key = p.ref || (p.kind === 'entrance' && /口/.test(p.label || '') ? p.label : '');
-      const num = key ? exitText(key) : '';
-      const title = p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${closedExit(key) ? ' (폐쇄)' : ''}`
+      const num = p.kind === 'entrance' ? String(p.xk || '').replace(/!$/, '') : key ? exitText(key) : '';
+      const title = p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${String(p.xk || '').endsWith('!') ? ' (폐쇄)' : ''}`
         : `${({ elevator: '엘리베이터', escalator: '에스컬레이터', stairs: '계단', gate: '개찰구' })[p.kind] || '시설'}${num ? ` ${num}` : ''}`;
       const box = document.createElement('div'); box.className = 'sd-pop';
       const b = document.createElement('b'); b.textContent = title;

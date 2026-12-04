@@ -302,6 +302,18 @@ for (const [id, s] of sums) {
     if (hit) { linesOf.set(id, [hit[1][0]]); colour.set(id, JR[co]); }
   }
 }
+// each exit's badge, as station-detail.js draws it (xk: the text, "!" after it when closed), so exits of
+// one text share one image however OSM writes them ("A1", "A1出入口", "新宿駅A1出入口": 873 ways, 518 texts)
+const DIRS = [['中央', '중앙'], ['北', '북'], ['南', '남'], ['東', '동'], ['西', '서']];
+function exitText(ref) { // (station-detail.js exitText)
+  let t = String(ref).normalize('NFKC').replace(/\(.*?\)/g, '').replace(/専用|出入口|出口|口|番/g, '').trim();
+  t = t.replace(/^[A-Za-z]+(?:\s+[A-Za-z]+)*\s+(?=\S*[㐀-鿿])/, '');
+  if (/[぀-ヿ㐀-鿿]/.test(t.replace(/中央|北|南|東|西/g, ''))) t = /(?:中央|北|南|東|西)+[0-9A-Za-z-]*$|[A-Z]{1,2}\d+[a-z]?$/.exec(t)?.[0] || t;
+  t = t.replace(/^JR\s*(?=\S)/, '');
+  for (const [ja, ko] of DIRS) t = t.split(ja).join(ko);
+  return /[぀-ヿ㐀-鿿]/.test(t) || !t ? '' : t.replace(/\s+/g, '');
+}
+const exitKey = (p) => { const k = String(p.ref || (/口/.test(p.label || '') ? p.label : '')); return exitText(k) + (/閉鎖/.test(k) ? '!' : ''); };
 // the same exit twice (OSM has some exits as two nodes a few metres apart: 京都's C1, B4): the first kept;
 // an exit with no number right by one with
 const dupes = new Set();
@@ -440,6 +452,7 @@ for (const g of groups) {
           const { lc: was, ...props } = f.properties;
           if ((lc || null) !== (was || null)) changed = true;
           if (lc) { coloured++; props.lc = lc; }
+          if (name === 'detail' && f.properties.kind === 'entrance') { props.xk = exitKey(f.properties); if (props.xk !== f.properties.xk) changed = true; }
           return { id: f.id, type: f.type, properties: name === 'detail' ? props : f.properties, loadGeometry: () => f.loadGeometry() };
         },
       };

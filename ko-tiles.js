@@ -146,6 +146,11 @@ function koFor(name, ko, hira, latin) {
 // names no rule could read, reported once each to the page (layer:class gives the kind)
 const reported = new Set();
 let missing = [];
+// and those of each tile (url → Set, recent tiles): when the page sends names for some, only the tiles
+// holding them are rewritten again, and the page is told which (a translation batch used to redraw
+// every tile in view)
+const unread = new Map(), UNREAD_MAX = 400;
+let tileUnread = null; // the set being filled while a tile is rewritten
 const REPORT_LAYERS = /^(poi|place|park|water_name|transportation_name|aerodrome_label|mountain_peak)$/;
 // Only these get Korean (user's choice, v134): towns and districts, big roads, water, airports. Shops,
 // restaurants and other POIs keep their Japanese names: rewriting every label about doubled the time a
@@ -227,6 +232,7 @@ function rewriteLayer(buf, from, to) {
     if (layerName === 'transportation_name' && !BIG_ROADS.test(cls)) { w.bytes(buf.subarray(f.start, f.end)); continue; }
     const ja = name && isJa(name) ? name.normalize('NFKC') : null;
     const k = ja ? koFor(ja, ko, hira, rm || latin) : null;
+    if (ja && !k) tileUnread?.add(ja);
     if (ja && !k && layerName && REPORT_LAYERS.test(layerName) && !reported.has(ja) && ja.length <= 40) {
       reported.add(ja);
       missing.push({ ja, kind: `${layerName}${cls ? `:${cls}` : ''}` });
@@ -249,10 +255,30 @@ function rewriteLayer(buf, from, to) {
   return w.done();
 }
 
-function rewriteTile(u8) {
+// The Japanese letters of a z14 tile's labels (its places, shops, roads), for the page to draw ahead
+// while the map is idle (each new letter is drawn on the page's main thread the first time a label
+// needs it: a burst of them as the shop labels come in, zooming in). Read from the layers' value
+// tables, without decoding a feature; each letter sent once.
+const LETTER_LAYERS = /^(poi|place|transportation_name|water_name|aerodrome_label)$/;
+const lettersSent = new Set();
+let letters = '';
+function lettersOf(buf, from, to) {
+  for (const f of fields(buf, from, to)) {
+    if (f.field !== 4) continue;
+    const vf = fields(buf, f.dataStart, f.dataEnd).find((x) => x.field === 1);
+    if (!vf) continue;
+    for (const ch of dec.decode(buf.subarray(vf.dataStart, vf.dataEnd))) {
+      if (ch.charCodeAt(0) < 0x2e80 || lettersSent.has(ch)) continue;
+      lettersSent.add(ch); letters += ch;
+    }
+  }
+}
+function rewriteTile(u8, z) {
   const w = new Writer();
   for (const f of fields(u8)) {
-    if (f.field === 3 && KO_LAYERS.test(layerNameOf(u8, f.dataStart, f.dataEnd))) {
+    const ln = f.field === 3 ? layerNameOf(u8, f.dataStart, f.dataEnd) : '';
+    if (z >= 14 && LETTER_LAYERS.test(ln)) lettersOf(u8, f.dataStart, f.dataEnd);
+    if (f.field === 3 && KO_LAYERS.test(ln)) {
       const layer = rewriteLayer(u8, f.dataStart, f.dataEnd);
       if (layer) { w.lenField(3, layer); continue; }
     }
@@ -281,18 +307,34 @@ function fetchRaw(url) {
 
 self.onmessage = async (e) => {
   const { id, url, names, prefetch } = e.data;
-  if (names) { learned = { ...learned, ...names }; done.clear(); return; }
+  if (names) {
+    const fresh = Object.keys(names).filter((k) => learned[k] !== names[k]);
+    learned = { ...learned, ...names };
+    const stale = [];
+    for (const [u, set] of unread) {
+      if (!fresh.some((k) => set.has(k))) continue;
+      stale.push(u); done.delete(u);
+      for (const k of fresh) set.delete(k);
+    }
+    if (stale.length) self.postMessage({ refresh: stale });
+    return;
+  }
   if (prefetch) { for (const u of prefetch) fetchRaw(u).catch(() => {}); return; } // tiles ahead of the map
   try {
     let out = done.get(url);
     if (!out) {
       const u8 = await fetchRaw(url);
-      try { out = rewriteTile(u8); } catch (err) { out = u8; /* keep the original tile */ }
+      tileUnread = new Set();
+      const z = Number(/\/(\d+)\/\d+\/\d+\.pbf/.exec(url)?.[1]);
+      try { out = rewriteTile(u8, z); } catch (err) { out = u8; /* keep the original tile */ }
+      keep(unread, url, tileUnread, UNREAD_MAX);
+      tileUnread = null;
       keep(done, url, out, DONE_MAX);
     }
     const copy = out.slice(); // the cached bytes stay; a copy is handed over
     self.postMessage({ id, data: copy.buffer }, [copy.buffer]);
     if (missing.length) { self.postMessage({ missing }); missing = []; }
+    if (letters) { self.postMessage({ letters }); letters = ''; }
   } catch (err) {
     self.postMessage({ id, error: String(err.message || err) });
   }

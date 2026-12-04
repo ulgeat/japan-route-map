@@ -20,6 +20,15 @@ import vtpbf from 'vt-pbf';
 const dir = path.join(process.cwd(), 'data/station-detail');
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
 const DEFAULT = '#438ab4';
+// the app's station data: which lines stop where (and their colours) and who runs each station
+const national = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data/stations-national.json'), 'utf8'));
+const shapes = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data/line-shapes.json'), 'utf8')).lines;
+// a platform no coloured track runs beside is most likely JR's (OSM gives JR lines few colours): the
+// company's colour (app.js JR_BRAND_COLORS)
+const JR = { jre: '#008803', jrc: '#F77321', jrw: '#0072BC', jrq: '#E60012', jrh: '#3CB371', jrs: '#00ACD1' };
+const rgb = (c) => { const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(c || '').trim()); if (!m) return null; const h = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1]; return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); };
+const hexDist = (a, b) => { const x = rgb(a), y = rgb(b); return x && y ? Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]) : Infinity; };
+const lineColour = (i) => shapes[i]?.c || (rgb(national.lines[i].c) ? `#${national.lines[i].c.replace('#', '')}` : null);
 
 // ── read every group ──
 const groups = []; // { key, file, header, payload, tiles: [{ key, z, x, y, vt }] }
@@ -70,12 +79,47 @@ for (const g of groups) for (const t of g.tiles) {
 const centre = (s) => [s.sx / s.n, s.sy / s.n];
 const nearTrack = (pt, max) => { let c = null, d = max; around(tracks, pt, ([a, b, col]) => { const x = segDist(pt, a, b); if (x < d) { d = x; c = col; } }); return c; };
 
+// stations of the app's data near a point
+const stationGrid = new Map();
+national.stations.forEach((st, i) => grid(stationGrid, st[4], st[3], i));
+const stationsNear = (pt, max) => { const out = []; around(stationGrid, pt, (i) => { const st = national.stations[i], d = dist(pt, [st[4], st[3]]); if (d <= max) out.push([d, st]); }); return out.sort((a, b) => a[0] - b[0]).map((x) => x[1]); };
+
 const colour = new Map(); // osm id → colour
+const lineOf = new Map(); // platform osm id → its line: the app's line index, or 'jr:<company>'
 const plats = new Map();  // cell → [centre, colour]
+const platCentre = new Map();
 for (const [id, s] of sums) {
   if (s.kind !== 'platform' || !s.n) continue;
-  const pt = centre(s), c = nearTrack(pt, 40);
+  const pt = centre(s);
+  platCentre.set(id, pt);
+  let c = nearTrack(pt, 40);
+  const near = stationsNear(pt, 500);
+  if (c) {
+    // which of the nearby stations' lines it is: the one of that colour
+    let best = null, bd = 70;
+    for (const st of near) for (const li of st[5]) { const d = hexDist(lineColour(li), c); if (d < bd) { bd = d; best = li; } }
+    if (best != null) lineOf.set(id, best);
+  } else {
+    const jr = near.find((st) => dist(pt, [st[4], st[3]]) <= 400 && (st[6] || []).some((o) => JR[o]));
+    const co = jr && jr[6].find((o) => JR[o]);
+    if (co) { c = JR[co]; lineOf.set(id, `jr:${co}`); }
+  }
   if (c) { colour.set(id, c); grid(plats, pt[0], pt[1], [pt, c]); }
+}
+// one badge per line per station: platforms of the same line within 350 m of each other, at their middle
+const badges = []; // { lng, lat, line, lc }
+{
+  const byLine = new Map();
+  for (const [id, line] of lineOf) (byLine.get(line) || byLine.set(line, []).get(line)).push(id);
+  for (const [line, ids] of byLine) {
+    const left = new Set(ids);
+    while (left.size) {
+      const seed = left.values().next().value, group = [seed]; left.delete(seed);
+      for (let k = 0; k < group.length; k++) for (const o of [...left]) if (dist(platCentre.get(group[k]), platCentre.get(o)) <= 350) { group.push(o); left.delete(o); }
+      const pts = group.map((g) => platCentre.get(g));
+      badges.push({ lng: pts.reduce((a, p) => a + p[0], 0) / pts.length, lat: pts.reduce((a, p) => a + p[1], 0) / pts.length, line: String(line), lc: colour.get(seed) });
+    }
+  }
 }
 for (const [id, s] of sums) {
   if (s.kind === 'platform' || !s.n) continue;
@@ -86,18 +130,36 @@ for (const [id, s] of sums) {
   if (c) colour.set(id, c);
 }
 
-// ── write the tiles back with `lc` ──
-let changedGroups = 0, coloured = 0;
+// the badges by the z14 tile they fall in, with their position in it
+const badgesIn = new Map();
+for (const b of badges) {
+  const n = 2 ** 14, s = Math.sin(b.lat * Math.PI / 180);
+  const fx = (b.lng + 180) / 360 * n, fy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+  const key = `14/${Math.floor(fx)}/${Math.floor(fy)}`;
+  (badgesIn.get(key) || badgesIn.set(key, []).get(key)).push({ ...b, fx: fx - Math.floor(fx), fy: fy - Math.floor(fy) });
+}
+
+// ── write the tiles back with `lc`, and the line badges (kind "line": `line` = the app's line index, or
+// "jr:<company>"; earlier badges are dropped first) ──
+let changedGroups = 0, coloured = 0, badgeCount = 0;
 for (const g of groups) {
   const parts = [], tilesIndex = {};
   let off = 0, changed = false;
   for (const t of g.tiles) {
     const layers = {};
     for (const [name, layer] of Object.entries(t.vt.layers)) {
+      const keep = [];
+      for (let i = 0; i < layer.length; i++) { if (name === 'detail' && layer.feature(i).properties.kind === 'line') changed = true; else keep.push(i); }
+      const extra = name === 'detail' ? badgesIn.get(t.key) || [] : [];
+      if (extra.length) { changed = true; badgeCount += extra.length; }
       layers[name] = {
-        version: layer.version, name, extent: layer.extent, length: layer.length,
+        version: layer.version, name, extent: layer.extent, length: keep.length + extra.length,
         feature(i) {
-          const f = layer.feature(i), lc = name === 'detail' ? colour.get(f.properties.osm) : null;
+          if (i >= keep.length) {
+            const b = extra[i - keep.length], e = layer.extent;
+            return { type: 1, properties: { kind: 'line', line: b.line, lc: b.lc }, loadGeometry: () => [[{ x: Math.round(b.fx * e), y: Math.round(b.fy * e) }]] };
+          }
+          const f = layer.feature(keep[i]), lc = name === 'detail' ? colour.get(f.properties.osm) : null;
           if (lc && f.properties.lc !== lc) changed = true;
           if (lc) coloured++;
           return { id: f.id, type: f.type, properties: lc ? { ...f.properties, lc } : f.properties, loadGeometry: () => f.loadGeometry() };
@@ -120,4 +182,4 @@ for (const g of groups) {
 manifest.colours = { built: new Date().toISOString().slice(0, 10), features: colour.size };
 fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest));
 const total = Object.values(manifest.groups).reduce((n, g) => n + g.bytes, 0);
-console.log(`platforms coloured ${[...colour.keys()].filter((id) => sums.get(id)?.kind === 'platform').length} / ${[...sums.values()].filter((s) => s.kind === 'platform').length}, other ${[...colour.keys()].filter((id) => sums.get(id)?.kind !== 'platform').length}; feature pieces with lc ${coloured}; groups rewritten ${changedGroups} / ${groups.length}; ${Math.round(total / 1048576 * 10) / 10} MB`);
+console.log(`line badges ${badgeCount} (lines found for ${lineOf.size} platforms, JR by company ${[...lineOf.values()].filter((v) => String(v).startsWith("jr:")).length}); platforms coloured ${[...colour.keys()].filter((id) => sums.get(id)?.kind === 'platform').length} / ${[...sums.values()].filter((s) => s.kind === 'platform').length}, other ${[...colour.keys()].filter((id) => sums.get(id)?.kind !== 'platform').length}; feature pieces with lc ${coloured}; groups rewritten ${changedGroups} / ${groups.length}; ${Math.round(total / 1048576 * 10) / 10} MB`);

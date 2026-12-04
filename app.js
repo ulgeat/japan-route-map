@@ -2379,8 +2379,8 @@
       });
       if (params.has('debug')) window.__jrmMap = this.map; // for checking the map from the console
       // a place kind without an icon in the sprite: draw its name without one, quietly
-      // (an empty stand-in, but not for the station detail map's exit badges: station-detail.js draws those)
-      this.map.on('styleimagemissing', (e) => { if (!e.id.startsWith('jrm-sd-x:') && !this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
+      // (an empty stand-in, but not for the station detail map's badges: station-detail.js draws those)
+      this.map.on('styleimagemissing', (e) => { if (!e.id.startsWith('jrm-sd-') && !this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
       await new Promise((resolve, reject) => {
         this.map.once('load', resolve);
         this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });
@@ -2539,7 +2539,7 @@
       // above them (the station names, added later, above those). ?detail=0 leaves it out (for comparing).
       if (window.JRMStationDetail && params.get('detail') !== '0' && !this.detail) {
         try {
-          this.detail = window.JRMStationDetail.attach({ map: this.map, under: 'jrm-casing', onFocus: () => { if (isPhone()) setSheet('peek'); } });
+          this.detail = window.JRMStationDetail.attach({ map: this.map, under: 'jrm-casing', onFocus: () => { if (isPhone()) setSheet('peek'); }, lineInfo: detailLineInfo });
         } catch (e) { console.warn('station detail map', e); }
       }
     }
@@ -4537,6 +4537,21 @@
     return best;
   }
   const stKey = (x) => String(x || '').normalize('NFKC').replace(/[〈<(（\[].*$/, '').replace(/(駅|역)$/, '').replace(/\s+/g, '').trim();
+  // a line badge of the station detail map (PROTO): the symbol and short Korean name the route cards use
+  // ("JY" 야마노테선, "G" 긴자선), or a JR company ("JR" JR 동일본) where the platforms' line is not known;
+  // null until the station data is in
+  const JR_CO = { jre: 'JR東日本', jrc: 'JR東海', jrw: 'JR西日本', jrq: 'JR九州', jrh: 'JR北海道', jrs: 'JR四国' };
+  function detailLineInfo(line) {
+    // ("JR" is on the disc: the name says which one, 동일본)
+    if (line.startsWith('jr:')) return { sym: 'JR', name: koCompany(JR_CO[line.slice(3)] || 'JR').replace(/^JR\s*/, '') };
+    if (!stationsData) { loadStations(); return null; }
+    const L = stationsData.lines[Number(line)];
+    if (!L) return { sym: '', name: '' };
+    const ko = koOf(lineTitle(L), 'line');
+    // the line's own name, without its company ("오다큐 전철 오다와라선" → 오다와라선)
+    const name = ko && !N.hasJapanese(ko) ? ko.replace(OPERATOR_PREFIX, '').replace(OPERATOR_PREFIX, '').replace(/^(전철|철도|지하철)\s+/, '').trim() : '';
+    return { sym: lineSymbol(lineStep(L)) || '', name };
+  }
   // a station of the data as a place card opens it (no Google lookup)
   function stationPlace(st) {
     // (koOf: a name the dictionary lacks is looked up; the station data's Korean comes first)

@@ -6,8 +6,10 @@
 // exits as yellow numbered discs on its edge, facilities as small grey discs, the floor picker dimming the
 // other floors.
 //
-//   JRMStationDetail.attach({ map, under, top, onFocus }) → { focus(station), destroy() }
-//     under: the layer the shapes go below (the route lines), top: the one the labels go below
+//   JRMStationDetail.attach({ map, under, top, onFocus, lineInfo }) → { focus(station), destroy() }
+//     under: the layer the shapes go below (the route lines), top: the one the labels go below,
+//     lineInfo(line): { sym, name } of a line badge's line ("12": the app's line index, "jr:jre": a JR
+//     company), null while the app's line data is not in yet
 (() => {
   const SRC = 'jrm-station-detail';
   const W = (a, b, c) => ['interpolate', ['exponential', 1.6], ['zoom'], 16.5, a, 18, b, 20, c];
@@ -48,11 +50,12 @@
   const closedExit = (ref) => /閉鎖/.test(ref);
   const measure = document.createElement('canvas').getContext('2d');
   function exitBadge(ref) {
-    const text = exitText(ref) || '출구', closed = closedExit(ref);
+    // (an exit with no number, or one that reads as nothing: the same disc with an exit arrow)
+    const text = exitText(ref), closed = closedExit(ref);
     const size = text.length > 2 ? 9.5 : 10; // css px
     const m = measure;
     m.font = `700 ${size * PR}px ${FONT}`;
-    const tw = m.measureText(text).width / PR;
+    const tw = text ? m.measureText(text).width / PR : 0;
     // a disc round up to two characters ("A4", "12", "북"), a capsule round more ("B12b", "3-1")
     const disc = text.length <= 2;
     const H = disc ? Math.max(18, Math.ceil(tw + 6)) : 17;
@@ -65,21 +68,52 @@
       roundRect(g, pad, pad, W, H, H / 2);
       g.fillStyle = closed ? '#d9dcdf' : '#ffd21f'; g.fill();
       g.lineWidth = 1; g.strokeStyle = closed ? '#9aa0a6' : 'rgba(60, 45, 0, 0.55)'; g.stroke();
-      g.font = `700 ${size}px ${FONT}`; g.fillStyle = closed ? '#6b7076' : '#1d1d1d'; g.textAlign = 'center';
+      const ink = closed ? '#6b7076' : '#1d1d1d';
+      if (!text) { // ↗ out of a corner: "exit"
+        const cx = pad + W / 2, cy = pad + H / 2;
+        g.strokeStyle = ink; g.lineWidth = 1.7; g.lineCap = 'round'; g.lineJoin = 'round';
+        g.beginPath(); g.moveTo(cx - 3.6, cy + 3.6); g.lineTo(cx + 3.4, cy - 3.4); g.moveTo(cx - 0.4, cy - 3.6); g.lineTo(cx + 3.6, cy - 3.6); g.lineTo(cx + 3.6, cy + 0.4); g.stroke();
+        return;
+      }
+      g.font = `700 ${size}px ${FONT}`; g.fillStyle = ink; g.textAlign = 'center';
       const mm = g.measureText(text);
       g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
     });
   }
+  // a line's badge in a station (Naver-style): a disc in the line's colour with its symbol in white ("JY",
+  // "G", "JR"), and the line's Korean name beside it, on a white rounded label
+  function lineBadge(info, colour) {
+    const sym = info?.sym || '', name = info?.name || '';
+    const symSize = sym.length > 2 ? 8 : sym.length === 2 ? 9 : 10.5, nameSize = 11.5;
+    const m = measure;
+    m.font = `800 ${symSize * PR}px ${FONT}`;
+    const sw = sym ? m.measureText(sym).width / PR : 0;
+    m.font = `700 ${nameSize * PR}px ${FONT}`;
+    const nw = name ? m.measureText(name).width / PR : 0;
+    const D = Math.max(18, Math.ceil(sw + 7));                // the disc
+    const H = D + 4, W = name ? D + 4 + 5 + Math.ceil(nw) + 9 : H;
+    const pad = 2, w = (W + pad * 2) * PR, h = (H + pad * 2) * PR;
+    return canvas(w, h, (g) => {
+      g.scale(PR, PR);
+      roundRect(g, pad - 0.6, pad - 0.2, W + 1.2, H + 1.4, (H + 1.4) / 2); g.fillStyle = 'rgba(0, 0, 0, 0.14)'; g.fill();
+      roundRect(g, pad, pad, W, H, H / 2); g.fillStyle = '#ffffff'; g.fill();
+      g.lineWidth = 1; g.strokeStyle = 'rgba(0, 0, 0, 0.12)'; g.stroke();
+      const cx = pad + 2 + D / 2, cy = pad + H / 2;
+      g.beginPath(); g.arc(cx, cy, D / 2, 0, Math.PI * 2); g.fillStyle = colour || '#3b82d6'; g.fill();
+      g.textAlign = 'center'; g.fillStyle = '#ffffff';
+      if (sym) {
+        g.font = `800 ${symSize}px ${FONT}`;
+        const mm = g.measureText(sym);
+        g.fillText(sym, cx, cy + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
+      }
+      if (name) {
+        g.font = `700 ${nameSize}px ${FONT}`; g.fillStyle = '#1f2328'; g.textAlign = 'left';
+        const mm = g.measureText(name);
+        g.fillText(name, pad + D + 4 + 5, cy + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
+      }
+    });
+  }
   function addImages(map) {
-    // an exit with no number: a small yellow dot
-    if (!map.hasImage('jrm-sd-exit-dot')) {
-      map.addImage('jrm-sd-exit-dot', canvas(12 * PR, 12 * PR, (g) => {
-        g.scale(PR, PR);
-        g.beginPath(); g.arc(6, 6.3, 4.9, 0, Math.PI * 2); g.fillStyle = 'rgba(0, 0, 0, 0.16)'; g.fill();
-        g.beginPath(); g.arc(6, 6, 4.2, 0, Math.PI * 2); g.fillStyle = '#ffd21f'; g.fill();
-        g.lineWidth = 1; g.strokeStyle = 'rgba(60, 45, 0, 0.55)'; g.stroke();
-      }), { pixelRatio: PR });
-    }
     // facilities: a grey disc with a white glyph
     const icon = (name, glyph) => {
       if (map.hasImage(name)) return;
@@ -111,7 +145,7 @@
   // OSM levels as Japanese floors: 0 → 1F, 1 → 2F, -1 → B1
   const floorName = (n) => (n >= 0 ? `${n + 1}F` : `B${-n}`);
 
-  function attach({ map, under, top, onFocus }) {
+  function attach({ map, under, top, onFocus, lineInfo }) {
     const client = window.JRMStationTiles.createWorkerClient({ workerURL: 'station-tiles-worker.js?v=1' });
     window.maplibregl.addProtocol('jrmstation', client.protocol); // (the library's, not the map's)
     map.addSource(SRC, { type: 'vector', tiles: ['jrmstation://detail/14/{x}/{y}'], minzoom: 14, maxzoom: 14, bounds: [122, 20, 154, 46],
@@ -184,28 +218,41 @@
     sym({ id: 'jrm-sd-facility', minzoom: 18, filter: ['all', geom('Point'), kinds(['elevator', 'escalator', 'stairs', 'gate'])], fade: { 'icon-opacity': 1 },
       layout: { 'icon-image': ['concat', 'jrm-sd-', ['get', 'kind']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 18, 0.7, 20, 0.95], 'icon-padding': 2 },
       paint: {} });
-    // exits: always drawn (overlapping other labels), the numbered as yellow discs from z16.8, the others
-    // (only those joined to the station) as yellow dots from z17.6
+    // the lines of each station: one badge per line where its platforms are (kind "line", baked into the
+    // data: `line` = the app's line index or "jr:<company>", `lc` = the colour the platforms have)
+    sym({ id: 'jrm-sd-line', minzoom: 17, filter: ['all', kind('line'), geom('Point')], fade: { 'icon-opacity': 1 },
+      layout: { 'icon-image': ['concat', 'jrm-sd-l:', ['get', 'line'], '|', ['coalesce', ['get', 'lc'], '']],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 17, 0.85, 18.5, 1], 'icon-padding': 4 },
+      paint: {} });
+    // exits: always drawn (overlapping other labels) from z16.8, the numbered with their number, those
+    // with none (only those joined to the station) with an exit arrow, the same yellow disc
     const hasRef = ['!=', ['coalesce', ['get', 'ref'], ''], ''];
-    sym({ id: 'jrm-sd-exit-dot', minzoom: 17.6, filter: ['all', kind('entrance'), geom('Point'), ['!', hasRef], ['==', ['get', 'connected'], true]],
+    // (each badge is drawn the first time the map asks for it: styleimagemissing below)
+    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), ['any', hasRef, ['==', ['get', 'connected'], true]]],
       fade: { 'icon-opacity': 1 },
-      layout: { 'icon-image': 'jrm-sd-exit-dot', 'icon-size': ['interpolate', ['linear'], ['zoom'], 17.6, 0.8, 19, 1], 'icon-allow-overlap': true },
+      layout: { 'icon-image': ['concat', 'jrm-sd-x:', ['coalesce', ['get', 'ref'], '']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
+        'icon-allow-overlap': true, 'symbol-sort-key': ['length', ['coalesce', ['get', 'ref'], '']] },
       paint: {} });
-    // (each number's badge is drawn the first time the map asks for it: styleimagemissing below)
-    sym({ id: 'jrm-sd-exit', minzoom: 16.8, filter: ['all', kind('entrance'), geom('Point'), hasRef], fade: { 'icon-opacity': 1 },
-      layout: { 'icon-image': ['concat', 'jrm-sd-x:', ['get', 'ref']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
-        'icon-allow-overlap': true, 'symbol-sort-key': ['length', ['get', 'ref']] },
-      paint: {} });
-    const drawn = new Set();
+    const drawn = new Set(), pending = new Set(); // pending: line badges drawn before the app knew the line
+    const lineImage = (id) => {
+      const [line, colour] = id.slice(9).split('|');
+      const info = lineInfo?.(line);
+      if (!info) pending.add(id); else pending.delete(id);
+      return lineBadge(info, colour);
+    };
     const onMissing = (e) => {
-      if (!e.id?.startsWith('jrm-sd-x:') || map.hasImage(e.id)) return;
-      map.addImage(e.id, exitBadge(e.id.slice(9)), { pixelRatio: PR });
-      drawn.add(e.id);
+      if (!e.id || map.hasImage(e.id)) return;
+      if (e.id.startsWith('jrm-sd-x:')) { map.addImage(e.id, exitBadge(e.id.slice(9)), { pixelRatio: PR }); drawn.add(e.id); }
+      else if (e.id.startsWith('jrm-sd-l:')) { map.addImage(e.id, lineImage(e.id), { pixelRatio: PR }); drawn.add(e.id); }
+    };
+    // a line badge drawn before the app's line data came: again (its width changes, so remove and add)
+    const redrawPending = () => {
+      for (const id of [...pending]) if (lineInfo?.(id.slice(9).split('|')[0])) { map.removeImage(id); map.addImage(id, lineImage(id), { pixelRatio: PR }); }
     };
     map.on('styleimagemissing', onMissing);
     // badges drawn before the page's font came in: again in it
     document.fonts?.load(`700 11px ${FONT}`).then(() => {
-      for (const id of drawn) if (map.hasImage(id)) map.updateImage(id, exitBadge(id.slice(9)));
+      for (const id of drawn) if (map.hasImage(id)) { map.removeImage(id); map.addImage(id, id.startsWith('jrm-sd-l:') ? lineImage(id) : exitBadge(id.slice(9)), { pixelRatio: PR }); }
     }).catch(() => {});
 
     // ── the basemap's own station drawing, which the detail replaces from z17 ──
@@ -266,7 +313,7 @@
       lastAhead = key;
       client.prefetch(c.lng, c.lat).catch(() => {});
     };
-    const onMoveEnd = () => { later(); ahead(); };
+    const onMoveEnd = () => { later(); ahead(); redrawPending(); };
     map.on('moveend', onMoveEnd);
     map.on('sourcedata', onData);
 
@@ -290,7 +337,7 @@
       popup?.remove();
       popup = new window.maplibregl.Popup({ closeButton: false, offset: 12, maxWidth: '240px' }).setLngLat(e.lngLat).setDOMContent(box).addTo(map);
     };
-    for (const id of ['jrm-sd-exit', 'jrm-sd-exit-dot', 'jrm-sd-facility']) {
+    for (const id of ['jrm-sd-exit', 'jrm-sd-facility']) {
       map.on('click', id, click);
       map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
       map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });

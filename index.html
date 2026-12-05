@@ -17,7 +17,7 @@
   <script src="operators.js?v=181" defer></script>
   <script src="station-tiles.js?v=182" defer></script>
   <script src="station-detail.js?v=199" defer></script>
-  <script src="app.js?v=209" defer></script>
+  <script src="app.js?v=210" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -29,6 +29,7 @@
     </div>
     <div class="topbar-actions">
       <button type="button" class="btn" id="btnShare" title="다른 사람에게 일정 링크 보내기">공유</button>
+      <a class="btn" id="btnReportBug" href="https://github.com/ulgeat/japan-route-map/issues/new?template=bug-report.yml" target="_blank" rel="noopener noreferrer" title="GitHub에서 버그 제보">버그 제보</a>
       <button type="button" class="btn ghost" id="btnExport" title="일정을 JSON 파일로 저장">내보내기</button>
       <button type="button" class="btn ghost" id="btnImport" title="JSON 파일에서 일정 불러오기">가져오기</button>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -72,6 +73,7 @@
         <div class="mobile-menu" id="mobileMenu" hidden>
           <div class="mm-brand">일본 여행 경로 지도 <span class="app-ver" id="verBadgeM"></span></div>
           <button type="button" data-act="btnShare">공유</button>
+          <button type="button" data-act="btnReportBug">버그 제보</button>
           <button type="button" data-act="btnExport">내보내기</button>
           <button type="button" data-act="btnImport">가져오기</button>
           <button type="button" data-act="btnClearCache">캐시 비우기</button>

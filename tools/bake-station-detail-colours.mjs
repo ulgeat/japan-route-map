@@ -332,9 +332,15 @@ function shinkansen(label, pt) {
   if (!co) return null;
   return `sk:${co}:${name} 신칸센`;
 }
-// Overrides use station plans that identify platforms by track number. A through service
-// keeps both physical line names where the operator lists a shared platform.
+// Overrides use published platform floors and track numbers. A through service keeps
+// both physical line names where the operator lists a shared platform.
 function publishedPlatformLines(station, ref, floors, pt) {
+  // Shiodome's B3 platform is the Oedo Line. The elevated Yurikamome follows the same corridor.
+  // https://www.kotsu.metro.tokyo.jp/subway/stations/shiodome.html
+  if (station === '汐留' && floors.includes('|-3|')) {
+    const line = national.lines.findIndex((L) => L.n === '都営大江戸線');
+    return line >= 0 ? [line] : [];
+  }
   const tracks = ref.split(/[;:・,]/).map((r) => Number(r.trim()));
   if (!tracks.length || tracks.some((n) => !Number.isInteger(n) || n <= 0)) return [];
   const published = {

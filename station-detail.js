@@ -6,7 +6,7 @@
 // exits as yellow numbered discs on its edge, facilities as small grey discs, the floor picker dimming the
 // other floors.
 //
-//   JRMStationDetail.attach({ map, under, top, onFocus, lineInfo }) → { focus(station), destroy() }
+//   JRMStationDetail.attach({ map, under, top, onFocus, onLine, lineInfo }) → { focus(station), destroy() }
 //     under: the layer the shapes go below (the route lines), top: the one the labels go below,
 //     lineInfo(line): { sym, name } of a line badge's line ("12": the app's line index, "jr:jre": a JR
 //     company), null while the app's line data is not in yet
@@ -25,10 +25,12 @@
   const LC = ['coalesce', ['get', 'lc'], STATION];
 
   // ── images, drawn once on a canvas ──
+  const badgeCanvas = document.createElement('canvas');
+  const badgeContext = badgeCanvas.getContext('2d', { willReadFrequently: true });
   function canvas(w, h, draw) {
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    const g = c.getContext('2d'); draw(g);
-    return g.getImageData(0, 0, w, h);
+    badgeCanvas.width = w; badgeCanvas.height = h;
+    draw(badgeContext);
+    return badgeContext.getImageData(0, 0, w, h);
   }
   function roundRect(g, x, y, w, h, r) {
     g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
@@ -148,6 +150,37 @@
       g.fillStyle = '#26292e'; g.fillText(name, cx, y);
     });
   }
+  function groupedBadge(marks, name) {
+    const slot = 32, markSize = 30, pad = 4, columns = Math.min(marks.length, 4), rows = Math.ceil(marks.length / columns);
+    measure.font = `800 ${14 * PR}px ${FONT}`;
+    const w = Math.max(slot * columns, Math.ceil(measure.measureText(name).width / PR) + 4) + pad * 2;
+    const h = rows * slot + (name ? 17 : 0) + pad * 2;
+    return canvas(w * PR, h * PR, (g) => {
+      g.scale(PR, PR);
+      marks.forEach(({ info, colour, img }, i) => {
+        const row = Math.floor(i / columns), rowColumns = Math.min(columns, marks.length - row * columns);
+        const x = (w - rowColumns * slot) / 2 + (i % columns) * slot, y = pad + row * slot;
+        if (img) {
+          const ratio = img.naturalWidth / img.naturalHeight || 1;
+          const dw = Math.min(markSize, markSize * ratio), dh = dw / ratio;
+          g.drawImage(img, x + (slot - dw) / 2, y + (slot - dh) / 2, dw, dh);
+        } else {
+          const center = slot / 2;
+          g.beginPath(); g.arc(x + center, y + center, 13, 0, Math.PI * 2);
+          g.fillStyle = colour || STATION; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
+          if (info?.sym) {
+            g.font = `800 ${info.sym.length > 2 ? 9 : 12}px ${FONT}`;
+            g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+            g.fillText(info.sym, x + center, y + center);
+          }
+        }
+      });
+      g.font = `800 14px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.strokeStyle = '#fff'; g.lineJoin = 'round'; g.lineWidth = 3;
+      const y = pad + rows * slot + 8;
+      g.strokeText(name, w / 2, y); g.fillStyle = '#26292e'; g.fillText(name, w / 2, y);
+    });
+  }
   function addImages(map) {
     // facilities: a grey disc with a white glyph
     const icon = (name, glyph) => {
@@ -180,32 +213,35 @@
   // OSM levels as Japanese floors: 0 → 1F, 1 → 2F, -1 → B1
   const floorName = (n) => (n >= 0 ? `${n + 1}F` : `B${-n}`);
 
-  function attach({ map, under, top, onFocus, lineInfo }) {
-    const client = window.JRMStationTiles.createWorkerClient({ workerURL: 'station-tiles-worker.js?v=1' });
+  function attach({ map, under, top, onFocus, onLine, lineInfo }) {
+    const client = window.JRMStationTiles.createWorkerClient();
     window.maplibregl.addProtocol('jrmstation', client.protocol); // (the library's, not the map's)
     map.addSource(SRC, { type: 'vector', tiles: ['jrmstation://detail/14/{x}/{y}'], minzoom: 14, maxzoom: 14, bounds: [122, 20, 154, 46],
       attribution: '역 상세지도 © OpenStreetMap contributors' });
     addImages(map);
 
-    // the floor picked (null: every floor): its features at full strength, those OSM gives no floor (many
-    // exits) half, the other floors' faint
-    let level = null;
-    const floorStrength = (full) => (level == null ? full : ['case',
-      ['in', `|${level}|`, ['coalesce', ['get', 'floors'], '']], full,
-      ['==', ['coalesce', ['get', 'floors'], ''], ''], full * 0.55,
-      full * 0.2]);
-    // faded in over 0.3 zoom levels from where it starts (a zoom curve must be the outermost expression, the floor test inside it)
-    const strength = (full, from = 16.4) => ['interpolate', ['linear'], ['zoom'], from, 0, from + 0.3, floorStrength(full)];
-    const layers = []; // [id, { paint property: full strength }, start]
+    let overviewFrom = null, overviewCenter = null;
+    const strength = (full, from = 16.4) => ['interpolate', ['linear'], ['zoom'], from, 0, from + 0.3, full];
+    const layers = [];
+    const visibleFrom = (from) => from === 16.4 && overviewFrom != null ? overviewFrom : from;
     // (showFrom: where a layer on early only to have its tiles read becomes visible)
     const add = ({ fade, showFrom, ...spec }, before = under) => {
       const from = showFrom ?? spec.minzoom ?? 16.4;
       const paint = { ...spec.paint };
       for (const [prop, full] of Object.entries(fade || {})) paint[prop] = strength(full, from);
       map.addLayer({ source: SRC, 'source-layer': 'detail', ...spec, paint }, before === ON_TOP ? undefined : before);
-      if (fade) layers.push([spec.id, fade, from]);
+      layers.push([spec.id, fade || {}, from, spec.minzoom]);
     };
-    const repaint = () => { for (const [id, fade, from] of layers) for (const [prop, full] of Object.entries(fade)) map.setPaintProperty(id, prop, strength(full, from)); };
+    const repaint = () => { for (const [id, fade, from] of layers) for (const [prop, full] of Object.entries(fade)) map.setPaintProperty(id, prop, strength(full, visibleFrom(from))); };
+    const setOverview = (from, center = null) => {
+      if (overviewFrom === from) return;
+      overviewFrom = from;
+      overviewCenter = center;
+      for (const [id, , start, minzoom] of layers) {
+        if (start === 16.4 && minzoom === 16.4) map.setLayerZoomRange(id, visibleFrom(start), 24);
+      }
+      repaint();
+    };
 
     // ── shapes (under the route lines) ──
     // the station's floor area: a faint wash of its colour
@@ -226,14 +262,18 @@
       paint: { 'line-color': ['case', outside, '#a7afb8', LC],
         'line-width': ['interpolate', ['linear'], ['zoom'], 16.4, ['case', outside, 1, 1.4], 18, ['case', outside, 2, 3.2], 20, ['case', outside, 4, 7]] } });
     // platforms: solid in the station colour (as areas, or a wide line where OSM draws one)
-    add({ id: 'jrm-sd-platform', type: 'fill', minzoom: 16.4, filter: ['all', kind('platform'), AREA], fade: { 'fill-opacity': 0.85 },
-      paint: { 'fill-color': LC } });
+    add({ id: 'jrm-sd-platform-estimated', type: 'fill', minzoom: 16.4,
+      filter: ['all', kind('platform'), AREA, ['==', ['get', 'n02'], true]],
+      paint: { 'fill-color': LC, 'fill-opacity': 1 } });
+    const mapped = ['!=', ['get', 'n02'], true];
+    add({ id: 'jrm-sd-platform', type: 'fill', minzoom: 16.4, filter: ['all', kind('platform'), AREA, mapped],
+      paint: { 'fill-color': LC, 'fill-opacity': 1 } });
     // (a thin white edge keeps side-by-side platforms apart: 新宿 has a dozen)
-    add({ id: 'jrm-sd-platform-edge', type: 'line', minzoom: 16.4, filter: ['all', kind('platform'), AREA], fade: { 'line-opacity': 0.9 },
-      paint: { 'line-color': '#ffffff', 'line-width': W(0.5, 1, 1.6) } });
-    add({ id: 'jrm-sd-platform-line', type: 'line', minzoom: 16.4, filter: ['all', kind('platform'), geom('LineString')], fade: { 'line-opacity': 0.85 },
+    add({ id: 'jrm-sd-platform-edge', type: 'line', minzoom: 16.4, filter: ['all', kind('platform'), AREA, mapped],
+      paint: { 'line-color': '#ffffff', 'line-opacity': 1, 'line-width': W(0.5, 1, 1.6) } });
+    add({ id: 'jrm-sd-platform-line', type: 'line', minzoom: 16.4, filter: ['all', kind('platform'), geom('LineString')],
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
-      paint: { 'line-color': LC, 'line-width': W(3, 8, 22) } });
+      paint: { 'line-color': LC, 'line-opacity': 1, 'line-width': W(3, 8, 22) } });
     // lift shafts: grey like the facility icons
     add({ id: 'jrm-sd-lift', type: 'fill', minzoom: 17.5, filter: ['all', kind('elevator'), AREA], fade: { 'fill-opacity': 0.9 },
       paint: { 'fill-color': '#8b939b' } });
@@ -242,9 +282,9 @@
     // (no `top`: on top of everything there is now; the station names come later, above them. An undefined
     // here would fall back to `under` and put the labels under the route lines and the shop icons.)
     const sym = (spec) => add({ ...spec, type: 'symbol' }, top || ON_TOP);
-    // "5;6" → "5·6번선", white on the platform
-    const ref = ['coalesce', ['get', 'ref'], ''], semi = ['index-of', ';', ref];
-    const tracks = ['case', ['>=', semi, 0], ['concat', ['slice', ref, 0, semi], '·', ['slice', ref, ['+', semi, 1]]], ref];
+    const ref = ['coalesce', ['get', 'ref'], ''];
+    const separator = ['max', ['index-of', ';', ref], ['index-of', ':', ref], ['index-of', ',', ref]];
+    const tracks = ['case', ['>=', separator, 0], ['concat', ['slice', ref, 0, separator], '·', ['slice', ref, ['+', separator, 1]]], ref];
     const platName = (placement, g) => sym({ id: `jrm-sd-platform-name-${placement}`, minzoom: 17.6,
       filter: ['all', kind('platform'), g, ['!=', ref, '']], fade: { 'text-opacity': 1 },
       layout: { 'text-field': ['concat', tracks, '번선'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 17.6, 10, 19, 12.5],
@@ -258,12 +298,15 @@
       paint: {} });
     // the lines of each station: one badge per line where its platforms are (kind "line", baked into the
     // data: `line` = the app's line index or "jr:<company>", `lc` = the colour the platforms have)
-    // (from z16.4 with the shapes; the disc on the platform, the name under it; a tag of no symbol centred)
-    sym({ id: 'jrm-sd-line', minzoom: 16.4, filter: ['all', kind('line'), geom('Point')], fade: { 'icon-opacity': 1 },
-      layout: { 'icon-image': ['concat', 'jrm-sd-l:', ['get', 'line'], '|', ['coalesce', ['get', 'lc'], '']],
-        'icon-anchor': 'top', 'icon-offset': [0, -(BADGE_PAD + BADGE_D / 2)],
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 16.4, 0.88, 18.5, 1.08], 'icon-padding': 2 },
-      paint: {} });
+    // The mark and its name are centered together on the platform.
+    sym({ id: 'jrm-sd-line', minzoom: 16.4, filter: ['all', kind('line'), geom('Point')],
+      layout: { 'icon-image': ['coalesce', ['get', 'badge'], ['concat', 'jrm-sd-l:', ['get', 'line'], '|',
+        ['coalesce', ['get', 'lc'], ''], '|', ['to-string', ['coalesce', ['get', 'st'], '']]]],
+        'icon-anchor': 'center',
+        'icon-overlap': 'never',
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 15.5, 0.55, 16, 0.65, 16.4, 0.88, 18.5, 1.08], 'icon-padding': 2,
+        'symbol-sort-key': ['coalesce', ['get', 'priority'], 0] },
+      paint: { 'icon-opacity': 1 } });
     // exits: always drawn (overlapping other labels) from z16.8, the same yellow disc: with their number,
     // else the direction their name says (JR's: 東口 → 동), else empty (only those joined to the station)
     const hasRef = ['!=', ['coalesce', ['get', 'ref'], ''], ''];
@@ -276,85 +319,100 @@
         'icon-allow-overlap': true, 'symbol-sort-key': ['length', exitKey] },
       paint: {} });
     // the line marks: the app's SVG files, each loaded once (an <img> → drawn into the badge's canvas)
-    const marks = new Map(); // url → the image, null (failed) or a promise (loading)
-    function markImage(url, then) {
-      let m = marks.get(url);
-      if (m === undefined) {
+    const marks = new Map(); // url → { image, waiting }, with undefined while loading
+    function markImage(url, id) {
+      let mark = marks.get(url);
+      if (!mark) {
         const img = new Image();
-        m = new Promise((done) => { img.onload = () => { marks.set(url, img); done(); }; img.onerror = () => { marks.set(url, null); done(); }; });
-        marks.set(url, m);
+        mark = { image: undefined, waiting: new Set() };
+        const finish = (image) => {
+          mark.image = image;
+          for (const key of mark.waiting) swap(key);
+          mark.waiting.clear();
+        };
+        img.onload = () => finish(img);
+        img.onerror = () => finish(null);
+        marks.set(url, mark);
         img.src = url;
       }
-      if (m instanceof Promise) { m.then(then); return undefined; }
-      return m;
+      if (mark.image === undefined) mark.waiting.add(id);
+      return mark.image;
     }
-    const BLANK = { width: 1, height: 1, data: new Uint8Array(4) };
     let gone = false;
-    // pending: badges asked before the app had its line data (drawn blank), or before it had the line's
-    // Korean name (drawn without it): drawn again when it has, tried for half a minute
+    // Put a readable fallback on the map while the mark and station translation load.
     const drawn = new Set(), pending = new Map(), givenUp = new Set(); // pending: id → tries
     let retry = null;
     const later2 = () => { if (!retry && pending.size && !gone) retry = setTimeout(() => { retry = null; redrawPending(); later2(); }, 2500); };
-    // a line badge: nothing until the app knows the line and its mark is in, then the badge
+    const grouped = (id) => id.startsWith('jrm-sd-g:');
+    const keysOf = (id) => grouped(id) ? JSON.parse(id.slice(9)) : [id];
+    const badgeInfo = (id) => keysOf(id).map((key) => {
+      const [line, colour, st] = key.slice(9).split('|');
+      return { info: lineInfo?.(line, st), colour };
+    });
+    const distinctMarks = (parts) => [...new Map(parts.map((p) => [p.info?.icon || `${p.info?.sym}|${p.colour}`, p])).values()];
     const lineImage = (id) => {
-      const [line, colour] = id.slice(9).split('|');
-      const info = lineInfo?.(line);
-      if (!info || (info.wait && !givenUp.has(id))) { if (!pending.has(id)) pending.set(id, 0); later2(); if (!info) return BLANK; }
-      else pending.delete(id);
-      if (info.icon) {
-        const img = markImage(info.icon, () => swap(id));
-        if (img === undefined) return BLANK;
-        if (img) return lineBadge(info, colour, img);
+      const parts = badgeInfo(id);
+      if (!givenUp.has(id) && parts.some(({ info }) => !info || info.wait)) {
+        if (!pending.has(id)) pending.set(id, 0);
+        later2();
       }
-      return lineBadge(info, colour);
+      else pending.delete(id);
+      const marks = distinctMarks(parts).map(({ info, colour }) => ({ info, colour, img: info?.icon ? markImage(info.icon, id) : null }));
+      const first = marks[0];
+      return grouped(id) ? groupedBadge(marks, first.info?.name || '')
+        : lineBadge({ ...first.info, sym: first.info?.sym || '•' }, first.colour, first.img);
     };
     // (a new size: remove and add; each makes the map lay its labels out again, so the badges whose marks
     // came in go together, once the map is still)
-    const replace = (id) => { if (gone) return; if (map.hasImage(id)) map.removeImage(id); map.addImage(id, lineImage(id), { pixelRatio: PR }); };
+    const badgeImage = (id) => id.startsWith('jrm-sd-x:') ? exitBadge(id.slice(9)) : lineImage(id);
+    const replace = (id) => {
+      const badge = badgeImage(id);
+      const previous = map.getImage(id)?.data;
+      if (previous?.width === badge.width && previous.height === badge.height) {
+        map.updateImage(id, badge);
+      } else {
+        if (previous) map.removeImage(id);
+        map.addImage(id, badge, { pixelRatio: PR });
+      }
+    };
     const swaps = new Set();
     let swapTimer = null;
     const flushSwaps = () => {
       swapTimer = null;
-      if (gone) return;
-      if (map.isMoving()) { map.once('moveend', flushSwaps); return; }
-      for (const id of swaps) replace(id);
-      swaps.clear();
+      if (gone || map.isMoving()) return;
+      const end = performance.now() + 6;
+      for (const id of swaps) {
+        swaps.delete(id);
+        replace(id);
+        if (performance.now() >= end) break;
+      }
+      queueSwaps(16);
     };
-    const swap = (id) => { swaps.add(id); if (!swapTimer) swapTimer = setTimeout(flushSwaps, 120); };
+    const queueSwaps = (delay = 120) => {
+      if (!gone && swaps.size && swapTimer == null && !map.isMoving()) swapTimer = setTimeout(flushSwaps, delay);
+    };
+    const swap = (id) => { if (gone) return; swaps.add(id); queueSwaps(); };
     const onMissing = (e) => {
       if (!e.id || map.hasImage(e.id)) return;
-      if (e.id.startsWith('jrm-sd-x:')) { map.addImage(e.id, exitBadge(e.id.slice(9)), { pixelRatio: PR }); drawn.add(e.id); }
-      else if (e.id.startsWith('jrm-sd-l:')) { map.addImage(e.id, lineImage(e.id), { pixelRatio: PR }); drawn.add(e.id); }
+      if (e.id.startsWith('jrm-sd-x:') || e.id.startsWith('jrm-sd-l:') || grouped(e.id)) {
+        map.addImage(e.id, badgeImage(e.id), { pixelRatio: PR });
+        drawn.add(e.id);
+      }
     };
     const redrawPending = () => {
-      for (const [id, tries] of [...pending]) {
-        const info = lineInfo?.(id.slice(9).split('|')[0]);
-        if (info && !info.wait) { pending.delete(id); swap(id); }
-        else if (tries >= 12) { pending.delete(id); givenUp.add(id); if (info) swap(id); }
+      if (map.isMoving()) return;
+      for (const [id, tries] of pending) {
+        const available = badgeInfo(id).every(({ info }) => info && !info.wait);
+        if (available) { pending.delete(id); swap(id); }
+        else if (tries >= 12) { pending.delete(id); givenUp.add(id); swap(id); }
         else pending.set(id, tries + 1);
       }
     };
     map.on('styleimagemissing', onMissing);
-    // the exit badges most stations use (the data's 80 commonest texts: 92% of its exits), drawn a few at
-    // a time while the page is idle, so zooming in to the exits draws hardly any
-    const COMMON = ['', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21',
-      'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7',
-      '남', '북', '동', '서', '중앙', '남1', '남2', '북1', '북2', '동1', '동2', '서1', '서2', '1a', '1b', '2a', '2b', '3a', '3b', 'A', 'B', 'C', 'D1', 'D2', 'E1', 'E2', '2-B'];
-    const idle = window.requestIdleCallback || ((f) => setTimeout(() => f({ timeRemaining: () => 8 }), 200));
-    let drawnAhead = 0;
-    const drawAhead = (dl) => {
-      if (gone) return;
-      while (drawnAhead < COMMON.length && dl.timeRemaining() > 2) {
-        const id = `jrm-sd-x:${COMMON[drawnAhead++]}`;
-        if (!map.hasImage(id)) { map.addImage(id, exitBadge(id.slice(9)), { pixelRatio: PR }); drawn.add(id); }
-      }
-      if (drawnAhead < COMMON.length) idle(drawAhead);
-    };
-    document.fonts?.ready.then(() => idle(drawAhead));
     // badges drawn before the page's font came in: again in it
     document.fonts?.load(`700 11px ${FONT}`).then(() => {
       if (gone) return;
-      for (const id of drawn) if (map.hasImage(id)) { map.removeImage(id); map.addImage(id, id.startsWith('jrm-sd-l:') ? lineImage(id) : exitBadge(id.slice(9)), { pixelRatio: PR }); }
+      for (const id of drawn) if (map.hasImage(id)) swap(id);
     }).catch(() => {});
 
     // ── the basemap's own station drawing, which the detail replaces from z17 ──
@@ -366,45 +424,6 @@
     const INSIDE = ['駅', '番線', '階', '改札', '出口', '出入口', 'ホーム', 'のりかえ', '乗換', 'コンコース', '通路'];
     also('highway-name-path', ['!', ['any', ...INSIDE.map((w) => ['in', w, ['coalesce', ['get', 'name'], '']])]]);
     if (map.getLayer('jrm-exits')) map.setLayoutProperty('jrm-exits', 'visibility', 'none');
-
-    // ── floor picker: the floors in view, close in ──
-    const picker = document.createElement('div');
-    picker.className = 'sd-floors'; picker.hidden = true;
-    picker.setAttribute('role', 'group'); picker.setAttribute('aria-label', '층');
-    map.getContainer().append(picker);
-    let floorsKey = '';
-    function floorsInView() {
-      const set = new Set();
-      // (platforms and passages carry every floor there is; the other layers add nothing)
-      for (const f of map.queryRenderedFeatures({ layers: ['jrm-sd-platform', 'jrm-sd-walk'] })) {
-        for (const x of String(f.properties.floors || '').split('|')) if (/^-?\d+$/.test(x)) set.add(Number(x));
-      }
-      return [...set].filter((n) => n >= -6 && n <= 8).sort((a, b) => b - a);
-    }
-    function drawPicker() {
-      const floors = map.getZoom() >= 17 ? floorsInView() : [];
-      if (level != null && !floors.includes(level)) floors.push(level), floors.sort((a, b) => b - a);
-      const key = `${floors.join(',')}|${level}`;
-      picker.hidden = floors.length < 2;
-      if (key === floorsKey) return;
-      floorsKey = key;
-      const btn = (label, value, title) => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.textContent = label; b.title = title;
-        b.setAttribute('aria-pressed', String(level === value));
-        b.addEventListener('click', () => { level = level === value ? null : value; repaint(); floorsKey = ''; drawPicker(); });
-        return b;
-      };
-      picker.replaceChildren(...floors.map((n) => btn(floorName(n), n, `${floorName(n)}만 진하게`)), btn('전체', null, '모든 층'));
-    }
-
-    // the floors once tiles come in (and again as more come), not while the map moves
-    let timer = null;
-    const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { if (!map.isMoving()) drawPicker(); }, 300);
-    };
-    const onData = (e) => { if (e.sourceId === SRC && e.isSourceLoaded) later(); };
 
     // ── data ahead: the groups around the middle of the view, once the map stops close in ──
     let lastAhead = '';
@@ -419,9 +438,14 @@
     // under the station name's logos was dropped)
     const raise = () => { const o = map.getLayersOrder?.(); if (o && o[o.length - 1] !== 'jrm-sd-line' && map.getLayer('jrm-sd-line')) map.moveLayer('jrm-sd-line'); };
     raise();
-    const onMoveEnd = () => { raise(); later(); ahead(); redrawPending(); };
+    const onMoveEnd = () => {
+      if (overviewCenter) {
+        const c = map.getCenter(), z = map.getZoom();
+        if (z >= 16.8 || z < overviewFrom || Math.hypot(c.lng - overviewCenter[0], c.lat - overviewCenter[1]) > 0.01) setOverview(null);
+      }
+      raise(); ahead(); redrawPending(); queueSwaps();
+    };
     map.on('moveend', onMoveEnd);
-    map.on('sourcedata', onData);
 
     // ── a tap on an exit or facility: what OSM says about it ──
     let popup = null;
@@ -430,12 +454,18 @@
       if (!f) return;
       const p = f.properties, floors = String(p.floors || '').split('|').filter((x) => /^-?\d+$/.test(x)).map(Number);
       const lines = [floors.length ? floors.map(floorName).join('·') : '층 정보 없음'];
+      if (p.kind === 'platform') {
+        const names = String(p.lines || '').split('|').filter(Boolean).map((id) => lineInfo?.(id, p.st, true)?.lineName).filter(Boolean);
+        if (names.length) lines.unshift([...new Set(names)].join(' · '));
+        if (p.n02) lines.push('철도 자료를 바탕으로 추정한 승강장 위치');
+      }
       if (p.wheelchair) lines.push(`휠체어 ${({ yes: '가능', no: '불가', limited: '일부 가능', designated: '전용' })[p.wheelchair] || p.wheelchair}`);
       // the title in Korean from the number and kind (OSM's own label is often the Japanese name:
       // "新宿駅A1出入口", "JR中央東口")
       const key = p.ref || (p.kind === 'entrance' && /口/.test(p.label || '') ? p.label : '');
       const num = p.kind === 'entrance' ? String(p.xk || '').replace(/!$/, '') : key ? exitText(key) : '';
-      const title = p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${String(p.xk || '').endsWith('!') ? ' (폐쇄)' : ''}`
+      const title = p.kind === 'platform' ? (p.ref ? `${String(p.ref).replace(/[;:,]/g, '·')}번 승강장` : '승강장')
+        : p.kind === 'entrance' ? `${num ? `${num} ` : ''}출구${String(p.xk || '').endsWith('!') ? ' (폐쇄)' : ''}`
         : `${({ elevator: '엘리베이터', escalator: '에스컬레이터', stairs: '계단', gate: '개찰구' })[p.kind] || '시설'}${num ? ` ${num}` : ''}`;
       const box = document.createElement('div'); box.className = 'sd-pop';
       const b = document.createElement('b'); b.textContent = title;
@@ -444,18 +474,66 @@
       popup?.remove();
       popup = new window.maplibregl.Popup({ closeButton: false, offset: 12, maxWidth: '240px' }).setLngLat(e.lngLat).setDOMContent(box).addTo(map);
     };
-    for (const id of ['jrm-sd-exit', 'jrm-sd-facility']) {
-      map.on('click', id, click);
-      map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
-      map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
-    }
+    const clickable = ['jrm-sd-line', 'jrm-sd-exit', 'jrm-sd-facility', 'jrm-sd-platform', 'jrm-sd-platform-line', 'jrm-sd-platform-estimated'];
+    const canInspect = () => map.getZoom() >= visibleFrom(16.4);
+    const onClick = (e) => {
+      if (!canInspect()) return;
+      const hits = map.queryRenderedFeatures(e.point, { layers: clickable });
+      const feature = clickable.map((id) => hits.find((f) => f.layer.id === id)).find(Boolean);
+      if (feature?.layer.id === 'jrm-sd-line') {
+        popup?.remove();
+        onLine?.(feature.properties, feature.geometry.coordinates);
+      } else if (feature) {
+        click({ features: [feature], lngLat: e.lngLat });
+      }
+    };
+    map.on('click', onClick);
+    let hoverFrame = null, hoverPoint, hovering = false;
+    const cursor = (on) => {
+      if (hovering === on) return;
+      hovering = on;
+      const canvas = map.getCanvas();
+      canvas.style.cursor = on ? 'pointer' : '';
+    };
+    const clearHover = () => {
+      if (hoverFrame != null) cancelAnimationFrame(hoverFrame);
+      hoverFrame = null;
+      cursor(false);
+    };
+    const onHover = (e) => {
+      if (map.isMoving() || !canInspect()) { clearHover(); return; }
+      hoverPoint = e.point;
+      if (hoverFrame != null) return;
+      hoverFrame = requestAnimationFrame(() => {
+        hoverFrame = null;
+        if (!map.isMoving() && canInspect()) cursor(map.queryRenderedFeatures(hoverPoint, { layers: clickable }).length > 0);
+      });
+    };
+    map.on('mousemove', onHover);
+    map.on('mouseout', clearHover);
 
+    let focusRequest = 0, viewIndex;
+    const cancelFocus = (e) => { if (e.originalEvent) focusRequest++; };
+    map.on('movestart', cancelFocus);
     return {
-      focus(st) { onFocus?.(); client.prefetch(st[4], st[3]).catch(() => {}); map.easeTo({ center: [st[4], st[3]], zoom: 18.3, duration: 900 }); },
+      async focus(st, id) {
+        const request = ++focusRequest, center = [st[4], st[3]];
+        onFocus?.();
+        client.prefetch(...center).catch(() => {});
+        viewIndex ||= client.manifest().then((manifest) => manifest.stationViews || {}).catch(() => { viewIndex = null; return {}; });
+        const bounds = (await viewIndex)[id];
+        if (gone || request !== focusRequest) return;
+        const camera = bounds && map.cameraForBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 44, maxZoom: 18.3 });
+        const zoom = camera ? Math.max(15.5, camera.zoom) : 18.3;
+        const destination = camera?.center || center;
+        setOverview(zoom < 16.7 ? zoom - 0.31 : null, Array.isArray(destination) ? destination : [destination.lng, destination.lat]);
+        map.easeTo({ ...camera, center: destination, zoom, duration: 900 });
+      },
       destroy() {
-        clearTimeout(timer); popup?.remove(); picker.remove();
-        gone = true; clearTimeout(retry); clearTimeout(swapTimer);
-        map.off('moveend', onMoveEnd); map.off('sourcedata', onData); map.off('styleimagemissing', onMissing);
+        popup?.remove();
+        gone = true; clearTimeout(retry); clearTimeout(swapTimer); clearHover();
+        map.off('moveend', onMoveEnd); map.off('movestart', cancelFocus); map.off('styleimagemissing', onMissing); map.off('click', onClick);
+        map.off('mousemove', onHover); map.off('mouseout', clearHover);
         client.destroy?.();
       },
     };

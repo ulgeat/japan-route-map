@@ -10,7 +10,7 @@
   const LS_SETTINGS = 'jrm:settings';
   const LS_QUOTA = 'jrm:quota';
   const TRANSIT_KEY = 'tw8';
-  const TRANSIT_GEOMETRY_VERSION = 4;
+  const TRANSIT_GEOMETRY_VERSION = 5;
   const OSAKA_METRO = /Osaka\s*Met(?:ro|or)|大阪市高速電気軌道|大阪メトロ/i;
   const TRACK_MODES = new Set(['TRAM', 'SUBWAY', 'SUBURBAN', 'RAIL', 'HIGHSPEED_RAIL', 'LONG_DISTANCE', 'REGIONAL_RAIL', 'NIGHT_RAIL']);
   const TOHOKU_SHINKANSEN = '東北新幹線';
@@ -160,15 +160,7 @@
     return out;
   }
   function oldTransitGeometry(route) {
-    if (route?.provider !== 'transitous' || route.geometryVersion === TRANSIT_GEOMETRY_VERSION) return false;
-    if (![1, 2, 3].includes(route.geometryVersion)) return true;
-    const needsTohokuRefresh = route.geometryVersion < 3;
-    const options = Array.isArray(route.options) ? route.options : [route];
-    const isAffected = (trip) => trip?.steps?.some((step) =>
-      OSAKA_METRO.test((step?.company || '') + ' ' + (step?.line || ''))
-      || step?.sym === 'JY' || (/^JR/.test(step?.line || '') && /山手線/.test(step.line))
-      || (needsTohokuRefresh && step?.highspeed && isTohokuService(step.line)));
-    return options.some((o) => isAffected(o) || (Array.isArray(o?.times) && o.times.some(isAffected)));
+    return route?.provider === 'transitous' && route.geometryVersion !== TRANSIT_GEOMETRY_VERSION;
   }
 
   function decodePolyline(str, precision = 5) {
@@ -674,18 +666,22 @@
     }
     return best;
   }
-  function shapeAlong(shapes, a, b, accepts, maxOffset = 300, maxGap = 20) {
-    const chains = mergeShapes(shapes, maxGap);
+  function cutTrack(shape, from, to, maxOffset) {
+    if (shape.length < 2) return null;
+    const a = projOnChain(shape, from), b = projOnChain(shape, to);
+    if (a.d > maxOffset || b.d > maxOffset || Math.abs(a.i + a.t - b.i - b.t) < 1e-4) return null;
+    const reversed = a.i + a.t > b.i + b.t;
+    const [start, end] = reversed ? [b, a] : [a, b];
+    const coords = [start.p, ...shape.slice(start.i + 1, end.i + 1), end.p];
+    return { coords: reversed ? coords.reverse() : coords, distance: a.d + b.d };
+  }
+
+  function shapeAlong(shapes, a, b, accepts, maxOffset = 300) {
+    const chains = mergeShapes(shapes);
     // Keep complete branches available when merging near endpoints joins parallel tracks.
-    for (const sh of accepts ? [...shapes, ...chains] : chains) {
-      if (sh.length < 2) continue;
-      const pa = projOnChain(sh, a), pb = projOnChain(sh, b);
-      if (pa.d > maxOffset || pb.d > maxOffset) continue;
-      const u = pa.i + pa.t, v = pb.i + pb.t;
-      if (Math.abs(u - v) < 1e-4) continue;
-      const track = u < v ? [pa.p, ...sh.slice(pa.i + 1, pb.i + 1), pb.p]
-        : [pb.p, ...sh.slice(pb.i + 1, pa.i + 1), pa.p].reverse();
-      if (!accepts || accepts(track)) return track;
+    for (const shape of accepts ? [...shapes, ...chains] : chains) {
+      const cut = cutTrack(shape, a, b, maxOffset);
+      if (cut && (!accepts || accepts(cut.coords))) return cut.coords;
     }
     return null;
   }
@@ -757,6 +753,28 @@
     const pool = metro.length ? metro : jr.length ? jr : shared;
     const close = (L) => (hexDist(L.c, color) < 90 ? 0 : 1);
     return pool.sort((x, y) => close(x) - close(y) || (y.ref ? 1 : 0) - (x.ref ? 1 : 0))[0];
+  }
+
+  const railLineName = (name) => cleanLine(name).normalize('NFKC').replace(OSAKA_METRO, '')
+    .replace(LINE_OPS, '').replace(LINE_OPS, '').replace(SERVICE_TAIL, '').replace(/\s+/g, '');
+
+  function railShapeRequest({ line, company, ref, highspeed, inferred }, stops, names) {
+    if (!stationsData || inferred?.through) return null;
+    const shared = sharedLines(names[0], stops[0], names.at(-1), stops.at(-1));
+    const companyId = companyKey(inferred?.op || company);
+    const name = railLineName(inferred?.n || line);
+    const own = shared.filter((L) => companyKey(L.op) === companyId);
+    const named = (lines) => lines.filter((L) => railLineName(L.n) === name);
+    let candidates = named(own);
+    if (!candidates.length) candidates = named(shared);
+    if (!candidates.length && highspeed && isTohokuService(line)) {
+      candidates = shared.filter((L) => L.n === TOHOKU_SHINKANSEN);
+    }
+    if (!candidates.length && ref) candidates = own.filter((L) => L.ref === ref);
+    // Different operator spellings can describe the same line. Keep its alternative shapes.
+    const identities = new Set(candidates.map((L) => JSON.stringify([companyKey(L.op), railLineName(L.n)])));
+    if (identities.size !== 1) return null;
+    return [candidates.map((L) => stationsData.lines.indexOf(L)), encodePolyline(stops), names];
   }
 
   const SLACK_M = 80; // a stop this much farther on foot still counts as "about as near"
@@ -965,8 +983,8 @@
       let pts = geo.length > 1 && !badShape(geo, stopsLine) ? geo : null;
       const rail = TRACK_MODES.has(l.mode);
       // Some feeds supply the station-to-station line in the geometry field.
-      let approximate = rail && (!pts || (pts.length <= stopsLine.length
-        && pts.every((p) => projOnChain(stopsLine, p).d <= 3)));
+      let approximate = rail && (!pts || pts.length === 2
+        || pts.every((p) => projOnChain(stopsLine, p).d <= 3));
       let snap;
       if (l.mode === 'BUS') {
         const route = (l.routeShortName || l.displayName || '').normalize('NFKC');
@@ -1015,21 +1033,8 @@
           const twinStop = info?.stops.get(fromName);
           if (twinStop && info.routeId) { ttStop = twinStop; ttRoute = info.routeId; ttTrip = null; }
         }
-        const metro = OSAKA_METRO.test(company + ' ' + op + ' ' + line);
-        const yamanote = refSym === 'JY' || inferred?.ref === 'JY' || (/^JR/.test(line) && /山手線/.test(line));
-        const compareTrack = metro || (yamanote && stops.some((stop) => stKey(jaPart(stop.name)) === '東京'));
-        if (stationsData && rail && (compareTrack || approximate || highspeed && isTohokuService(line))) {
-          const lineName = (name) => cleanLine(name).normalize('NFKC').replace(OSAKA_METRO, '').replace(/^JR\s*|\s+/g, '');
-          const shared = numbered ? [] : sharedLines(fromName, stopsLine[0], toName, stopsLine.at(-1));
-          const matches = shared.filter((L) => lineName(L.n) === lineName(line));
-          const byRef = refSym && (compareTrack ? shared : matches)
-            .find((L) => L.ref === refSym && jrCompany(L.op) === jrCompany(company));
-          // Services can run onto other lines. Use the Tohoku track only where both stops share it.
-          const tohoku = highspeed && isTohokuService(line) && shared.find((L) => L.n === TOHOKU_SHINKANSEN);
-          const cand = numbered ? inferred : matches.length === 1 ? matches[0] : tohoku || byRef;
-          const idx = cand && !cand.through ? stationsData.lines.indexOf(cand) : -1;
-          if (idx >= 0) snap = [idx, encodePolyline(stopsLine), compareTrack ? stops.map((stop) => jaPart(stop.name)) : null];
-        }
+        if (rail) snap = railShapeRequest({ line, company: op, ref: refSym, highspeed, inferred },
+          stopsLine, stops.map((stop) => jaPart(stop.name)));
         if (inferred && ttRoute && !ttTrip) {
           // the twin's direction: a named trip of the same line passing both stations, in our order or not
           ttDir = null;
@@ -1407,6 +1412,16 @@
     walk.coords = atStart ? [p, ...walk.coords.slice(i + 1)] : [...walk.coords.slice(0, i + 1), p];
   }
 
+  function bestTrackSlice(shapes, stops, maxOffset, offsets) {
+    let best = null;
+    for (const shape of shapes) {
+      const cut = cutTrack(shape, stops[0], stops.at(-1), maxOffset);
+      if (!cut || (best && cut.distance >= best.distance)) continue;
+      if (trackFollowsStops(cut.coords, stops, maxOffset, offsets)) best = cut;
+    }
+    return best;
+  }
+
   async function resolveRailShapes(options) {
     const pending = options.flatMap(({ paths }) => paths
       .map((path, i) => ({ path, before: paths[i - 1], after: paths[i + 1] }))
@@ -1414,33 +1429,49 @@
     if (!pending.length) return;
     const lines = await loadLineShapes();
     const resolved = new Map(), decoded = new Map();
+    const getTracks = (idx) => {
+      if (!decoded.has(idx)) {
+        const unpack = (paths) => (paths || []).map((p) => decodePolyline(p));
+        const shape = lines[idx];
+        const official = unpack(shape?.n02), osm = unpack(shape?.p);
+        const stationSpans = Object.fromEntries(Object.entries(shape?.n02Stops || {})
+          .map(([name, spans]) => [stKey(name), unpack(spans)]));
+        const exact = mergeShapes(osm, 0);
+        decoded.set(idx, { official: [...official, ...mergeShapes(official, 0)], osm: [...osm, ...exact], exact, stationSpans });
+      }
+      return decoded.get(idx);
+    };
     for (const { path, before, after } of pending) {
-      const [idx, encodedStops, names] = path.snap;
+      const [ids, encodedStops, names] = path.snap;
       const key = JSON.stringify(path.snap);
       if (!resolved.has(key)) {
-        if (!decoded.has(idx)) {
-          const unpack = (paths) => (paths || []).map((p) => decodePolyline(p));
-          const shape = lines[idx];
-          const stationSpans = Object.fromEntries(Object.entries(shape?.n02Stops || {})
-            .map(([name, spans]) => [stKey(name), unpack(spans)]));
-          decoded.set(idx, [unpack(shape?.n02), unpack(shape?.p), stationSpans]);
+        const stops = decodePolyline(encodedStops);
+        let best = null;
+        for (const idx of ids) {
+          const ref = getTracks(idx), line = stationsData.lines[idx];
+          const { points, offsets } = referenceStops(line, ref.stationSpans, names, stops);
+          const tokyoYamanote = line.ref === 'JY' && offsets.includes(6);
+          const n02 = bestTrackSlice(ref.official, points, 375, offsets);
+          const limit = tokyoYamanote ? 275 : 150;
+          let cut = n02 || bestTrackSlice(ref.osm, points, limit, offsets);
+          if (!cut && !tokyoYamanote) {
+            // Only bridge small gaps when there is no connected route through the stops.
+            ref.joined ||= mergeShapes(ref.exact, 20);
+            cut = bestTrackSlice(ref.joined, points, limit, offsets);
+          }
+          if (!cut || (best && cut.distance >= best.distance)) continue;
+          const tolerance = line.n === TOHOKU_SHINKANSEN ? 0 : tokyoYamanote ? 8 : n02 ? 30 : 40;
+          best = { ...cut, tolerance, offsets };
         }
-        const [official, osm, stationSpans] = decoded.get(idx);
-        const line = stationsData.lines[idx];
-        const { points, offsets } = referenceStops(line, stationSpans, names, decodePolyline(encodedStops));
-        // The two Yamanote tracks have exact joins. A gap allowance can merge the parallel loops.
-        const yamanote = names && line?.ref === 'JY';
-        const matches = (shapes, offset, maxGap) => shapeAlong(shapes, points[0], points.at(-1),
-          (track) => trackFollowsStops(track, points, offset, offsets), offset, maxGap);
-        const track = matches(official, 375) || matches(osm, yamanote ? 275 : 150, yamanote ? 0 : 20);
-        resolved.set(key, { track, tolerance: names ? (yamanote ? 8 : 30) : 0, offsets });
+        resolved.set(key, best);
       }
-      const { track, tolerance, offsets } = resolved.get(key);
-      if (track) {
-        if (path.approximate || !tolerance || !geometryNearTrack(path.coords, track, tolerance)) {
-          path.coords = track;
-          if (offsets[0] != null) clipWalkAtTrack(before, track[0], false);
-          if (offsets[offsets.length - 1] != null) clipWalkAtTrack(after, track.at(-1), true);
+      const best = resolved.get(key);
+      if (best) {
+        const { coords, tolerance, offsets } = best;
+        if (path.approximate || !tolerance || !geometryNearTrack(path.coords, coords, tolerance)) {
+          path.coords = coords;
+          if (offsets[0] != null) clipWalkAtTrack(before, coords[0], false);
+          if (offsets.at(-1) != null) clipWalkAtTrack(after, coords.at(-1), true);
         }
         delete path.approximate;
       }

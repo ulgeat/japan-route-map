@@ -4716,15 +4716,17 @@
   }
 
   // Scroll the itinerary panel (only) so el shows. scrollIntoView would also scroll the page, which on
-  // iPhone shifts the whole fixed layout. On a phone sheet that isn't full, the list doesn't scroll.
+  // iPhone shifts the whole fixed layout.
   function revealInPanel(el, center = false) {
     const panel = $('#panel');
-    if (!el || (isPhone() && sheetState !== 'full')) return;
+    const phone = isPhone();
+    if (!el || (phone && !sheetShowsList())) return;
     const r = el.getBoundingClientRect(), pr = panel.getBoundingClientRect();
+    const top = pr.top + (phone ? $('#sheetHandle').offsetHeight : 0);
     let dy = 0;
-    if (center) dy = r.top + r.height / 2 - (pr.top + pr.height / 2);
+    if (center) dy = (r.top + r.bottom - top - pr.bottom) / 2;
     else if (r.bottom > pr.bottom) dy = r.bottom - pr.bottom + 12;
-    else if (r.top < pr.top) dy = r.top - pr.top - 12;
+    else if (r.top < top) dy = r.top - top - 12;
     if (dy) panel.scrollBy({ top: dy, behavior: 'smooth' });
   }
   // undo any page scroll iOS leaves behind (keyboard, focus); the layout is fixed and never scrolls
@@ -6002,8 +6004,7 @@
   //  • four resting heights: handle only, peek (handle + day title), half, full;
   //  • drag anywhere on it (not on text boxes) — it follows the finger, then settles to the nearest
   //    height, or to the next one in the flick direction when released fast;
-  //  • dragging up raises the sheet first; only when full does the list scroll; dragging down from
-  //    the top of the list lowers it again;
+  //  • the list scrolls at half and full height; dragging down at its top also lowers the sheet;
   //  • touching or moving the map can lower the sheet to peek.
   const isPhone = () => window.matchMedia('(max-width: 599px)').matches;
   // map padding under the sheet; with the sheet full there is no room left, so keep a strip of map
@@ -6012,10 +6013,11 @@
   const SHEET_ORDER = ['collapsed', 'peek', 'half', 'full'];
   // heights follow the visible app area (100dvh), which on iOS Safari ends above the bottom toolbar
   const viewH = () => $('.layout')?.clientHeight || window.innerHeight;
-  const sheetPx = (st) => ({ collapsed: 28, peek: 74 }[st] ?? Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
+  const sheetPx = (st) => ({ collapsed: 46, peek: 92 }[st] ?? Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
   let sheetState = 'half';
   try { sheetState = localStorage.getItem('jrm:sheet') || 'half'; } catch { /* storage blocked */ }
   if (!SHEET_ORDER.includes(sheetState)) sheetState = 'half';
+  const sheetShowsList = () => sheetState === 'half' || sheetState === 'full';
 
   function setSheet(st, animate = true) {
     if (!SHEET_ORDER.includes(st)) return;
@@ -6025,12 +6027,12 @@
     panel.classList.toggle('settling', animate);
     panel.style.setProperty('--sheet-h', `${sheetPx(st)}px`);
     panel.dataset.sheet = st;
-    if (st !== 'full') panel.scrollTop = 0;
-    else if (isPhone() && !$('#placeCard')?.hidden) closePlace(); // it would float over the list
+    if (!sheetShowsList()) panel.scrollTop = 0;
+    if (st === 'full' && isPhone() && !$('#placeCard')?.hidden) closePlace(); // it would float over the list
   }
 
   function lowerSheetOnMap() {
-    if (isPhone() && (sheetState === 'half' || sheetState === 'full')) setSheet('peek');
+    if (isPhone() && sheetShowsList()) setSheet('peek');
   }
 
   function bindSheet() {
@@ -6052,8 +6054,8 @@
       if (!drag.active) {
         if (Math.abs(e.touches[0].clientX - drag.x0) > Math.max(9, Math.abs(dy))) { drag = null; return; }
         if (Math.abs(dy) < 6) return;
-        // full sheet: let the list scroll, except a downward drag starting at the top of the list
-        if (!drag.byHandle && sheetState === 'full' && (dy < 0 || panel.scrollTop > 0)) { drag = null; return; }
+        // Let the list scroll, except a downward drag starting at the top of the list.
+        if (!drag.byHandle && sheetShowsList() && (dy < 0 || panel.scrollTop > 0)) { drag = null; return; }
         drag.active = true;
         panel.classList.remove('settling');
       }

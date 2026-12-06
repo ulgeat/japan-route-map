@@ -6013,39 +6013,62 @@
   const SHEET_ORDER = ['collapsed', 'peek', 'half', 'full'];
   // heights follow the visible app area (100dvh), which on iOS Safari ends above the bottom toolbar
   const viewH = () => $('.layout')?.clientHeight || window.innerHeight;
-  const sheetPx = (st) => ({ collapsed: 46, peek: 92 }[st] ?? Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
+  const sheetPx = (st) => ({ collapsed: 28, peek: 74 }[st] ?? Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
   let sheetState = 'half';
   try { sheetState = localStorage.getItem('jrm:sheet') || 'half'; } catch { /* storage blocked */ }
   if (!SHEET_ORDER.includes(sheetState)) sheetState = 'half';
   const sheetShowsList = () => sheetState === 'half' || sheetState === 'full';
+  let sheetMotion = null;
 
   function setSheet(st, animate = true) {
     if (!SHEET_ORDER.includes(st)) return;
+    if (sheetMotion) {
+      for (const animation of sheetMotion) animation.cancel();
+      sheetMotion = null;
+    }
     sheetState = st;
     try { localStorage.setItem('jrm:sheet', st); } catch { /* storage blocked */ }
     const panel = $('#panel');
-    panel.classList.toggle('settling', animate);
-    panel.style.setProperty('--sheet-h', `${sheetPx(st)}px`);
+    panel.parentElement.classList.toggle('sheet-settling', animate);
+    panel.parentElement.style.setProperty('--sheet-h', `${sheetPx(st)}px`);
     panel.dataset.sheet = st;
     if (!sheetShowsList()) panel.scrollTop = 0;
     if (st === 'full' && isPhone() && !$('#placeCard')?.hidden) closePlace(); // it would float over the list
   }
 
   function lowerSheetOnMap() {
-    if (isPhone() && sheetShowsList()) setSheet('peek');
+    if (!isPhone() || !sheetShowsList() || sheetMotion) return;
+    const panel = $('#panel');
+    if (!panel.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setSheet('peek', false);
+      return;
+    }
+    const h = panel.getBoundingClientRect().height;
+    const distance = Math.max(0, h - sheetPx('peek'));
+    if (!distance) { setSheet('peek', false); return; }
+    const layout = panel.parentElement;
+    layout.classList.remove('sheet-settling');
+    layout.style.setProperty('--sheet-h', `${h}px`);
+    // Keep the list's layout stable while the map is moving.
+    const keyframes = [{ transform: 'translateY(0)' }, { transform: `translateY(${distance}px)` }];
+    const timing = { duration: 460, easing: 'cubic-bezier(.28, .12, .26, 1)', fill: 'forwards' };
+    const animations = [panel, $('#sheetHitArea')].map((el) => el.animate(keyframes, timing));
+    sheetMotion = animations;
+    animations[0].onfinish = () => { if (sheetMotion === animations) setSheet('peek', false); };
   }
 
   function bindSheet() {
-    const panel = $('#panel'), handle = $('#sheetHandle');
+    const panel = $('#panel'), handle = $('#sheetHandle'), hitArea = $('#sheetHitArea'), layout = panel.parentElement;
     let drag = null;
     const typing = (el) => el.closest('input, textarea, select, [contenteditable]');
-    panel.addEventListener('touchstart', (e) => {
+    const start = (e) => {
       if (!isPhone() || e.touches.length !== 1 || typing(e.target)) { drag = null; return; }
+      if (sheetMotion) setSheet('peek', false);
       const t = e.touches[0];
       drag = { x0: t.clientX, y0: t.clientY, h0: panel.getBoundingClientRect().height,
-        samples: [[e.timeStamp, t.clientY]], active: false, byHandle: handle.contains(e.target) };
-    }, { passive: true });
-    panel.addEventListener('touchmove', (e) => {
+        samples: [[e.timeStamp, t.clientY]], active: false, byHandle: handle.contains(e.target) || e.currentTarget === hitArea };
+    };
+    const move = (e) => {
       if (!drag) return;
       if (stopDrag?.preview || e.touches.length !== 1) { drag = null; return; }
       const y = e.touches[0].clientY, dy = y - drag.y0;
@@ -6057,12 +6080,12 @@
         // Let the list scroll, except a downward drag starting at the top of the list.
         if (!drag.byHandle && sheetShowsList() && (dy < 0 || panel.scrollTop > 0)) { drag = null; return; }
         drag.active = true;
-        panel.classList.remove('settling');
+        layout.classList.remove('sheet-settling');
       }
       e.preventDefault();
       const h = Math.min(sheetPx('full'), Math.max(sheetPx('collapsed'), drag.h0 - dy));
-      panel.style.setProperty('--sheet-h', `${h}px`);
-    }, { passive: false });
+      layout.style.setProperty('--sheet-h', `${h}px`);
+    };
     const finish = () => {
       if (!drag?.active) { drag = null; return; }
       const [t0, y0] = drag.samples[0], [t1, y1] = drag.samples.at(-1);
@@ -6085,17 +6108,24 @@
       setSheet(target);
     };
     let dragEnd = 0;
-    panel.addEventListener('touchend', finish);
-    panel.addEventListener('touchcancel', () => {
+    const cancel = () => {
       if (drag?.active) setSheet(sheetState);
       drag = null;
-    });
+    };
+    for (const el of [panel, hitArea]) {
+      el.addEventListener('touchstart', start, { passive: true });
+      el.addEventListener('touchmove', move, { passive: false });
+      el.addEventListener('touchend', finish);
+      el.addEventListener('touchcancel', cancel);
+    }
     const stepUp = () => setSheet(sheetState === 'full' ? 'peek' : SHEET_ORDER[SHEET_ORDER.indexOf(sheetState) + 1]);
     // The handle moves up a step when tapped, or returns from full to peek.
-    handle.addEventListener('click', () => {
+    const clickHandle = () => {
       if (!isPhone() || Date.now() - dragEnd < 400) return;
       stepUp();
-    });
+    };
+    handle.addEventListener('click', clickHandle);
+    hitArea.addEventListener('click', clickHandle);
     // keyboard access to the handle: Enter/Space steps up, from full back to peek
     handle.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;

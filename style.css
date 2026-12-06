@@ -663,7 +663,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .map-days::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
 
 /* ═════ phone layout (Google Maps-like): full-screen map, search on top, day chips, bottom sheet ═════ */
-.sheet-handle { display: none; }
+.sheet-handle, .sheet-hit-area { display: none; }
 .menu-btn {
   display: none; place-items: center; flex: none; width: 40px; height: 40px; border: 0; border-radius: 50%;
   background: transparent; color: var(--text-2); cursor: pointer;
@@ -696,12 +696,18 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   .panel:is([data-sheet="half"], [data-sheet="full"]) { overflow-y: auto; }
   .panel[data-sheet="collapsed"] { padding-bottom: 0; }
   .stop-drag-surface { touch-action: pan-y; }
-  .panel.settling { transition: height .32s cubic-bezier(.2, .8, .2, 1); }
+  .layout.sheet-settling .panel { transition: height .32s cubic-bezier(.2, .8, .2, 1); }
   .sheet-handle {
-    display: grid; place-items: center; position: sticky; top: 0; z-index: 2; height: 44px; margin: 0 -16px 2px;
+    display: grid; place-items: center; position: sticky; top: 0; z-index: 2; height: 26px; margin: 0 -16px 2px;
     background: var(--bg); border-radius: 18px 18px 0 0; cursor: grab; touch-action: none;
   }
   .sheet-handle span { width: 40px; height: 5px; border-radius: 3px; background: var(--border-strong); }
+  .sheet-hit-area {
+    display: block; position: absolute; z-index: 6; bottom: var(--sheet-h, 50vh);
+    left: max(0px, calc(50% - 100px)); right: max(0px, calc(50% - 100px)); height: 18px;
+    cursor: grab; touch-action: none; -webkit-touch-callout: none;
+  }
+  .layout.sheet-settling .sheet-hit-area { transition: bottom .32s cubic-bezier(.2, .8, .2, 1); }
   .tabs-row { display: none; }            /* the day chips on the map take over */
   .day-header { margin-bottom: 14px; }
   .day-title { font-size: 20px; margin-bottom: 8px; }

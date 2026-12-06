@@ -2387,6 +2387,19 @@
     }));
   }
 
+  function placeOffset(el) {
+    const card = $('#placeCard');
+    if (card.hidden) return [0, 0];
+    const box = el.getBoundingClientRect(), blocked = card.getBoundingClientRect();
+    const phone = isPhone(), cardRight = blocked.right - box.left;
+    if (!phone && box.width - cardRight >= 100) return [Math.max(0, cardRight) / 2, 0];
+    // Reserve room for the card when the address, lines or photo arrive.
+    const bottom = box.height - (phone ? sheetPx(sheetState) : 0);
+    const cardHeight = Math.max(blocked.height, parseFloat(getComputedStyle(card).maxHeight) || 0);
+    const top = Math.max(0, Math.min(blocked.top - box.top + cardHeight, bottom - 40));
+    return [0, (top + bottom - box.height) / 2];
+  }
+
   class GoogleMapView {
     constructor(el) { this.el = el; this.objs = []; this.fitKey = ''; }
     async init() {
@@ -2460,11 +2473,11 @@
         ? { top: 130 / z, left: 30 / z, right: 30 / z, bottom: sheetPad(this.el) / z }
         : 56);
     }
-    focus(s) { this.map.panTo({ lat: s.lat, lng: s.lng }); if (this.map.getZoom() < 15) this.map.setZoom(15); }
-    // the place card covers the left of the map: shift the view so the place shows to its right
-    clearCard() {
-      const w = this.el.clientWidth;
-      if (w >= 700) this.map.panBy(-Math.min(220, Math.round(w / 4)), 0);
+    focus(s) {
+      const [x, y] = placeOffset(this.el);
+      const scale = parseFloat(getComputedStyle(this.el).zoom) || 1;
+      this.map.moveCamera({ center: { lat: s.lat, lng: s.lng }, zoom: Math.max(15, this.map.getZoom() || 0) });
+      if (x || y) this.map.panBy(-x / scale, -y / scale);
     }
     showTemp(p) {
       this.temp?.();
@@ -3237,10 +3250,8 @@
         animate, maxZoom: 16,
       });
     }
-    focus(st) { this.map.easeTo({ center: [st.lng, st.lat], zoom: Math.max(15, this.map.getZoom()) }); }
-    clearCard() {
-      const w = this.el.clientWidth;
-      if (w >= 700) this.map.panBy([-Math.min(220, Math.round(w / 4)), 0]);
+    focus(st) {
+      this.map.easeTo({ center: [st.lng, st.lat], zoom: Math.max(15, this.map.getZoom()), offset: placeOffset(this.el) });
     }
     showTemp(p) {
       this.temp?.();
@@ -3261,15 +3272,20 @@
     }
     destroy() { this.ro.disconnect(); this.el.replaceChildren(); }
     center() { return null; }
-    focus(s) { this.view = { pts: [[s.lat, s.lng]], zoomM: 1200 }; this.draw(this.model, true); }
-    showTemp(p) { if (p) this.focus(p); }
+    focus(s) { this.view = { pts: [[s.lat, s.lng]], zoomM: 1200 }; if (this.model) this.draw(this.model, true); }
+    showTemp(p) {
+      const previous = this.temp;
+      this.temp = p;
+      if (p) this.focus(p);
+      else if (previous && this.model) this.draw(this.model, true);
+    }
     draw(model, keepView = false) {
       this.model = model;
       if (!keepView && model.fitKey !== this.lastFit) { this.lastFit = model.fitKey; this.view = null; }
       const W = this.el.clientWidth, H = this.el.clientHeight;
       const NS = 'http://www.w3.org/2000/svg';
       const mk = (tag, attrs = {}) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
-      if (!model.stops.length || !W || !H) {
+      if ((!model.stops.length && !this.temp) || !W || !H) {
         this.el.replaceChildren(h('div', { class: 'map-empty' }, model.stops.length ? '' : '장소를 추가하면 여기에 경로가 그려집니다.'));
         return;
       }
@@ -3288,7 +3304,8 @@
       const k = Math.cos((cLat * Math.PI) / 180);
       const w = Math.max((maxLng - minLng) * k, 0.004), hh = Math.max(maxLat - minLat, 0.004);
       const sc = Math.max(1, Math.min((W - padL - padR) / w, (H - padT - padB) / hh));
-      const cx = padL + (W - padL - padR) / 2, cy = padT + (H - padT - padB) / 2;
+      const [dx, dy] = this.view ? placeOffset(this.el) : [0, 0];
+      const cx = padL + (W - padL - padR) / 2 + dx, cy = padT + (H - padT - padB) / 2 + dy;
       const X = (lng) => cx + (lng - cLng) * k * sc, Y = (lat) => cy - (lat - cLat) * sc;
       const ox = X(minLng), oy = Y(maxLat);
 
@@ -3325,6 +3342,14 @@
         g.addEventListener('click', () => model.onStop(m.idx));
         svg.append(g);
       });
+      if (this.temp) {
+        const { lat, lng, name } = this.temp, x = X(lng), y = Y(lat);
+        const g = mk('g', { 'aria-label': name });
+        const pin = mk('text', { class: 'pin-t', x, y });
+        pin.textContent = '+';
+        g.append(mk('circle', { cx: x, cy: y, r: 13, fill: '#1a73e8', stroke: '#fff', 'stroke-width': 2.5 }), pin);
+        svg.append(g);
+      }
       this.el.replaceChildren(svg);
     }
   }
@@ -3355,6 +3380,7 @@
       showMapNote(msg);
     }
     render();
+    showPlaceOnMap();
   }
   function googleMapFailed(msg) { startFallbackMap(msg); }
 
@@ -3369,6 +3395,7 @@
       mapView = v;
       showMapNote('');
       render();
+      showPlaceOnMap();
     } catch (e) {
       console.warn('Google Maps failed', e);
       startFallbackMap(`${e.message} 아래는 간이 미리보기입니다.`);
@@ -4943,6 +4970,9 @@
     const input = $('#searchInput');
     const q = input.value.trim();
     if (!q) return;
+    const request = ++searchRequest;
+    clearTimeout(suggestTimer);
+    suggestSeq++;
     // "이름 @ 35.71, 139.79" or just "35.71, 139.79"
     const m = q.match(/^(?:(.*?)\s*@\s*)?(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
     if (m) {
@@ -4957,11 +4987,16 @@
       const lineItems = MOCK ? [] : await lineMatches(q);
       let results = [];
       try { results = await searchPlaces(q); } catch (err) { if (!lineItems.length) throw err; console.warn(err); }
+      if (request !== searchRequest || input.value.trim() !== q) return;
       if (!results.length && !lineItems.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
-      setSearchMsg(MOCK ? '목업 장소 목록입니다.' : '');
-      suggestSeq++; // a late suggestion response must not replace these results
-      showList(null, withLines(q, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p) })), lineItems));
+      const items = withLines(q, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p) })), lineItems);
+      lastSearch = { query: q, items };
+      hideResults();
+      setSearchMsg('');
+      input.blur();
+      await items[0].pick();
     } catch (err) {
+      if (request !== searchRequest || input.value.trim() !== q) return;
       console.warn(err);
       setSearchMsg(err.message || String(err), true);
       hideResults();
@@ -4975,6 +5010,7 @@
   const LS_RECENT = 'jrm:recent';
   const RECENT_MAX = 8;
   let suggestSeq = 0, suggestTimer = null, acSession = null;
+  let searchRequest = 0, lastSearch = null;
 
   function recentPlaces() {
     let list = load(LS_RECENT, null);
@@ -5009,7 +5045,14 @@
   function showList(title, items) {
     const ul = $('#searchResults'), input = $('#searchInput');
     if (!items.length) { hideResults(); return; }
-    const choose = (it) => { hideResults(); setSearchMsg(''); input.blur(); it.pick(); };
+    const choose = (it) => {
+      searchRequest++;
+      suggestSeq++;
+      hideResults();
+      setSearchMsg('');
+      input.blur();
+      it.pick();
+    };
     const sib = (el, dir) => { let n = el[dir]; while (n && !n.classList.contains('sr-item')) n = n[dir]; return n; };
     ul.replaceChildren(
       ...(title ? [h('li', { class: 'sr-head', role: 'presentation' }, title)] : []),
@@ -5114,6 +5157,7 @@
 
   // a suggestion carries no coordinates: fetch the place (this ends the autocomplete session), then show it
   async function pickPrediction(pp) {
+    const request = ++searchRequest;
     const token = acSession; acSession = null;
     setSearchMsg('불러오는 중…');
     try {
@@ -5121,11 +5165,13 @@
       const d = await fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(pp.placeId)}?${qs}`, {
         headers: { 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': PLACE_FIELDS },
       }, 'Place Details');
+      if (request !== searchRequest) return;
       setSearchMsg('');
       const p = { name: d.displayName?.text || pp.structuredFormat?.mainText?.text || '', address: d.formattedAddress || '',
         lat: d.location.latitude, lng: d.location.longitude, placeId: d.id || pp.placeId, types: pp.types };
       showPlace(p, null, d);
     } catch (e) {
+      if (request !== searchRequest) return;
       console.warn(e);
       setSearchMsg(e.message || String(e), true);
     }
@@ -5138,6 +5184,7 @@
     setSearchMsg('');
     if (!q) { suggestSeq++; showRecent(); return; }
     if (COORD_RE.test(q)) { suggestSeq++; hideResults(); return; } // coordinates: Enter adds them
+    if (lastSearch?.query === q) { suggestSeq++; showList(null, lastSearch.items); return; }
     if (!MOCK && !S.googleKey) return;
     const seq = ++suggestSeq;
     suggestTimer = setTimeout(async () => {
@@ -5303,13 +5350,18 @@
     placeCardCollapsed = false;
     const cur = placeShown = { p, d: null, loading: true, stopNo, dayNo };
     renderPlaceCard();
-    if (stopNo) { mapView?.showTemp?.(null); mapView?.focus?.(p); } else mapView?.showTemp?.(p);
-    mapView?.clearCard?.();
+    showPlaceOnMap();
     // (no Wikipedia photo for a station: the card is about its lines)
     if (!p.station && !isRailStation(p.types)) wikiPhoto(p).then((w) => { cur.wiki = w; if (placeShown === cur && w) renderPlaceCard(); });
     try { cur.d = prefetched || await placeDetails(p); } catch (e) { console.warn(e); cur.error = e.message; }
     cur.loading = false;
     if (placeShown === cur) renderPlaceCard();
+  }
+  function showPlaceOnMap() {
+    if (!placeShown || !mapView || (mapView instanceof MapLibreView && !mapView.map?.getSource('jrm-paths'))) return;
+    const { p, stopNo } = placeShown;
+    if (stopNo) { mapView.showTemp(null); mapView.focus(p); }
+    else mapView.showTemp(p);
   }
   function closePlace() {
     placeShown = null;
@@ -6217,12 +6269,12 @@
     document.addEventListener('focusout', () => setTimeout(() => { if (isPhone()) resetPageScroll(); }, 50));
     window.visualViewport?.addEventListener('resize', () => { if (isPhone() && !document.activeElement?.matches('input, textarea')) resetPageScroll(); });
     window.addEventListener('scroll', () => { if (isPhone() && !document.activeElement?.matches('input, textarea')) resetPageScroll(); });
-    $('#searchInput').addEventListener('input', onSearchInput);
+    $('#searchInput').addEventListener('input', () => { searchRequest++; onSearchInput(); });
     $('#searchInput').addEventListener('focus', () => {
       if (!$('#searchInput').value.trim()) showRecent(); else if ($('#searchResults').hidden) onSearchInput();
     });
     $('#searchInput').addEventListener('blur', () => setTimeout(() => {
-      if (!document.activeElement?.closest('#searchResults')) { suggestSeq++; hideResults(); }
+      if (!document.activeElement?.closest('#mapSearch')) { suggestSeq++; hideResults(); }
     }, 120));
     $('#searchResults').addEventListener('focusout', (e) => {
       if (!e.relatedTarget?.closest('#mapSearch')) hideResults();

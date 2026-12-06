@@ -2962,6 +2962,8 @@
       this.map = new ml.Map({
         container: this.el, style,
         center: [139.76, 35.68], zoom: 12, attributionControl: { compact: true },
+        // Keep the GPU canvas size stable while the map and mobile sheet animate together.
+        pixelRatio: isPhone() ? Math.min(window.devicePixelRatio || 1, 2) : undefined,
         // Korean / Japanese glyphs drawn by the browser (MapLibre's default): labels appear at once. From the
         // font server instead (v132) there were no main-thread hitches, but every new area waited for
         // ~190 KB glyph ranges before its labels showed, and the user found the slow drawing worse.
@@ -2976,6 +2978,7 @@
       this.map.on('zoomstart', (e) => { if (e.originalEvent) lowerSheetOnMap(); });
       this.map.on('click', (e) => {
         lowerSheetOnMap();
+        if (!highlightRide) return;
         // a click on no station: the day's whole route again (one leg was picked on the route card)
         const stationLayers = ['jrm-station-major', 'jrm-station-label'].filter((id) => this.map.getLayer(id));
         if (!stationLayers.length || !this.map.queryRenderedFeatures(e.point, { layers: stationLayers }).length) clearHighlight();

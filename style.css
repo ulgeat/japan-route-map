@@ -243,12 +243,28 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 .card:hover { border-color: var(--border-strong); }
 .card-top { display: flex; align-items: flex-start; gap: 6px; }
 .stop-name {
-  flex: 1; min-width: 0; font-weight: 650; font-size: 15px; letter-spacing: -0.02em; line-height: 1.35;
+  min-width: 0; font-weight: 650; font-size: 15px; letter-spacing: -0.02em; line-height: 1.35;
   cursor: pointer; word-break: keep-all; overflow-wrap: anywhere; padding: 2px 0 0;
   border: 0; background: transparent; color: inherit; font-family: inherit; text-align: left;
 }
 .stop-name:hover, .stop-name:focus-visible { color: var(--accent); }
-.stop-actions { display: flex; gap: 0; flex: none; opacity: .0; transition: opacity .12s; }
+.card.stop.reorderable { position: relative; }
+.stop-drag-surface {
+  position: absolute; inset: 0; z-index: 0; border-radius: inherit;
+  cursor: grab; touch-action: none; user-select: none; -webkit-touch-callout: none;
+}
+/* Leave the controls above the drag surface so they keep their own touch and focus behavior. */
+.stop.reorderable :is(.stop-name, .stop-actions, .dep, .note) { position: relative; z-index: 1; }
+.stop-drag-surface:active { cursor: grabbing; }
+.stop-dragging .card { opacity: .45; }
+.stop-drag-preview, .stop-drop-line { position: fixed; top: 0; pointer-events: none; }
+.stop-drag-preview {
+  overflow: hidden; z-index: 80; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 9px;
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow); opacity: .92;
+  white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 650;
+}
+.stop-drop-line { z-index: 81; height: 3px; border-radius: 2px; background: var(--accent); }
+.stop-actions { display: flex; gap: 0; flex: none; margin-left: auto; opacity: .0; transition: opacity .12s; }
 .card:hover .stop-actions, .card:focus-within .stop-actions { opacity: 1; }
 @media (hover: none) { .stop-actions { opacity: 1; } }
 .stop-addr { color: var(--muted); font-size: 12px; margin-top: 1px; overflow-wrap: anywhere; padding-right: 6px; }

@@ -3288,6 +3288,7 @@
 
   // ── rendering ────────────────────────────────────────────
   let renderQueued = false;
+  let stopDrag = null;
   function scheduleRender() {
     if (renderQueued) return;
     renderQueued = true;
@@ -3296,6 +3297,10 @@
   }
 
   function render() {
+    if (stopDrag) {
+      stopDrag.needsRender = true;
+      return;
+    }
     const day = activeDay();
     const sched = computeSchedule(day);
 
@@ -3484,11 +3489,8 @@
 
   function stopRow(day, s, i, t) {
     const n = day.stops.length;
-    const move = (d) => () => {
-      const j = i + d;
-      [day.stops[i], day.stops[j]] = [day.stops[j], day.stops[i]];
-      saveState(); render();
-    };
+    const reorderable = !VIEW && n > 1;
+    const move = (d) => () => moveStop(day, s, i + d);
     const del = () => { day.stops.splice(i, 1); saveState(); render(); };
     const last = i === n - 1;
     const depField = !last && h('div', { class: 'stop-fields' },
@@ -3499,12 +3501,13 @@
           onValue: (v) => { s.depTime = v; saveState(); render(); },
         })),
       t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`));
-    return h('li', { class: 'row stop-row' },
+    return h('li', { class: 'row stop-row', 'data-stop-id': s.id },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
         !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
       h('div', { class: 'rail' }, h('span', { class: 'num' }, i + 1)),
-      h('div', { class: 'card stop' },
+      h('div', { class: `card stop${reorderable ? ' reorderable' : ''}` },
+        reorderable && h('span', { class: 'stop-drag-surface', title: '끌어서 일정 순서 바꾸기', 'aria-hidden': 'true' }),
         h('div', { class: 'card-top' },
           h('button', { type: 'button', class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
           h('div', { class: 'stop-actions' },
@@ -4619,10 +4622,138 @@
   }
 
   function addStop(p) {
+    const stop = newStop(p);
+    activeDay().stops.push(stop);
     rememberRecent(p);
-    activeDay().stops.push(newStop(p));
+    if (isPhone()) setSheet('full', false);
+    else if (S.panelCollapsed) {
+      S.panelCollapsed = false;
+      saveSettings();
+      applyPanel();
+    }
     saveState(); render();
-    requestAnimationFrame(() => { revealInPanel(document.querySelector('#itinerary .stop-row:last-child')); resetPageScroll(); });
+    requestAnimationFrame(() => {
+      const row = document.querySelector(`#itinerary [data-stop-id="${CSS.escape(stop.id)}"]`);
+      revealInPanel(row);
+      resetPageScroll();
+    });
+  }
+
+  function addPlaceToItinerary({ p, d }) {
+    $('#searchInput').value = '';
+    hideResults();
+    closePlace();
+    addStop({ name: d?.displayName?.text || p.name, address: d?.formattedAddress || p.address,
+      lat: p.lat, lng: p.lng, placeId: p.placeId });
+  }
+
+  function moveStop(day, stop, to) {
+    const { stops } = day;
+    const from = stops.indexOf(stop);
+    if (VIEW || day !== activeDay() || from < 0 || to === from || to < 0 || to >= stops.length) return false;
+    const previous = new Map(stops.map((s, i) => [s, stops[i - 1]]));
+    stops.splice(from, 1);
+    stops.splice(to, 0, stop);
+    // A saved route is tied to its two endpoints.
+    stops.forEach((s, i) => {
+      if (previous.get(s) === stops[i - 1]) return;
+      delete s.routePick;
+      delete s.routeTime;
+    });
+    saveState(); render();
+    return true;
+  }
+
+  function bindStopDrag() {
+    const list = $('#itinerary'), panel = $('#panel'), sheetHandle = $('#sheetHandle');
+
+    function updateDrag(drag, scroll = true) {
+      const bounds = panel.getBoundingClientRect();
+      const top = bounds.top + (isPhone() ? sheetHandle.offsetHeight : 0);
+      const { x, y } = drag;
+      drag.preview.style.transform = `translateY(${y - 18}px)`;
+      drag.to = null;
+      drag.line.hidden = true;
+      if (x < bounds.left || x > bounds.right || y < top || y > bounds.bottom) return;
+
+      const edge = 44;
+      const delta = Math.min(0, y - top - edge) + Math.max(0, y - bounds.bottom + edge);
+      const before = panel.scrollTop;
+      if (scroll && delta) panel.scrollTop += delta * .35;
+
+      // The route details between two cards belong to the same insertion point.
+      const cards = drag.targets.map((card) => card.getBoundingClientRect());
+      const next = cards.findIndex((r) => y < (r.top + r.bottom) / 2);
+      drag.to = next < 0 ? cards.length : next;
+      if (drag.to !== drag.from) {
+        const lineOffset = 7.5;
+        const lineY = next < 0 ? cards.at(-1).bottom + lineOffset : cards[next].top - lineOffset;
+        const visibleY = Math.max(top + 2, Math.min(lineY, bounds.bottom - 3));
+        drag.line.style.transform = `translateY(calc(${visibleY}px - 50%))`;
+        drag.line.hidden = false;
+      }
+      if (panel.scrollTop !== before) queueDrag(drag);
+    }
+
+    function queueDrag(drag) {
+      if (drag.frame) return;
+      drag.frame = requestAnimationFrame(() => {
+        drag.frame = 0;
+        updateDrag(drag);
+      });
+    }
+
+    function finish(event, drop = false) {
+      const drag = stopDrag;
+      if (!drag || (event?.pointerId != null && event.pointerId !== drag.pointerId)) return;
+      if (drop && drag.preview) {
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+        updateDrag(drag, false);
+      }
+      stopDrag = null;
+      cancelAnimationFrame(drag.frame);
+      drag.row.classList.remove('stop-dragging');
+      drag.preview?.remove();
+      drag.line?.remove();
+      if (list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
+      const moved = drop && drag.to != null && moveStop(drag.day, drag.stop, drag.to);
+      if (!moved && drag.needsRender) render();
+    }
+
+    list.addEventListener('pointerdown', (e) => {
+      if (!e.target.matches('.stop-drag-surface') || VIEW || stopDrag || !e.isPrimary || e.button !== 0) return;
+      const row = e.target.closest('.stop-row'), day = activeDay();
+      const from = day.stops.findIndex((s) => s.id === row.dataset.stopId);
+      if (from < 0 || day.stops.length < 2) return;
+      list.setPointerCapture(e.pointerId);
+      stopDrag = { pointerId: e.pointerId, row, day, from, stop: day.stops[from], startY: e.clientY, frame: 0 };
+      e.preventDefault();
+    });
+    list.addEventListener('pointermove', (e) => {
+      const drag = stopDrag;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      if (!drag.preview) {
+        if (Math.abs(drag.y - drag.startY) < 6) return;
+        if (isPhone() && sheetState !== 'full') setSheet('full', false);
+        const { left, width } = $('.card.stop', drag.row).getBoundingClientRect();
+        drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((card) => !drag.row.contains(card));
+        const style = `left:${left}px;width:${width}px`;
+        drag.preview = h('div', { class: 'stop-drag-preview', style, 'aria-hidden': 'true' }, drag.stop.name);
+        drag.line = h('div', { class: 'stop-drop-line', style, 'aria-hidden': 'true', hidden: true });
+        drag.row.classList.add('stop-dragging');
+        document.body.append(drag.preview, drag.line);
+      }
+      queueDrag(drag);
+    });
+    list.addEventListener('pointerup', (e) => finish(e, true));
+    list.addEventListener('pointercancel', (e) => finish(e));
+    list.addEventListener('lostpointercapture', (e) => finish(e));
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') finish(); });
+    window.addEventListener('resize', () => finish());
+    window.addEventListener('blur', () => finish());
   }
 
   function setSearchMsg(text, err) {
@@ -5556,11 +5687,6 @@
     if (lineShown && stationsData) { lineCard(card); return; }
     if (!placeShown) { card.hidden = true; card.replaceChildren(); return; }
     const { p, d, loading } = placeShown;
-    const add = () => {
-      addStop({ name: d?.displayName?.text || p.name, address: d?.formattedAddress || p.address, lat: p.lat, lng: p.lng, placeId: p.placeId });
-      $('#searchInput').value = '';
-      closePlace();
-    };
     const today = (new Date(Date.now() + JST).getUTCDay() + 6) % 7; // Google lists Monday first
     const hours = d?.regularOpeningHours?.weekdayDescriptions || [];
     const photo = d?.photos?.[0]?.name
@@ -5603,7 +5729,8 @@
         const visits = visitsOf(p);
         return [
           visits.length > 0 && h('div', { class: 'pc-instop' }, `이미 일정에 있음 · ${visits.join(', ')}`),
-          !VIEW && h('button', { type: 'button', class: 'btn primary', onclick: add }, '일정에 추가'),
+          !VIEW && h('button', { type: 'button', class: 'btn primary', id: 'btnAddPlace',
+            onclick: () => addPlaceToItinerary(placeShown) }, '일정에 추가'),
         ];
       })()));
   }
@@ -5738,7 +5865,7 @@
     let drag = null; // { y0, h0, samples: [[t, y]], active }
     const typing = (el) => el.closest('input, textarea, select, [contenteditable]');
     panel.addEventListener('touchstart', (e) => {
-      if (!isPhone() || e.touches.length !== 1 || typing(e.target)) { drag = null; return; }
+      if (!isPhone() || e.touches.length !== 1 || e.target.matches('.stop-drag-surface') || typing(e.target)) { drag = null; return; }
       const y = e.touches[0].clientY;
       drag = { y0: y, h0: panel.getBoundingClientRect().height, samples: [[e.timeStamp, y]], active: false };
     }, { passive: true });
@@ -5843,6 +5970,7 @@
     $('#mockBadge').hidden = !MOCK;
     $('#btnSettings').addEventListener('click', openSettings);
     $('#addDayBtn').addEventListener('click', addDay);
+    bindStopDrag();
     bindSheet();
     bindMenu();
     bindDayMenus();

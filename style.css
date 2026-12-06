@@ -498,6 +498,9 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 /* the Japanese original of a line name sits on its own small line instead of wrapping the title */
 .ride .step-title .ja { display: block; font-size: 11.5px; line-height: 1.35; margin-top: -1px; }
 .ride .step-stations { margin-top: 5px; }
+.through-section { margin-top: 5px; padding-left: 8px; border-left: 3px solid var(--border-strong); }
+.through-section .step-title { border-left: 3px solid var(--section-color); margin-left: -11px; padding-left: 8px; }
+.through-continue { margin: 7px 0 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 
 /* line mark left of the rail, under the departure time */
 .t-ride { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }

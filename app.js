@@ -10,7 +10,7 @@
   const LS_SETTINGS = 'jrm:settings';
   const LS_QUOTA = 'jrm:quota';
   const TRANSIT_KEY = 'tw8';
-  const TRANSIT_GEOMETRY_VERSION = 5;
+  const TRANSIT_GEOMETRY_VERSION = 10;
   const OSAKA_METRO = /Osaka\s*Met(?:ro|or)|大阪市高速電気軌道|大阪メトロ/i;
   const TRACK_MODES = new Set(['TRAM', 'SUBWAY', 'SUBURBAN', 'RAIL', 'HIGHSPEED_RAIL', 'LONG_DISTANCE', 'REGIONAL_RAIL', 'NIGHT_RAIL']);
   const TOHOKU_SHINKANSEN = '東北新幹線';
@@ -160,7 +160,7 @@
     return out;
   }
   function oldTransitGeometry(route) {
-    return route?.provider === 'transitous' && route.geometryVersion !== TRANSIT_GEOMETRY_VERSION;
+    return (route?.provider === 'transitous' || route?.provider === 'odpt') && route.geometryVersion !== TRANSIT_GEOMETRY_VERSION;
   }
 
   function decodePolyline(str, precision = 5) {
@@ -686,6 +686,20 @@
     return null;
   }
 
+  // Some feeds insert a short out-and-back from the rail centerline to a station coordinate.
+  function removeRailSpurs(coords) {
+    const same = (a, b) => b && a[0] === b[0] && a[1] === b[1];
+    const clean = [];
+    for (const point of coords) {
+      const last = clean.at(-1);
+      if (same(point, last)) continue;
+      if (same(point, clean.at(-2)) &&
+          haversine({ lat: point[0], lng: point[1] }, { lat: last[0], lng: last[1] }) <= 60) clean.pop();
+      else clean.push(point);
+    }
+    return clean;
+  }
+
   // A shape that doubles back: far longer than the ride through its stops, or turning around
   function badShape(geo, stopsLine) {
     const len = (pts) => pts.reduce((t, p, i) => (i ? t + haversine({ lat: pts[i - 1][0], lng: pts[i - 1][1] }, { lat: p[0], lng: p[1] }) : 0), 0);
@@ -758,6 +772,7 @@
   const railLineName = (name) => cleanLine(name).normalize('NFKC').replace(OSAKA_METRO, '')
     .replace(LINE_OPS, '').replace(LINE_OPS, '').replace(SERVICE_TAIL, '').replace(/\s+/g, '');
 
+  let railIdentities;
   function railShapeRequest({ line, company, ref, highspeed, inferred }, stops, names) {
     if (!stationsData || inferred?.through) return null;
     const shared = sharedLines(names[0], stops[0], names.at(-1), stops.at(-1));
@@ -771,6 +786,17 @@
       candidates = shared.filter((L) => L.n === TOHOKU_SHINKANSEN);
     }
     if (!candidates.length && ref) candidates = own.filter((L) => L.ref === ref);
+    if (!candidates.length) {
+      // A feed can name a platform or use a different spelling of its station. Use the line's
+      // identity to find its shapes. The slice must still pass every stop in order.
+      railIdentities ||= stationsData.lines.map((L) => ({ L, op: companyKey(L.op), name: railLineName(L.n) }));
+      const ownLines = railIdentities.filter((x) => companyId && x.op === companyId);
+      let matching = ownLines.filter((x) => x.name === name);
+      if (!matching.length && name.length > 2) matching = ownLines.filter((x) => x.name.endsWith(name));
+      if (!matching.length && ref) matching = ownLines.filter((x) => x.L.ref === ref);
+      if (!matching.length && !companyId) matching = railIdentities.filter((x) => x.name === name);
+      candidates = matching.map((x) => x.L);
+    }
     // Different operator spellings can describe the same line. Keep its alternative shapes.
     const identities = new Set(candidates.map((L) => JSON.stringify([companyKey(L.op), railLineName(L.n)])));
     if (identities.size !== 1) return null;
@@ -956,6 +982,43 @@
     }
   }
 
+  function throughSections(stops, line, color) {
+    const names = stops.map((stop) => stKey(jaPart(stop.name)));
+    const oshiage = names.indexOf('押上'), takasago = names.indexOf('京成高砂');
+    const chiba = names.indexOf('千葉'), sakura = names.indexOf('佐倉');
+    let parts, boundaries, reverse;
+    // A single vehicle can have several line IDs in its ordered list of calls.
+    const last = stops.length - 1;
+    const atAirport = (name) => /^(成田空港|空港第2ビル)$/.test(name);
+    if (oshiage > 0 && takasago > 0 && (atAirport(names[0]) || atAirport(names[last]))
+        && stops.some((stop) => stop.stopId?.includes('Toei.Asakusa.'))) {
+      const viaSkyAccess = stops.some((stop) => stop.stopId?.includes('Keisei.NaritaSkyAccess.'));
+      const viaMain = stops.some((stop) => stop.stopId?.includes('Keisei.Main.'));
+      if (!viaSkyAccess && !viaMain) return null;
+      parts = [
+        { name: '도에이 아사쿠사선', color },
+        { name: '게이세이 오시아게선·본선', color: '#28639d' },
+        { name: viaSkyAccess ? '게이세이 나리타 스카이액세스' : '게이세이 본선', color: viaSkyAccess ? '#dc781f' : '#28639d' },
+      ];
+      boundaries = [oshiage, takasago];
+      reverse = takasago < oshiage;
+    } else if (/総武/.test(line) && chiba > 0 && sakura > 0 && names.includes('成田')
+        && (atAirport(names[0]) || atAirport(names[last]))) {
+      parts = ['JR 소부선 쾌속', 'JR 소부본선', 'JR 나리타선'].map((name) => ({ name, color }));
+      boundaries = [chiba, sakura];
+      reverse = sakura < chiba;
+    } else return null;
+    if (reverse) { parts.reverse(); boundaries.reverse(); }
+    const edges = [0, ...boundaries, last];
+    if (edges.some((edge, i) => i && edge <= edges[i - 1])) return null;
+    return parts.map((part, i) => {
+      const first = stops[edges[i]], end = stops[edges[i + 1]];
+      const elapsed = Date.parse(end.arrival) - Date.parse(first.departure);
+      return { ...part, from: names[edges[i]], to: names[edges[i + 1]],
+        min: isFinite(elapsed) && elapsed >= 0 ? Math.round(elapsed / MIN) : null };
+    });
+  }
+
   function normalizeTransitous(it, a, b, depMs) {
     const steps = [], paths = [];
     it.legs.forEach((l) => {
@@ -980,8 +1043,9 @@
       const dest = jaPart(tm ? head.slice(tm[0].length) : head);
       const stops = [l.from, ...(l.intermediateStops || []), l.to];
       const stopsLine = stops.map((stop) => [stop.lat, stop.lon]);
-      let pts = geo.length > 1 && !badShape(geo, stopsLine) ? geo : null;
       const rail = TRACK_MODES.has(l.mode);
+      const candidate = rail ? removeRailSpurs(geo) : geo;
+      let pts = candidate.length > 1 && !badShape(candidate, stopsLine) ? candidate : null;
       // Some feeds supply the station-to-station line in the geometry field.
       let approximate = rail && (!pts || pts.length === 2
         || pts.every((p) => projOnChain(stopsLine, p).d <= 3));
@@ -1051,9 +1115,11 @@
         let trainType = tm ? tm[1] : highspeed ? '新幹線' : '';
         // named limited expresses of the per-trip feed come without a type: say they are 特急
         if (!trainType && perTrip && PAID_TRAINS.test(line)) trainType = '特急';
+        const sections = rail ? throughSections(stops, line, color) : null;
         steps.push({
           kind: 'rail', move: highspeed ? 'superexpress_train' : 'local_train', line, company: op, color, dest,
           trainType, timetable: true, ...(highspeed ? { highspeed: true } : {}),
+          ...(sections && { sections }), ...(l.interlineWithPreviousLeg && { staySeated: true }),
           from: fromName, to: toName, gateway: '', fromCoord: [l.from.lat, l.from.lon], toCoord: [l.to.lat, l.to.lon],
           fromNo, toNo,
           sym: inferred?.ref || null, inferred: numbered,
@@ -1076,8 +1142,9 @@
   // The shapes are the same for every departure, so only the first keeps paths.
   // same lines in the same order (bus: same route number) = one route, whichever station or minute
   // A numbered train is one departure of its service: エアポート147号 and エアポート165号 are the same route.
+  const throughKey = (step) => step.sections?.map((part) => part.name).join(' / ') || '';
   const routeKey = (o) => o.steps.filter((x) => x.kind === 'rail')
-    .map((x) => (x.bus ? `bus:${x.route}` : x.highspeed ? `新幹線:${x.from}>${x.to}` : String(x.line || '').replace(/\d+号$/, ''))).join('>');
+    .map((x) => (x.bus ? `bus:${x.route}` : x.highspeed ? `新幹線:${x.from}>${x.to}` : throughKey(x) || String(x.line || '').replace(/\d+号$/, ''))).join('>');
   // Only absurd routes are dropped (over 2.5× the best one and an hour longer); the rest are listed
   // shortest first.
   const tooSlow = (o, fastest) => o.durationMin > fastest * 2.5 && o.durationMin > fastest + 60;
@@ -1117,22 +1184,27 @@
     if (x && typeof x === 'object') { for (const k of Object.keys(x)) x[k] = utcToWall(x[k]); return x; }
     return typeof x === 'string' && ISO_Z.test(x) ? new Date(Date.parse(x) + JST).toISOString() : x;
   }
-  // maxDirectTime=0: keep 1-stop transit rides (혼마치 → 사카이스지혼마치) even when walking is faster; walk-only has its own mode
-  const PLAN_PARAMS = { numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', maxDirectTime: '0' };
+  // Include direct walking while keeping transit options that take longer than walking.
+  const PLAN_PARAMS = { numItineraries: '12', detailedLegs: 'true', detailedTransfers: 'true', directModes: 'WALK', fastestDirectFactor: '10' };
   async function fetchTransitous(a, b, depMs) {
     const plan = (extra = {}, from = a, to = b, dep = depMs) => fetchJson(`${TRANSITOUS}?${new URLSearchParams({
       fromPlace: `${from.lat},${from.lng}`, toPlace: `${to.lat},${to.lng}`, time: new Date(dep - JST).toISOString(), ...PLAN_PARAMS, ...extra,
     })}`, { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' } }, 'Transitous');
     const hasRide = (j) => j.itineraries?.some((it) => it.legs?.some((l) => l.mode !== 'WALK'));
     let [json] = await Promise.all([plan(), loadStations()]);
+    const direct = (json.direct || []).filter((it) => it.legs?.length && it.legs.every((l) => l.mode === 'WALK'))
+      .map((it) => normalizeTransitous(utcToWall(clone(it)), a, b, depMs)).filter(walkOnly);
     // nothing within the default 15-minute walk at either end (교토역 → 기요미즈데라): allow longer walks
-    const LONG_WALKS = { maxPreTransitTime: '2700', maxPostTransitTime: '2700' };
-    if (!hasRide(json)) json = await plan(LONG_WALKS);
+    const LONG_WALKS = { maxPreTransitTime: '2700', maxPostTransitTime: '2700', maxDirectTime: '0' };
+    if (!hasRide(json)) {
+      try { json = await plan(LONG_WALKS); }
+      catch (e) { if (!direct.length) throw e; }
+    }
     // Still nothing: a point Transitous cannot join to its streets (Google's 간사이 국제공항 is inside the
     // terminal; 100 m away it finds the trains). Plan from the nearest station instead and walk the
     // rest in a straight line (OSM foot routing detours there too).
     let movedA = null, movedB = null;
-    if (!hasRide(json)) {
+    if (!hasRide(json) && !direct.length) {
       // one end at a time (the other keeps its real walk), then both
       const sa = nearStation(a), sb = nearStation(b);
       const tries = [[sa, null], [null, sb], [sa, sb]].filter(([x, y]) => (x || y) && x !== y)
@@ -1155,7 +1227,7 @@
       trimBacktrack(it, a, b, depMs);
       const o = normalizeTransitous(it, a, b, depMs);
       // the same trip can come twice from overlapping feeds
-      const sig = o.steps.filter((x) => x.kind === 'rail').map((x) => `${x.line}@${x.dep}`).join('>');
+      const sig = o.steps.filter((x) => x.kind === 'rail').map((x) => `${throughKey(x) || x.line}@${x.dep}`).join('>');
       if (seen.has(sig)) continue;
       seen.add(sig); options.push(o);
     }
@@ -1165,6 +1237,7 @@
       .map((x) => `${x.sym || x.fromNo?.s || x.toNo?.s || x.line}@${x.from}>${x.to}`).join('|');
     const named = new Set(options.filter((o) => !o.steps.some((x) => x.inferred)).map(stationsKey));
     options = options.filter((o) => !o.steps.some((x) => x.inferred) || !named.has(stationsKey(o)));
+    options.push(...direct);
     if (!options.length) return null;
     await resolveRailShapes(options);
     return { provider: 'transitous', geometryVersion: TRANSIT_GEOMETRY_VERSION,
@@ -1173,11 +1246,12 @@
 
   async function fetchTransit(a, b, depMs) {
     if (MOCK && MOCK_FAIL.includes('transit')) throw new Error('목업: 대중교통 조회 실패 (?fail=transit)');
-    let err = null;
+    let err = null, directOnly = null;
     if (S.useTransitous && !MOCK) {
       try {
         const r = await fetchTransitous(a, b, depMs);
-        if (r) return r;
+        if (r?.options.some((o) => !walkOnly(o))) return r;
+        directOnly = r;
       } catch (e) { console.warn('Transitous failed, using the other routers', e); err = e; }
     }
     let base = null;
@@ -1192,10 +1266,11 @@
     const bus = await busOptions(a, b, depMs);
     if (!base) {
       // a failed request says what failed; an answer without routes says why there may be none
+      if (!bus.length && directOnly) return directOnly;
       if (!bus.length) throw err ? new Error(`경로 조회 실패: ${err.message}`) : new Error('대중교통 경로를 찾지 못했습니다. 정류장·역까지 45분 넘게 걸어야 하거나, 이 날짜의 시간표 자료가 없는 구간일 수 있습니다.');
-      base = { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options: [] };
+      base = { provider: 'odpt', geometryVersion: TRANSIT_GEOMETRY_VERSION, requestedDep: fmtLocalIso(depMs), options: [] };
     }
-    base.options = groupByRoute([...base.options, ...bus]);
+    base.options = groupByRoute([...base.options, ...bus, ...(directOnly?.options || [])]);
     base.busChecked = true;
     base.busDep = depMs;
     return base;
@@ -1389,17 +1464,6 @@
     return { points, offsets };
   }
 
-  function geometryNearTrack(geo, track, offset) {
-    const follows = (path, reference) => path.every((point, i) => {
-      if (projOnChain(reference, point).d > offset) return false;
-      if (!i) return true;
-      const previous = path[i - 1];
-      const midpoint = [(point[0] + previous[0]) / 2, (point[1] + previous[1]) / 2];
-      return projOnChain(reference, midpoint).d <= offset;
-    });
-    return follows(geo, track) && follows(track, geo);
-  }
-
   // Keep the usable street portion when the feed's walk went to a different terminal.
   function clipWalkAtTrack(walk, stop, atStart) {
     if (walk?.style !== 'dashed' || walk.coords.length < 2) return;
@@ -1422,29 +1486,37 @@
     return best;
   }
 
+  // Static track shapes and station-to-station cuts can be shared across departure times.
+  const decodedRailTracks = new Map(), resolvedRailCuts = new Map();
+  function keepRailGeometry(entries, key, value, limit) {
+    entries.set(key, value);
+    if (entries.size > limit) entries.delete(entries.keys().next().value);
+  }
+
   async function resolveRailShapes(options) {
     const pending = options.flatMap(({ paths }) => paths
       .map((path, i) => ({ path, before: paths[i - 1], after: paths[i + 1] }))
       .filter(({ path }) => path.snap));
     if (!pending.length) return;
     const lines = await loadLineShapes();
-    const resolved = new Map(), decoded = new Map();
+    if (lines !== lineShapes) return; // retry a failed shape download on the next request
     const getTracks = (idx) => {
-      if (!decoded.has(idx)) {
+      if (!decodedRailTracks.has(idx)) {
         const unpack = (paths) => (paths || []).map((p) => decodePolyline(p));
         const shape = lines[idx];
         const official = unpack(shape?.n02), osm = unpack(shape?.p);
         const stationSpans = Object.fromEntries(Object.entries(shape?.n02Stops || {})
           .map(([name, spans]) => [stKey(name), unpack(spans)]));
         const exact = mergeShapes(osm, 0);
-        decoded.set(idx, { official: [...official, ...mergeShapes(official, 0)], osm: [...osm, ...exact], exact, stationSpans });
+        keepRailGeometry(decodedRailTracks, idx,
+          { official: [...official, ...mergeShapes(official, 0)], osm: [...osm, ...exact], fragments: osm, exact, stationSpans }, 64);
       }
-      return decoded.get(idx);
+      return decodedRailTracks.get(idx);
     };
     for (const { path, before, after } of pending) {
       const [ids, encodedStops, names] = path.snap;
       const key = JSON.stringify(path.snap);
-      if (!resolved.has(key)) {
+      if (!resolvedRailCuts.has(key)) {
         const stops = decodePolyline(encodedStops);
         let best = null;
         for (const idx of ids) {
@@ -1456,23 +1528,23 @@
           let cut = n02 || bestTrackSlice(ref.osm, points, limit, offsets);
           if (!cut && !tokyoYamanote) {
             // Only bridge small gaps when there is no connected route through the stops.
-            ref.joined ||= mergeShapes(ref.exact, 20);
-            cut = bestTrackSlice(ref.joined, points, limit, offsets);
+            ref.joined ||= [...mergeShapes(ref.exact, 20), ...mergeShapes(ref.fragments, 20)];
+            const tracks = [...ref.osm, ...ref.joined];
+            cut = bestTrackSlice(ref.joined, points, limit, offsets)
+              // Station centers at interchanges may lie above another line's platform.
+              || bestTrackSlice(tracks, points, 250, offsets);
           }
           if (!cut || (best && cut.distance >= best.distance)) continue;
-          const tolerance = line.n === TOHOKU_SHINKANSEN ? 0 : tokyoYamanote ? 8 : n02 ? 30 : 40;
-          best = { ...cut, tolerance, offsets };
+          best = cut;
         }
-        resolved.set(key, best);
+        keepRailGeometry(resolvedRailCuts, key, best, 256);
       }
-      const best = resolved.get(key);
+      const best = resolvedRailCuts.get(key);
       if (best) {
-        const { coords, tolerance, offsets } = best;
-        if (path.approximate || !tolerance || !geometryNearTrack(path.coords, coords, tolerance)) {
-          path.coords = coords;
-          if (offsets[0] != null) clipWalkAtTrack(before, coords[0], false);
-          if (offsets.at(-1) != null) clipWalkAtTrack(after, coords.at(-1), true);
-        }
+        const { coords } = best;
+        path.coords = coords;
+        clipWalkAtTrack(before, coords[0], false);
+        clipWalkAtTrack(after, coords.at(-1), true);
         delete path.approximate;
       }
       delete path.snap;
@@ -1487,7 +1559,7 @@
 
   const scheduledTransitPaths = new WeakSet();
   function enhanceTransitPaths(route) {
-    if (VIEW || route.provider !== 'transitous' || scheduledTransitPaths.has(route.paths)) return;
+    if (VIEW || !['transitous', 'odpt'].includes(route.provider) || scheduledTransitPaths.has(route.paths)) return;
     scheduledTransitPaths.add(route.paths);
     setTimeout(async () => {
       const walkJobs = route.paths.map(async (path, i) => {
@@ -1566,6 +1638,7 @@
     }
     journeys = journeys.filter((j) => !bus || j.hasBus);
     if (!journeys.length) return null;
+    await loadStations();
     const toIso = (m) => fmtIsoJst(dayStart + m * MIN);
     const num = (code) => { const m = /^([A-Z]+)-?(\d+)$/.exec(code || ''); return m ? { s: m[1], n: m[2] } : null; };
     const options = journeys.map((j) => {
@@ -1598,9 +1671,12 @@
           prevPoint = [last.lat, last.lng];
           return;
         }
+        const line = ['A', 'I', 'S', 'E'].includes(L.code) ? `都営${L.name}` : L.name;
+        const coords = st.map((x) => [x.lat, x.lng]);
+        const snap = railShapeRequest({ line, company: '東京都交通局', ref: L.code }, coords, st.map((x) => x.name));
         steps.push({
           kind: 'rail', move: 'local_train',
-          line: ['A', 'I', 'S', 'E'].includes(L.code) ? `都営${L.name}` : L.name,
+          line,
           company: '東京都交通局', color: L.color, dest: R.station(leg.dest)?.name || '',
           from: first.name, to: last.name, gateway: '',
           fromCoord: [first.lat, first.lng], toCoord: [last.lat, last.lng],
@@ -1609,7 +1685,7 @@
           // Toei fares are by first boarding → last alighting, so the whole fare sits on the first ride
           fare: i === j.legs.findIndex((x) => x.type === 'ride') ? j.fare?.ic ?? null : null, surcharge: null,
         });
-        paths.push({ coords: st.map((x) => [x.lat, x.lng]), color: L.color, style: 'solid' });
+        paths.push({ coords, color: L.color, style: 'solid', rail: true, approximate: true, ...(snap && { snap }) });
         prevPoint = [last.lat, last.lng];
       });
       return {
@@ -1621,7 +1697,8 @@
     });
     await Promise.all(options.flatMap((o) => o.paths.filter((p) => p.color === COLORS.walk && p.coords.length === 2)
       .map(async (p) => { p.coords = await walkShape(p.coords[0], p.coords[1]); })));
-    return { provider: 'odpt', requestedDep: fmtLocalIso(depMs), options };
+    await resolveRailShapes(options);
+    return { provider: 'odpt', geometryVersion: TRANSIT_GEOMETRY_VERSION, requestedDep: fmtLocalIso(depMs), options };
   }
 
   // Adds NAVITIME's candidates to a leg answered from the Toei timetable (one API call).
@@ -1664,8 +1741,11 @@
   // and the total time, so candidates that share lines but differ in timing stay separately selectable.
   // Trips of one route are grouped, so lines and stations are enough; without the minutes a pick also
   // survives a changed departure time (picks saved with "#minutes" still match).
-  const routeSig = (route) => route.steps.filter((s) => s.kind === 'rail')
-    .map((s) => `${s.highspeed ? '新幹線' : String(s.line || '').replace(/\d+号$/, '')}@${s.from || ''}>${s.to || ''}`).join('|') || 'walk';
+  const routeSig = (route, includeThrough = true) => route.steps.filter((s) => s.kind === 'rail')
+    .map((s) => {
+      const line = (includeThrough && throughKey(s)) || (s.highspeed ? '新幹線' : String(s.line || '').replace(/\d+号$/, ''));
+      return `${line}@${s.from || ''}>${s.to || ''}`;
+    }).join('|') || 'walk';
   // NAVITIME counts from the requested departure, so a route whose first train leaves 10 minutes after
   // you reach the platform reads 10 minutes longer than Google, which shifts the departure instead.
   // startWait = minutes spent waiting for the first train; rideMin = travel time without it.
@@ -1684,6 +1764,7 @@
     return rideMin(r);
   }
   const paidRoute = (r) => r.steps.some(isPaid);
+  const walkOnly = (r) => !!r?.steps.length && r.steps.every((s) => s.kind === 'walk');
   // when to leave so the first train is caught without waiting
   function leaveMs(r, shiftMs) {
     if (!r.dep) return null;
@@ -1695,11 +1776,13 @@
   // Toei/Metro riding, then the shorter ride.
   function defaultOption(options) {
     if (options.length < 2) return 0;
-    const fastest = Math.min(...options.map((o) => arriveMin(o) ?? Infinity));
-    const hasRail = (o) => o.steps.some((x) => x.kind === 'rail');
-    const near = options.map((o, i) => i).filter((i) => (arriveMin(options[i]) ?? Infinity) <= fastest + SUBWAY_SLACK_MIN);
+    const times = options.map((o) => arriveMin(o) ?? Infinity);
+    const fastest = Math.min(...times);
+    const fastestRide = Math.min(...times.filter((_, i) => !walkOnly(options[i])));
+    if (fastest < fastestRide) return times.indexOf(fastest);
+    const near = options.map((o, i) => i).filter((i) => times[i] <= fastest + SUBWAY_SLACK_MIN);
     const key = (o) => [
-      hasRail(o) ? 0 : 1,                          // a walk-only candidate only if nothing else is close
+      walkOnly(o) ? 1 : 0,
       paidRoute(o) ? 1 : 0,                        // no shinkansen / limited-express ticket when a plain train is close
       o.transfers ?? 9,
       S.subwayPref ? -subwayShare(o) : 0,
@@ -1711,7 +1794,7 @@
   function pickOption(options, pickedSig) {
     if (pickedSig) {
       const want = String(pickedSig).replace(/#[^#]*$/, '').replace(/\d+号(?=@)/g, '');
-      const i = options.findIndex((o) => routeSig(o) === want);
+      const i = options.findIndex((o) => routeSig(o) === want || routeSig(o, false) === want);
       if (i >= 0) return { idx: i, manual: true };
     }
     return { idx: defaultOption(options), manual: false };
@@ -2361,7 +2444,7 @@
       pinGroups(model.stops).forEach((m) => this.marker(m, () => model.onStop(m.idx)));
       if (model.fitKey !== this.fitKey) {
         this.fitKey = model.fitKey;
-        this.fit(model.stops.map((s) => [s.lat, s.lng]));
+        this.fit(itineraryFitPoints(model));
       }
     }
     fit(pts) {
@@ -3129,7 +3212,7 @@
       });
       if (model.fitKey !== this.fitKey) {
         this.fitKey = model.fitKey;
-        this.fit(model.stops.map((st) => [st.lat, st.lng]));
+        this.fit(itineraryFitPoints(model));
       }
       // a ride just picked on the route card: bring it into view
       if (model.highlight && model.highlight !== this.hlFit) {
@@ -4136,21 +4219,28 @@
       // so the title, stations and details all start at the same x on the right.
       return legLine('step is-rail', h('div', { class: 't-ride' }, time, lineMark(s)), railPiece('rail', s.color),
         h('div', { class: 'ride' },
-          h('div', { class: 'ride-text' },
-            h('div', { class: 'step-title' }, jk(s.line, 'line', null, 'line-name'),
+         h('div', { class: 'ride-text' },
+           s.staySeated && h('div', { class: 'through-continue' }, '열차에 계속 탑승'),
+           h('div', { class: 'step-title' }, s.sections ? '직통 열차' : jk(s.line, 'line', null, 'line-name'),
               // train type and the timetable button side by side at the right end of the title row
               h('span', { class: 'ride-tags' },
                 s.trainType && !s.flight && h('span', { class: `ttype${/特|快|急|ライナー|新幹線/.test(s.trainType) ? ' fast' : ''}`, title: trainTypeTip(s.trainType) }, trainTypeKo(s.trainType)),
                 rideTimes(leg, s, b, 'button'))),
             // badge + station name stay together so a wrap never separates them
-            h('div', { class: 'step-stations' },
+           s.sections ? s.sections.map((part, i) => [
+             i > 0 && h('div', { class: 'through-continue' }, `${koOf(part.from, 'station') || part.from}에서 열차에 계속 탑승`),
+             h('div', { class: 'through-section' },
+               h('div', { class: 'step-title', style: `--section-color:${part.color}` }, part.name),
+               h('div', { class: 'step-sub' }, [koOf(part.from, 'station') || part.from,
+                 '→', koOf(part.to, 'station') || part.to, part.min == null ? '' : `· ${part.min}분`].filter(Boolean).join(' '))),
+           ]) : h('div', { class: 'step-stations' },
               h('span', { class: 'st' }, stationBadge(s.fromNo, s.color, s), jk(s.from || leg.a.name, 'station', s.fromCoord)),
               // the arrow travels with the arriving station when the line wraps
               h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), stationBadge(s.toNo, s.color, s), jk(s.to || b.name, 'station', s.toCoord))),
             h('div', { class: 'step-sub' },
               meta.join(' · '),
               s.dest && h('span', { class: 'sep' }, ' · '), wayJk(s.dest),
-              s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)),
+               s.company && h('span', { class: 'sep' }, ' · '), companyKo(s.company)),
             s.getoff && h('div', { class: 'getoff', title: `내리는 역에서 출구·환승 통로가 가까운 칸 (${s.getoff})` },
               '내릴 때 편한 위치 ', h('b', null, getoffKo(s.getoff)))),
           rideTimes(leg, s, b, 'panel')));
@@ -4281,14 +4371,15 @@
       // boarding station tells apart candidates on the same line ("아사쿠사 승차" vs "혼조아즈마바시 승차")
       const boardJa = rails[0]?.from ? cleanName(rails[0].from, 'station') : null;
       const board = boardJa ? `${koOf(boardJa, 'station', rails[0].fromCoord) || boardJa} 승차` : null;
+      const through = rails.filter((s) => s.sections).map((s) => s.sections.at(-1).name).join(' / ');
       const meta = [span, o.times?.length > 1 ? `이 경로 ${o.times.length}편` : null, board, rails.length ? (o.transfers ? `환승 ${o.transfers}회` : '환승 없음') : null,
-        walkMin ? `도보 ${walkMin}분` : null, o.fare ? `운임 ${fmtYen(o.fare)}` : null].filter(Boolean);
+        walkMin ? `도보 ${walkMin}분` : null, o.fare ? `운임 ${fmtYen(o.fare)}` : null, through].filter(Boolean);
       const on = i === leg.pick.idx;
       const choose = () => {
         b.routePick = routeSig(o);
         delete b.routeTime;
         openAlts.delete(leg.key);
-        preview = null;
+        refitItinerary();
         saveState(); render();
       };
       const show = () => { preview = { key: leg.key, idx: i }; redrawMap(); };
@@ -4327,11 +4418,12 @@
     const autoLabel = `자동 · ${MODE_LABEL[effectiveMode(leg.a, { ...b, legMode: 'auto' })]}`;
     const modeSelect = h('select', {
       class: 'mode-select', 'aria-label': '이동 수단', 'data-fk': `mode-${b.id}`,
-      onchange: (e) => { b.legMode = e.target.value; saveState(); render(); },
+      onchange: (e) => { b.legMode = e.target.value; refitItinerary(); saveState(); render(); },
     }, ['auto', 'transit', 'walk', 'drive'].map((m) => h('option', { value: m, selected: (b.legMode || 'auto') === m }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
 
     const select = VIEW ? h('span', { class: 'mode-label' }, MODE_LABEL[leg.mode]) : modeSelect;
-    const link = h('a', { href: gmapsLink(leg.a, b, leg.mode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
+    const directWalk = leg.mode === 'transit' && walkOnly(r);
+    const link = h('a', { href: gmapsLink(leg.a, b, directWalk ? 'walk' : leg.mode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
     const transitLink = leg.mode !== 'transit' &&
       h('a', { href: gmapsLink(leg.a, b, 'transit'), target: '_blank', rel: 'noopener' }, '대중교통으로 보기', icon('ext'));
     const lines = [];
@@ -4342,9 +4434,9 @@
       const wait = startWait(r);
       const sum = [h('span', null, h('b', null, fmtDuration(rideMin(r))), navi && (r.steps.some((x) => x.kind === 'rail') && r.steps.filter((x) => x.kind === 'rail').every((x) => x.timetable)
         ? h('span', { class: 'est tt', title: 'NAVITIME 실제 시간표 기준' }, '시간표')
-        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'transitous' && h('span', { class: 'est tt', title: '실제 시간표 (Transitous, 공개 GTFS 데이터). 운임 정보는 없습니다' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
+        : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'transitous' && !directWalk && h('span', { class: 'est tt', title: '실제 시간표 (Transitous, 공개 GTFS 데이터). 운임 정보는 없습니다' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
-      if (leg.mode === 'transit') sum.push(h('span', null, r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
+      if (leg.mode === 'transit') sum.push(h('span', null, directWalk ? '도보 경로' : r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
       const fastest = Math.min(...leg.options.map((o) => arriveMin(o) ?? Infinity));
       if (isFinite(fastest) && arriveMin(r) != null && arriveMin(r) > fastest + SUBWAY_SLACK_MIN) {
@@ -4353,7 +4445,7 @@
           onclick: () => { openAlts.add(leg.key); render(); },
         }, `가장 빨리 가는 경로보다 ${Math.round(arriveMin(r) - fastest)}분 늦게 도착`));
       }
-      if (r.paths.some((p) => p.approximate)) sum.push(h('span', { class: 'est', title: '선로 자료를 확인하지 못한 구간은 역 위치를 이어서 표시합니다.' }, '선로 추정'));
+      if (r.paths.some((p) => p.approximate)) sum.push(h('span', { class: 'est', title: '선로 자료를 확인하지 못한 구간은 회색 점선으로 표시합니다.' }, '선로 추정'));
       if (paidRoute(r)) sum.push(h('span', { class: 'paid', title: '승차권 외에 특급권(신칸센은 신칸센 특급권)이 따로 필요합니다' }, '특급권 필요'));
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
@@ -4365,18 +4457,19 @@
       const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       let ride = 0;
-      r.steps.forEach((s) => {
+      r.steps.forEach((s, stepIndex) => {
         const row = stepLine(leg, s, b);
         // a ride: click to bring out that ride on the map (again, Esc or an empty spot of the map: back).
         // The k-th ride is the route's k-th solid line, as in styleRoute (renderMap's `ride` key).
         if (s.kind === 'rail') {
           const key = rideKey(leg.key, ride++);
-          if (!row) return;
-          row.classList.add('hl-able');
-          if (highlightRide === key) row.classList.add('is-hl');
-          if (s.color) row.style.setProperty('--ride', s.color); // the outline when picked
-          row.title = highlightRide === key ? '다시 누르면 강조 해제' : '이 구간 지도에서 강조';
-          row.addEventListener('click', (e) => { if (!e.target.closest('button, a, select, input, summary')) toggleHighlight(key); });
+          if (row && !r.paths[stepIndex]?.approximate) {
+            row.classList.add('hl-able');
+            if (highlightRide === key) row.classList.add('is-hl');
+            if (s.color) row.style.setProperty('--ride', s.color); // the outline when picked
+            row.title = highlightRide === key ? '다시 누르면 강조 해제' : '이 구간 지도에서 강조';
+            row.addEventListener('click', (e) => { if (!e.target.closest('button, a, select, input, summary')) toggleHighlight(key); });
+          }
         }
         if (row) lines.push(row);
       });
@@ -4467,7 +4560,7 @@
   }
 
   function transitWalkConnections(route, from, to) {
-    if (route.provider !== 'transitous') return route.paths;
+    if (route.provider !== 'transitous' && route.provider !== 'odpt') return route.paths;
     const parts = [];
     const separate = (a, b) => a && b && (Math.abs(a[0] - b[0]) > 0.00002 || Math.abs(a[1] - b[1]) > 0.00002);
     const connector = (a, b) => {
@@ -4491,17 +4584,35 @@
     return parts;
   }
 
+  let mapFitRevision = 0, refitDayId = null;
+  function refitItinerary() {
+    refitDayId = activeDay().id;
+    mapFitRevision++;
+    highlightRide = null;
+    preview = null;
+  }
+
+  function itineraryFitPoints({ stops, paths }) {
+    return [...stops.map((s) => [s.lat, s.lng]), ...paths.flatMap((path) => path.coords)];
+  }
+
   function renderMap(day, sched) {
     lastDrawn = { day, sched };
     if (!mapView) return;
+    if (refitDayId === day.id && !sched.legs.some((leg) => leg.status === 'pending' || leg.status === 'loading')) {
+      refitDayId = null;
+      mapFitRevision++;
+    }
     const paths = [];
     for (const leg of sched.legs) {
       const shown = preview?.key === leg.key ? leg.options[preview.idx] : leg.route;
       if (leg.route) enhanceTransitPaths(leg.route);
       // (ride: which ride a solid line draws, the k-th of the leg, for highlighting one; the cached paths are not touched)
       let k = 0;
-      if (shown) paths.push(...transitWalkConnections(shown, leg.a, leg.b)
-        .map((p) => ({ ...p, ride: p.style === 'solid' ? rideKey(leg.key, k++) : '' })));
+      if (shown) paths.push(...transitWalkConnections(shown, leg.a, leg.b).map((p) => {
+        const ride = p.style === 'solid' ? rideKey(leg.key, k++) : '';
+        return p.approximate ? { ...p, style: 'faint', color: COLORS.fail } : { ...p, ride };
+      }));
       else paths.push({ coords: [[leg.a.lat, leg.a.lng], [leg.b.lat, leg.b.lng]], color: COLORS.fail, style: 'faint' });
     }
     if (highlightRide && !paths.some((p) => p.ride === highlightRide)) highlightRide = null; // another day, or gone
@@ -4509,9 +4620,7 @@
       stops: day.stops,
       paths: oneWalkPerStreet(paths),
       highlight: highlightRide,
-      // Refit only when switching days or when an empty day gets its first stop; adding, moving or
-      // removing stops keeps whatever the user is looking at.
-      fitKey: day.id + (day.stops.length ? '' : ':empty'),
+      fitKey: `${day.id}:${mapFitRevision}`,
       onStop: (i) => {
         const rows = document.querySelectorAll('#itinerary .stop-row');
         revealInPanel(rows[i], true);
@@ -4625,12 +4734,13 @@
     const stop = newStop(p);
     activeDay().stops.push(stop);
     rememberRecent(p);
-    if (isPhone()) setSheet('full', false);
+    if (isPhone()) setSheet('half', false);
     else if (S.panelCollapsed) {
       S.panelCollapsed = false;
       saveSettings();
       applyPanel();
     }
+    refitItinerary();
     saveState(); render();
     requestAnimationFrame(() => {
       const row = document.querySelector(`#itinerary [data-stop-id="${CSS.escape(stop.id)}"]`);
@@ -5361,7 +5471,7 @@
   const LINE_OPS = /^(東日本旅客鉄道|JR東日本|JR|東京地下鉄|東京メトロ|東京都交通局|都営|東武鉄道|東武|京王電鉄|京王|京成電鉄|京成|小田急電鉄|小田急|東急電鉄|東急|西武鉄道|西武|京浜急行電鉄|京急|相模鉄道|相鉄)\s*/;
   // The service type after the name ("京成電鉄 京成本線 通勤", "… 快速") is the same line too: one row,
   // under its shortest name.
-  const SERVICE_TAIL = /\s+(通勤|快速|区間|区快|特急|急行|準急|普通|各停|快特|特|新|準|みやこ路|シャトル)$/;
+  const SERVICE_TAIL = /(?:\s+(?:通勤|快速|区間|区快|特急|急行|準急|普通|各停|快特|特|新|準|みやこ路|シャトル)|各駅(?:停車)?)$/;
   function stationLines(st) {
     const byKey = new Map();
     for (const i of st[5]) {
@@ -5416,7 +5526,7 @@
       lines.length > 0 && h('ul', { class: 'pc-lines' }, lines.map((L) => h('li', { class: 'pc-line-link', role: 'button', tabindex: 0, title: '노선 전체 보기',
         onclick: (e) => { if (!e.target.closest('a')) showLine(stationsData.lines.indexOf(L), placeShown?.p || stationPlace(st)); },
         onkeydown: (e) => { if (e.key === 'Enter') showLine(stationsData.lines.indexOf(L), placeShown?.p || stationPlace(st)); } }, lineBadge(L, st),
-        h('span', { class: 'ln' }, koOf(cleanName(L.n, 'line'), 'line') || L.n),
+        h('span', { class: 'ln' }, koOf(lineTitle(L).replace(SERVICE_TAIL, ''), 'line') || L.n),
         h('span', { class: 'op' }, companyKo(L.op))))),
       lines.length > 0 && h('div', { class: 'pc-sec' }, '역 구내도 (공식 사이트)'),
       lines.length > 0 && h('div', { class: 'pc-yard' }, yardLinks(st, lines)));

@@ -2398,7 +2398,8 @@
         mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
         clickableIcons: false, gestureHandling: 'greedy', disableDefaultUI: isPhone(),
       });
-      this.map.addListener('click', () => { if (isPhone() && sheetState !== 'peek') setSheet('peek'); });
+      this.map.addListener('click', lowerSheetOnMap);
+      this.map.addListener('dragstart', lowerSheetOnMap);
     }
     destroy() { this.clear(); this.el.replaceChildren(); }
     center() { const c = this.map.getCenter(); return c ? { lat: c.lat(), lng: c.lng() } : null; }
@@ -2971,8 +2972,10 @@
       });
       if (params.get('glyphs') !== 'server') drawMapGlyphsInWorker(this.map);
       if (!isPhone()) this.map.addControl(new ml.NavigationControl({ showCompass: false }), 'bottom-right');
+      this.map.on('dragstart', lowerSheetOnMap);
+      this.map.on('zoomstart', (e) => { if (e.originalEvent) lowerSheetOnMap(); });
       this.map.on('click', (e) => {
-        if (isPhone() && sheetState !== 'peek') setSheet('peek');
+        lowerSheetOnMap();
         // a click on no station: the day's whole route again (one leg was picked on the route card)
         const stationLayers = ['jrm-station-major', 'jrm-station-label'].filter((id) => this.map.getLayer(id));
         if (!stationLayers.length || !this.map.queryRenderedFeatures(e.point, { layers: stationLayers }).length) clearHighlight();
@@ -4776,24 +4779,30 @@
 
   function bindStopDrag() {
     const list = $('#itinerary'), panel = $('#panel'), sheetHandle = $('#sheetHandle');
+    const holdMs = 500, touchSlop = 9;
 
     function updateDrag(drag, scroll = true) {
       const bounds = panel.getBoundingClientRect();
       const top = bounds.top + (isPhone() ? sheetHandle.offsetHeight : 0);
       const { x, y } = drag;
-      drag.preview.style.transform = `translateY(${y - 18}px)`;
+      drag.preview.style.transform = drag.touch
+        ? `translate3d(${x - drag.previewWidth / 2}px, ${y - 43}px, 0)`
+        : `translateY(${y - 18}px)`;
       drag.to = null;
       drag.line.hidden = true;
-      if (x < bounds.left || x > bounds.right || y < top || y > bounds.bottom) return;
+      if (drag.touch && !drag.moved) return;
+      if (!drag.touch && (x < bounds.left || x > bounds.right || y < top || y > bounds.bottom)) return;
 
+      // Keep scrolling when the finger leaves either end of the sheet.
+      const cursorY = Math.max(top, Math.min(y, bounds.bottom));
       const edge = 44;
-      const delta = Math.min(0, y - top - edge) + Math.max(0, y - bounds.bottom + edge);
+      const delta = Math.min(0, cursorY - top - edge) + Math.max(0, cursorY - bounds.bottom + edge);
       const before = panel.scrollTop;
       if (scroll && delta) panel.scrollTop += delta * .35;
 
       // The route details between two cards belong to the same insertion point.
       const cards = drag.targets.map((card) => card.getBoundingClientRect());
-      const next = cards.findIndex((r) => y < (r.top + r.bottom) / 2);
+      const next = cards.findIndex((r) => cursorY < (r.top + r.bottom) / 2);
       drag.to = next < 0 ? cards.length : next;
       if (drag.to !== drag.from) {
         const lineOffset = 7.5;
@@ -4816,6 +4825,7 @@
     function finish(event, drop = false) {
       const drag = stopDrag;
       if (!drag || (event?.pointerId != null && event.pointerId !== drag.pointerId)) return;
+      clearTimeout(drag.hold);
       if (drop && drag.preview) {
         drag.x = event.clientX;
         drag.y = event.clientY;
@@ -4826,41 +4836,90 @@
       drag.row.classList.remove('stop-dragging');
       drag.preview?.remove();
       drag.line?.remove();
-      if (list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
+      if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
       const moved = drop && drag.to != null && moveStop(drag.day, drag.stop, drag.to);
       if (!moved && drag.needsRender) render();
     }
 
-    list.addEventListener('pointerdown', (e) => {
-      if (!e.target.matches('.stop-drag-surface') || VIEW || stopDrag || !e.isPrimary || e.button !== 0) return;
-      const row = e.target.closest('.stop-row'), day = activeDay();
+    function begin(target, pointerId, x, y, touch) {
+      if (!target.matches('.stop-drag-surface') || VIEW || stopDrag) return null;
+      const row = target.closest('.stop-row'), day = activeDay();
       const from = day.stops.findIndex((s) => s.id === row.dataset.stopId);
-      if (from < 0 || day.stops.length < 2) return;
+      if (from < 0 || day.stops.length < 2) return null;
+      stopDrag = { pointerId, row, day, from, stop: day.stops[from], touch, startX: x, startY: y, x, y, frame: 0 };
+      return stopDrag;
+    }
+
+    function activate(drag) {
+      if (isPhone() && sheetState !== 'full') setSheet('full', false);
+      const { left, width } = $('.card.stop', drag.row).getBoundingClientRect();
+      drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((card) => !drag.row.contains(card));
+      const style = `left:${left}px;width:${width}px`;
+      drag.previewWidth = drag.touch ? Math.min(width * .68, 180) : width;
+      const previewStyle = drag.touch ? `left:0;width:${drag.previewWidth}px` : style;
+      drag.preview = h('div', { class: 'stop-drag-preview', style: previewStyle, 'aria-hidden': 'true' }, drag.stop.name);
+      drag.line = h('div', { class: 'stop-drop-line', style, 'aria-hidden': 'true', hidden: true });
+      drag.row.classList.add('stop-dragging');
+      document.body.append(drag.preview, drag.line);
+    }
+
+    list.addEventListener('pointerdown', (e) => {
+      if ((e.pointerType === 'touch' && isPhone()) || !e.isPrimary || e.button !== 0) return;
+      if (!begin(e.target, e.pointerId, e.clientX, e.clientY, false)) return;
       list.setPointerCapture(e.pointerId);
-      stopDrag = { pointerId: e.pointerId, row, day, from, stop: day.stops[from], startY: e.clientY, frame: 0 };
       e.preventDefault();
     });
     list.addEventListener('pointermove', (e) => {
       const drag = stopDrag;
-      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (!drag || drag.touch || e.pointerId !== drag.pointerId) return;
       drag.x = e.clientX;
       drag.y = e.clientY;
       if (!drag.preview) {
         if (Math.abs(drag.y - drag.startY) < 6) return;
-        if (isPhone() && sheetState !== 'full') setSheet('full', false);
-        const { left, width } = $('.card.stop', drag.row).getBoundingClientRect();
-        drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((card) => !drag.row.contains(card));
-        const style = `left:${left}px;width:${width}px`;
-        drag.preview = h('div', { class: 'stop-drag-preview', style, 'aria-hidden': 'true' }, drag.stop.name);
-        drag.line = h('div', { class: 'stop-drop-line', style, 'aria-hidden': 'true', hidden: true });
-        drag.row.classList.add('stop-dragging');
-        document.body.append(drag.preview, drag.line);
+        activate(drag);
       }
       queueDrag(drag);
     });
-    list.addEventListener('pointerup', (e) => finish(e, true));
-    list.addEventListener('pointercancel', (e) => finish(e));
-    list.addEventListener('lostpointercapture', (e) => finish(e));
+    list.addEventListener('pointerup', (e) => { if (!stopDrag?.touch) finish(e, true); });
+    list.addEventListener('pointercancel', (e) => { if (!stopDrag?.touch) finish(e); });
+    list.addEventListener('lostpointercapture', (e) => { if (!stopDrag?.touch) finish(e); });
+    list.addEventListener('touchstart', (e) => {
+      if (!isPhone() || e.touches.length !== 1) return;
+      const t = e.touches[0], drag = begin(e.target, t.identifier, t.clientX, t.clientY, true);
+      if (!drag) return;
+      drag.hold = setTimeout(() => {
+        activate(drag);
+        queueDrag(drag);
+      }, holdMs);
+    }, { passive: true });
+    list.addEventListener('touchmove', (e) => {
+      const drag = stopDrag;
+      if (!drag?.touch) return;
+      const t = e.touches[0];
+      if (e.touches.length !== 1 || t.identifier !== drag.pointerId) { finish(); return; }
+      drag.x = t.clientX;
+      drag.y = t.clientY;
+      if (!drag.preview) {
+        // Keep the touched card in the DOM while this swipe moves or scrolls the sheet.
+        if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) > touchSlop) clearTimeout(drag.hold);
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+      drag.moved ||= Math.hypot(drag.x - drag.startX, drag.y - drag.startY) > touchSlop;
+      queueDrag(drag);
+    }, { passive: false });
+    list.addEventListener('touchend', (e) => {
+      const drag = stopDrag;
+      if (!drag?.touch) return;
+      const t = Array.from(e.changedTouches).find((touch) => touch.identifier === drag.pointerId);
+      if (!t) return;
+      if (drag.preview && e.cancelable) e.preventDefault();
+      finish({ clientX: t.clientX, clientY: t.clientY }, true);
+    }, { passive: false });
+    list.addEventListener('touchcancel', () => { if (stopDrag?.touch) finish(); });
+    list.addEventListener('contextmenu', (e) => {
+      if (isPhone() && e.target.matches('.stop-drag-surface')) e.preventDefault();
+    });
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape') finish(); });
     window.addEventListener('resize', () => finish());
     window.addEventListener('blur', () => finish());
@@ -5940,20 +5999,20 @@
   // ── init ─────────────────────────────────────────────────
   // ── phone layout: bottom sheet ───────────────────────────
   // Under 600px the itinerary is a sheet over a full-screen map, behaving like Google Maps' sheet:
-  //  • three resting heights: peek (handle + day title), half, full;
+  //  • four resting heights: handle only, peek (handle + day title), half, full;
   //  • drag anywhere on it (not on text boxes) — it follows the finger, then settles to the nearest
   //    height, or to the next one in the flick direction when released fast;
   //  • dragging up raises the sheet first; only when full does the list scroll; dragging down from
   //    the top of the list lowers it again;
-  //  • tapping the map lowers it to peek.
+  //  • touching or moving the map can lower the sheet to peek.
   const isPhone = () => window.matchMedia('(max-width: 599px)').matches;
   // map padding under the sheet; with the sheet full there is no room left, so keep a strip of map
   // (fitBounds fails when the paddings add up to more than the map)
   const sheetPad = (mapEl) => Math.max(0, Math.min($('#panel').getBoundingClientRect().height + 24, (mapEl?.clientHeight || viewH()) - 130 - 120));
-  const SHEET_ORDER = ['peek', 'half', 'full'];
+  const SHEET_ORDER = ['collapsed', 'peek', 'half', 'full'];
   // heights follow the visible app area (100dvh), which on iOS Safari ends above the bottom toolbar
   const viewH = () => $('.layout')?.clientHeight || window.innerHeight;
-  const sheetPx = (st) => (st === 'peek' ? 74 : Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
+  const sheetPx = (st) => ({ collapsed: 28, peek: 74 }[st] ?? Math.round(viewH() * (st === 'half' ? 0.5 : 0.88)));
   let sheetState = 'half';
   try { sheetState = localStorage.getItem('jrm:sheet') || 'half'; } catch { /* storage blocked */ }
   if (!SHEET_ORDER.includes(sheetState)) sheetState = 'half';
@@ -5970,30 +6029,36 @@
     else if (isPhone() && !$('#placeCard')?.hidden) closePlace(); // it would float over the list
   }
 
+  function lowerSheetOnMap() {
+    if (isPhone() && (sheetState === 'half' || sheetState === 'full')) setSheet('peek');
+  }
+
   function bindSheet() {
-    const panel = $('#panel');
-    let drag = null; // { y0, h0, samples: [[t, y]], active }
+    const panel = $('#panel'), handle = $('#sheetHandle');
+    let drag = null;
     const typing = (el) => el.closest('input, textarea, select, [contenteditable]');
     panel.addEventListener('touchstart', (e) => {
-      if (!isPhone() || e.touches.length !== 1 || e.target.matches('.stop-drag-surface') || typing(e.target)) { drag = null; return; }
-      const y = e.touches[0].clientY;
-      drag = { y0: y, h0: panel.getBoundingClientRect().height, samples: [[e.timeStamp, y]], active: false };
+      if (!isPhone() || e.touches.length !== 1 || typing(e.target)) { drag = null; return; }
+      const t = e.touches[0];
+      drag = { x0: t.clientX, y0: t.clientY, h0: panel.getBoundingClientRect().height,
+        samples: [[e.timeStamp, t.clientY]], active: false, byHandle: handle.contains(e.target) };
     }, { passive: true });
     panel.addEventListener('touchmove', (e) => {
       if (!drag) return;
+      if (stopDrag?.preview || e.touches.length !== 1) { drag = null; return; }
       const y = e.touches[0].clientY, dy = y - drag.y0;
       drag.samples.push([e.timeStamp, y]);
       if (drag.samples.length > 5) drag.samples.shift();
       if (!drag.active) {
+        if (Math.abs(e.touches[0].clientX - drag.x0) > Math.max(9, Math.abs(dy))) { drag = null; return; }
         if (Math.abs(dy) < 6) return;
         // full sheet: let the list scroll, except a downward drag starting at the top of the list
-        if (sheetState === 'full' && (dy < 0 || panel.scrollTop > 0)) { drag = null; return; }
+        if (!drag.byHandle && sheetState === 'full' && (dy < 0 || panel.scrollTop > 0)) { drag = null; return; }
         drag.active = true;
-        drag.y0 = y; drag.h0 = panel.getBoundingClientRect().height;
         panel.classList.remove('settling');
       }
       e.preventDefault();
-      const h = Math.min(sheetPx('full'), Math.max(sheetPx('peek') - 20, drag.h0 - (y - drag.y0)));
+      const h = Math.min(sheetPx('full'), Math.max(sheetPx('collapsed'), drag.h0 - dy));
       panel.style.setProperty('--sheet-h', `${h}px`);
     }, { passive: false });
     const finish = () => {
@@ -6009,6 +6074,9 @@
           : ([...heights].reverse().find(([, px]) => px < h - 8) || heights[0])[0];
       } else {
         target = SHEET_ORDER.reduce((a, b) => (Math.abs(sheetPx(b) - h) < Math.abs(sheetPx(a) - h) ? b : a));
+        const travel = y1 - drag.y0;
+        const adjacent = SHEET_ORDER[SHEET_ORDER.indexOf(sheetState) - Math.sign(travel)];
+        if (target === sheetState && adjacent && Math.abs(travel) >= 52) target = adjacent;
       }
       drag = null;
       dragEnd = Date.now();
@@ -6016,17 +6084,21 @@
     };
     let dragEnd = 0;
     panel.addEventListener('touchend', finish);
-    panel.addEventListener('touchcancel', finish);
-    // tapping or clicking the handle steps up, from full back to peek (not the click a drag ends with)
-    $('#sheetHandle').addEventListener('click', () => {
+    panel.addEventListener('touchcancel', () => {
+      if (drag?.active) setSheet(sheetState);
+      drag = null;
+    });
+    const stepUp = () => setSheet(sheetState === 'full' ? 'peek' : SHEET_ORDER[SHEET_ORDER.indexOf(sheetState) + 1]);
+    // The handle moves up a step when tapped, or returns from full to peek.
+    handle.addEventListener('click', () => {
       if (!isPhone() || Date.now() - dragEnd < 400) return;
-      setSheet(SHEET_ORDER[(SHEET_ORDER.indexOf(sheetState) + 1) % SHEET_ORDER.length]);
+      stepUp();
     });
     // keyboard access to the handle: Enter/Space steps up, from full back to peek
-    $('#sheetHandle').addEventListener('keydown', (e) => {
+    handle.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
-      setSheet(SHEET_ORDER[(SHEET_ORDER.indexOf(sheetState) + 1) % SHEET_ORDER.length]);
+      stepUp();
     });
     window.addEventListener('resize', () => setSheet(sheetState, false));
     setSheet(sheetState, false);

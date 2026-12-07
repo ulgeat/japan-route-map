@@ -638,12 +638,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 /* a place visited more than once: one pill-shaped pin with every visit number */
 .pin.wide { width: auto; min-width: 28px; padding: 0 8px; border-radius: 14px; white-space: nowrap; }
 /* a tagged stop: the tag's mark itself is the pin (white outline, soft shadow), the number on a badge */
-.pin.icon-pin {
-  position: relative; width: 38px; height: 38px; background: none; border: 0; border-radius: 0; box-shadow: none;
-  transition: transform .12s;
-}
-.pin.icon-pin:hover { transform: scale(1.12); }
-#map.ml .pin.icon-pin:hover { transform: scale(1.12); }
+/* (no transition or transform on the pin itself: MapLibre moves markers by their transform, so easing
+   it made the pins trail the map; the hover lift is on the mark inside) */
+/* (and no position: MapLibre makes each marker position:absolute at the map's corner; relative put the
+   pins in a column, each pushed down by the ones before it, off their places) */
+.pin.icon-pin { width: 38px; height: 38px; background: none; border: 0; border-radius: 0; box-shadow: none; }
+.pin.icon-pin:not(.maplibregl-marker) { position: relative; } /* (anywhere else, it holds its mark and badge) */
+.icon-pin .tag-ico, .icon-pin .pin-no { transition: transform .12s; }
+.icon-pin:hover .tag-ico { transform: scale(1.12); }
+.icon-pin:hover .pin-no { transform: translate(2px, 2px); }
 .icon-pin .tag-ico {
   position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
   fill: var(--pin); stroke: #fff; stroke-width: 3px; stroke-linejoin: round; paint-order: stroke;

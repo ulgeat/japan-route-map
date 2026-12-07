@@ -62,6 +62,7 @@
     back: '<path d="m15 18-6-6 6-6"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    tag: '<path d="M3.5 12.3V4.5a1 1 0 0 1 1-1h7.8l8.2 8.2a1 1 0 0 1 0 1.4l-7.4 7.4a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.2"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     bus: '<path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/>', // Material Icons directions_bus (Apache 2.0)
     plane: '<path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>', // Material Icons flight (Apache 2.0)
@@ -230,7 +231,68 @@
     return {
       id: uid('s'), name: p.name, placeId: p.placeId || '', lat: round5(p.lat), lng: round5(p.lng),
       address: p.address || '', stayMin: p.stayMin ?? 60, note: '', legMode: p.legMode || 'walk', // new stops default to walking; change per leg in the card
+      tag: p.tag ?? guessTag(p),
     };
+  }
+
+  // ── place tags: each kind has its own pin colour and mark on the map ──
+  // Icons: Material Icons (Apache 2.0) except the tower and torii, drawn here.
+  const TAGS = [
+    { id: 'sight', label: '명소', color: '#0ca678', icon: '<circle cx="12" cy="12" r="3.2"/><path d="M9 2 7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"/>' },
+    { id: 'view', label: '전망대', color: '#4c6ef5', icon: '<path d="M11 1h2v4h1.2l-.4 3.5h.9L16.6 22h-2.3l-1-6.5h-2.6l-1 6.5H7.4L9.3 8.5h.9L9.8 5H11z"/><rect x="7.5" y="9.5" width="9" height="3" rx="1.5"/>' },
+    { id: 'food', label: '음식점', color: '#f76707', icon: '<path d="M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-9.03C11.34 12.84 13 11.12 13 9V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z"/>' },
+    { id: 'cafe', label: '카페', color: '#8c5a2b', icon: '<path d="M20 3H4v10c0 2.21 1.79 4 4 4h6c2.21 0 4-1.79 4-4v-3h2c1.11 0 2-.9 2-2V5c0-1.11-.89-2-2-2zm0 5h-2V5h2v3zM4 19h16v2H4z"/>' },
+    { id: 'shop', label: '쇼핑', color: '#e64980', icon: '<path d="M19 6h-2c0-2.76-2.24-5-5-5S7 3.24 7 6H5c-1.1 0-1.99.9-1.99 2L3 20c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-7-3c1.66 0 3 1.34 3 3H9c0-1.66 1.34-3 3-3zm0 10c-2.76 0-5-2.24-5-5h2c0 1.66 1.34 3 3 3s3-1.34 3-3h2c0 2.76-2.24 5-5 5z"/>' },
+    { id: 'temple', label: '신사·절', color: '#862e9c', icon: '<path d="M2 3c4 1.4 16 1.4 20 0v3.2c-.9.3-1.9.5-2.9.6V8.5h-2.3V7.1c-3.2.2-6.4.2-9.6 0v1.4H4.9V6.8C3.9 6.7 2.9 6.5 2 6.2z"/><path d="M3.5 10h17v2.2h-1.4V22h-2.4v-9.8H7.3V22H4.9v-9.8H3.5z"/>' },
+    { id: 'park', label: '공원·자연', color: '#5c940d', icon: '<path d="M17 12h2L12 2 5.05 12H7l-3.9 6h6.92v4h3.96v-4H21z"/>' },
+    { id: 'museum', label: '박물관·미술관', color: '#1098ad', icon: '<path d="M4 10v7h3v-7H4zm6 0v7h3v-7h-3zM2 22h19v-3H2v3zm14-12v7h3v-7h-3zm-4.5-9L2 6v2h19V6l-9.5-5z"/>' },
+    { id: 'hotel', label: '숙소', color: '#5f3dc4', icon: '<path d="M7 13c1.66 0 3-1.34 3-3S8.66 7 7 7s-3 1.34-3 3 1.34 3 3 3zm12-6h-8v7H3V5H1v15h2v-3h18v3h2v-9c0-2.21-1.79-4-4-4z"/>' },
+    { id: 'station', label: '역·공항', color: '#343a40', icon: '<path d="M12 2c-4 0-8 .5-8 4v9.5C4 17.43 5.57 19 7.5 19L6 20.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 19c1.93 0 3.5-1.57 3.5-3.5V6c0-3.5-3.58-4-8-4zM7.5 17c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm3.5-7H6V6h5v4zm2 0V6h5v4h-5zm3.5 7c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>' },
+  ];
+  const TAG_BY_ID = Object.fromEntries(TAGS.map((t) => [t.id, t]));
+  // Google place types → tag (the primary type first, then the rest in Google's order)
+  const TYPE_TAGS = [
+    [/^observation_deck$/, 'view'],
+    [/^(cafe|coffee_shop|tea_house|cat_cafe|dog_cafe|dessert_shop|ice_cream_shop|juice_shop|bakery|confectionery|chocolate_shop|donut_shop)$/, 'cafe'],
+    [/restaurant$|^(food|meal_takeaway|meal_delivery|bar|pub|izakaya|food_court|diner|deli|wine_bar|bar_and_grill)$/, 'food'],
+    [/^(shinto_shrine|buddhist_temple|hindu_temple|place_of_worship|church|mosque|synagogue)$/, 'temple'],
+    [/^(museum|art_gallery|art_museum|history_museum|planetarium|cultural_center)$/, 'museum'],
+    [/^(park|national_park|state_park|city_park|garden|botanical_garden|hiking_area|beach|zoo|wildlife_park|nature_preserve|campground)$/, 'park'],
+    [/^(lodging|hotel|motel|hostel|japanese_inn|resort_hotel|guest_house|bed_and_breakfast|inn|budget_japanese_inn|capsule_hotel)$/, 'hotel'],
+    [/station$|^(airport|international_airport|transit_depot|ferry_terminal)$/, 'station'],
+    [/store$|^(shopping_mall|department_store|market|supermarket|outlet_mall|shop)$/, 'shop'],
+    [/^(tourist_attraction|historical_landmark|historical_place|monument|amusement_park|aquarium|theme_park|landmark|castle|cultural_landmark|sculpture|plaza)$/, 'sight'],
+  ];
+  // Names that say the kind outright (stops without Google types: older stops, map points, the demo)
+  const NAME_TAGS = [
+    [/전망대|展望|스카이트리|スカイツリー|타워$|タワー$|tower$/i, 'view'],
+    // (only temples known by name for "…지": 築地 츠키지 is a market)
+    [/신사$|신궁$|神社|神宮|大社|寺$|데라$|(센소|기요미즈|긴카쿠|킨카쿠|도다이|료안|고토쿠|조조|젠코|닌나|도후쿠|난젠)지$/, 'temple'],
+    [/공항$|空港|airport|(역|駅|station)$/i, 'station'],
+    [/공원$|公園|정원$|庭園|교엔$|御苑/, 'park'],
+    [/박물관|미술관|博物館|美術館|museum/i, 'museum'],
+    [/호텔|ホテル|hotel|료칸|旅館|게스트하우스/i, 'hotel'],
+    [/카페|カフェ|cafe|커피|coffee|珈琲|喫茶/i, 'cafe'],
+    [/라멘|ラーメン|스시|寿司|식당|食堂|레스토랑|restaurant|이자카야|居酒屋|야키니쿠|焼肉|우동|うどん|소바|そば|돈카츠|とんかつ/i, 'food'],
+    [/백화점|百貨店|쇼핑|ショッピング|아울렛|アウトレット|시장$|市場|상점가|商店街|돈키호테|ドン・キホーテ/i, 'shop'],
+  ];
+  function guessTag({ types, primaryType, name } = {}) {
+    for (const t of [primaryType, ...(types || [])].filter(Boolean)) {
+      const hit = TYPE_TAGS.find(([re]) => re.test(t));
+      if (hit) return hit[1];
+    }
+    const hit = name && NAME_TAGS.find(([re]) => re.test(name));
+    return hit ? hit[1] : '';
+  }
+  // A stop's tag: the one chosen ('' = none chosen on purpose), or for stops saved before tags, a guess from the name
+  const tagOf = (s) => TAG_BY_ID[s.tag ?? guessTag(s)] || null;
+  function tagIcon(t) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('aria-hidden', 'true');
+    s.setAttribute('class', 'tag-ico');
+    s.innerHTML = t.icon;
+    return s;
   }
   // Coordinates written as strings ("35.68", hand-edited or converted files) become numbers first;
   // anything else that isn't a real coordinate fails the check instead of breaking later.
@@ -2366,8 +2428,13 @@
     return gmapsPromise;
   }
 
-  function pinEl(label) {
-    return h('div', { class: `pin${String(label).length > 2 ? ' wide' : ''}` }, String(label));
+  // A tagged stop's pin takes the tag's colour and carries its mark on a small disc at the corner.
+  // A tagged stop: the pin is the tag's own mark (torii, cup, tree, train…) in the tag's colour with a white
+  // outline, and the visit number on a small badge at its lower right. Untagged: the red numbered circle.
+  function pinEl(label, tag = null) {
+    if (!tag) return h('div', { class: `pin${String(label).length > 2 ? ' wide' : ''}` }, String(label));
+    return h('div', { class: 'pin icon-pin', style: `--pin:${tag.color}` },
+      tagIcon(tag), h('span', { class: 'pin-no' }, String(label)));
   }
 
   // Stops within SAME_PLACE_M of each other are the same place visited more than once: one pin,
@@ -2377,7 +2444,7 @@
     const groups = [];
     stops.forEach((s, i) => {
       const g = groups.find((x) => haversine(x, s) <= SAME_PLACE_M);
-      if (g) { g.nums.push(i + 1); g.names.push(s.name); } else groups.push({ lat: s.lat, lng: s.lng, nums: [i + 1], names: [s.name], idx: i });
+      if (g) { g.nums.push(i + 1); g.names.push(s.name); } else groups.push({ lat: s.lat, lng: s.lng, nums: [i + 1], names: [s.name], idx: i, tag: tagOf(s) });
     });
     return groups.map((g) => ({
       ...g,
@@ -2440,7 +2507,7 @@
     marker(m, onClick) {
       const position = { lat: m.lat, lng: m.lng }, title = m.title;
       if (this.Adv) {
-        const el = pinEl(m.label);
+        const el = pinEl(m.label, m.tag);
         el.addEventListener('click', onClick);
         const hover = attachPinTip(el, m, onClick);
         const mk = new this.Adv({ map: this.map, position, content: el, title: hover ? undefined : title, zIndex: 100 + m.idx });
@@ -3222,7 +3289,7 @@
       })) });
       this.routeStyle();
       pinGroups(model.stops).forEach((m) => {
-        const el = pinEl(m.label);
+        const el = pinEl(m.label, m.tag);
         pinTipStops = model.stops;
         const open = () => model.onStop(m.idx);
         if (!attachPinTip(el, m, open)) el.title = m.title;
@@ -3335,10 +3402,21 @@
         const x = X(m.lng), y = Y(m.lat);
         const half = Math.max(13, 4 + m.label.length * 3.4); // pill grows with "1, 5, 9"
         const lbl = mk('text', { class: 'lbl', x: x + half + 5, y: y + 4 }); lbl.textContent = m.name;
-        const c = mk('rect', { class: 'pin-c', x: x - half, y: y - 13, width: half * 2, height: 26, rx: 13 });
-        const t = mk('text', { class: 'pin-t', x, y }); t.textContent = m.label;
         const title = mk('title'); title.textContent = m.title;
-        g.append(title, lbl, c, t);
+        if (m.tag) {
+          // (as on the full map: the tag's mark, the number on a badge)
+          const mark = mk('g', { class: 'pin-mark', transform: `translate(${x - 15} ${y - 15}) scale(1.25)`, style: `fill:${m.tag.color}` });
+          mark.innerHTML = m.tag.icon;
+          const bw = Math.max(20, 9 + m.label.length * 7);
+          const badge = mk('rect', { class: 'pin-badge', x: x + 15 - bw / 2, y: y + 5, width: bw, height: 20, rx: 10, style: `fill:${m.tag.color}` });
+          const t = mk('text', { class: 'pin-bt', x: x + 15, y: y + 15 }); t.textContent = m.label;
+          lbl.setAttribute('x', x + 22 + bw / 2);
+          g.append(title, lbl, mark, badge, t);
+        } else {
+          const c = mk('rect', { class: 'pin-c', x: x - half, y: y - 13, width: half * 2, height: 26, rx: 13 });
+          const t = mk('text', { class: 'pin-t', x, y }); t.textContent = m.label;
+          g.append(title, lbl, c, t);
+        }
         g.addEventListener('click', () => model.onStop(m.idx));
         svg.append(g);
       });
@@ -3609,6 +3687,7 @@
     const move = (d) => () => moveStop(day, s, i + d);
     const del = () => { day.stops.splice(i, 1); saveState(); render(); };
     const last = i === n - 1;
+    const tag = tagOf(s);
     const depField = !last && h('div', { class: 'stop-fields' },
       h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각. 지우면 자동 계산' : '자동 계산(도착 + 1시간). 시각을 고르면 고정, 지우면 다시 자동' },
         h('span', { class: 'dep-label' }, '출발'),
@@ -3616,26 +3695,71 @@
           value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), fk: `dep-${s.id}`, label: '출발 시각', allowEmpty: true, fixSame: !s.depTime,
           onValue: (v) => { s.depTime = v; saveState(); render(); },
         })),
-      t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`));
+      t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`),
+      !s.address && !tag && !VIEW && tagChip(s, null));
     return h('li', { class: 'row stop-row', 'data-stop-id': s.id },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
         !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
-      h('div', { class: 'rail' }, h('span', { class: 'num' }, i + 1)),
+      h('div', { class: 'rail' }, h('span', { class: 'num', style: tag ? `background:${tag.color}` : null }, i + 1)),
       h('div', { class: `card stop${reorderable ? ' reorderable' : ''}` },
         reorderable && h('span', { class: 'stop-drag-surface', title: '끌어서 일정 순서 바꾸기', 'aria-hidden': 'true' }),
         h('div', { class: 'card-top' },
           h('button', { type: 'button', class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
+          !s.address && !tag && !VIEW && last && tagChip(s, null),
           h('div', { class: 'stop-actions' },
             h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
             h('button', { type: 'button', class: 'icon-btn del', title: '삭제', 'aria-label': '삭제', onclick: del }, icon('x')))),
-        s.address && h('div', { class: 'stop-addr' }, s.address),
+        // (no tag yet: a "태그" button in the empty space at the right end of the address line; with no
+        // address, of the departure line, or for the last stop (no departure) the name line: the card never grows for it)
+        (s.address || tag) && h('div', { class: 'stop-meta' },
+          tag && tagChip(s, tag),
+          s.address && h('div', { class: 'stop-addr' }, s.address),
+          s.address && !tag && !VIEW && tagChip(s, null)),
         depField,
         h('input', {
           class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
           oninput: (e) => { s.note = e.target.value; saveState(); },
         })));
+  }
+
+  // The stop's tag on its card; a button that opens the tag list (a plain label on a view-only link)
+  function tagChip(s, tag) {
+    const body = tag ? [tagIcon(tag), tag.label] : [icon('tag'), '태그'];
+    if (VIEW) return h('span', { class: 'tag-chip', style: `--tag:${tag.color}` }, ...body);
+    return h('button', {
+      type: 'button', class: `tag-chip${tag ? '' : ' empty'}`, style: tag ? `--tag:${tag.color}` : null,
+      title: '태그 바꾸기', 'aria-haspopup': 'menu',
+      onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); tagMenu(s, r.left, r.bottom + 4, e.currentTarget); },
+    }, ...body);
+  }
+  function closeTagMenu() { $('#tagMenu')?.remove(); }
+  function tagMenu(s, x, y, opener) {
+    closeTagMenu();
+    const cur = tagOf(s)?.id || '';
+    const pick = (id) => () => { closeTagMenu(); s.tag = id; saveState(); render(); };
+    const item = (t) => h('button', {
+      type: 'button', role: 'menuitemradio', 'aria-checked': String(cur === t.id), class: `tag-opt${cur === t.id ? ' on' : ''}`,
+      style: `--tag:${t.color}`, onclick: pick(t.id),
+    }, h('span', { class: 'tag-dot' }, tagIcon(t)), t.label);
+    const menu = h('div', { id: 'tagMenu', class: 'tag-menu', role: 'menu', 'aria-label': '태그' },
+      h('div', { class: 'tag-grid' }, ...TAGS.map(item)),
+      h('button', { type: 'button', role: 'menuitemradio', 'aria-checked': String(!cur), class: `tag-none${cur ? '' : ' on'}`, onclick: pick('') }, '태그 없음'));
+    document.body.append(menu);
+    menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${y + menu.offsetHeight > innerHeight - 8 ? Math.max(8, y - menu.offsetHeight - (opener?.offsetHeight || 0) - 8) : y}px`;
+    (menu.querySelector('.on') || menu.querySelector('button')).focus({ preventScroll: true });
+    menu.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); closeTagMenu(); opener?.focus({ preventScroll: true }); }
+    });
+    const away = (e) => {
+      if (e.target.closest?.('#tagMenu')) return;
+      closeTagMenu();
+      window.removeEventListener('pointerdown', away, true);
+    };
+    window.addEventListener('pointerdown', away, true);
+    $('#panel').addEventListener('scroll', closeTagMenu, { once: true });
   }
 
   function gmapsLink(a, b, mode) {
@@ -4788,8 +4912,9 @@
     $('#searchInput').value = '';
     hideResults();
     closePlace();
-    addStop({ name: d?.displayName?.text || p.name, address: d?.formattedAddress || p.address,
-      lat: p.lat, lng: p.lng, placeId: p.placeId });
+    const name = d?.displayName?.text || p.name;
+    addStop({ name, address: d?.formattedAddress || p.address, lat: p.lat, lng: p.lng, placeId: p.placeId,
+      tag: guessTag({ primaryType: d?.primaryType, types: d?.types || p.types, name }) });
   }
 
   function moveStop(day, stop, to) {
@@ -4817,27 +4942,29 @@
       const bounds = panel.getBoundingClientRect();
       const top = bounds.top + (isPhone() ? sheetHandle.offsetHeight : 0);
       const { x, y } = drag;
+      // (the finger: the card floats above it; the mouse: the card stays where it was grabbed)
       drag.preview.style.transform = drag.touch
-        ? `translate3d(${x - drag.previewWidth / 2}px, ${y - 43}px, 0)`
-        : `translateY(${y - 18}px)`;
+        ? `translate3d(${Math.max(8, Math.min(x - drag.previewWidth / 2, innerWidth - drag.previewWidth - 8))}px, ${y - 64}px, 0)`
+        : `translate3d(${x - drag.grabX}px, ${y - drag.grabY}px, 0)`;
       drag.to = null;
       drag.line.hidden = true;
       if (drag.touch && !drag.moved) return;
-      if (!drag.touch && (x < bounds.left || x > bounds.right || y < top || y > bounds.bottom)) return;
 
-      // Keep scrolling when the finger leaves either end of the sheet.
+      // Anywhere on the screen still drops into the list: above or below it is its first or last place
+      // and scrolls it, faster the further away; left or right of it counts as the same height.
       const cursorY = Math.max(top, Math.min(y, bounds.bottom));
       const edge = 44;
-      const delta = Math.min(0, cursorY - top - edge) + Math.max(0, cursorY - bounds.bottom + edge);
+      const over = Math.min(0, y - top - edge) + Math.max(0, y - bounds.bottom + edge);
+      const delta = Math.max(-28, Math.min(28, over * .35));
       const before = panel.scrollTop;
-      if (scroll && delta) panel.scrollTop += delta * .35;
+      if (scroll && delta) panel.scrollTop += delta;
 
       // The route details between two cards belong to the same insertion point.
       const cards = drag.targets.map((card) => card.getBoundingClientRect());
       const next = cards.findIndex((r) => cursorY < (r.top + r.bottom) / 2);
       drag.to = next < 0 ? cards.length : next;
       if (drag.to !== drag.from) {
-        const lineOffset = 7.5;
+        const lineOffset = 5;
         const lineY = next < 0 ? cards.at(-1).bottom + lineOffset : cards[next].top - lineOffset;
         const visibleY = Math.max(top + 2, Math.min(lineY, bounds.bottom - 3));
         drag.line.style.transform = `translateY(calc(${visibleY}px - 50%))`;
@@ -4866,10 +4993,18 @@
       stopDrag = null;
       cancelAnimationFrame(drag.frame);
       drag.row.classList.remove('stop-dragging');
+      document.body.classList.remove('stop-drag-active');
       drag.preview?.remove();
       drag.line?.remove();
       if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
+      const folded = list.classList.contains('reordering');
+      list.classList.remove('reordering');
       const moved = drop && drag.to != null && moveStop(drag.day, drag.stop, drag.to);
+      // unfolded: back where the list was, or (moved) to the stop in its new place
+      if (folded && !moved) panel.scrollTop = drag.scroll0;
+      if (folded && moved) {
+        requestAnimationFrame(() => revealInPanel(list.querySelector(`[data-stop-id="${CSS.escape(drag.stop.id)}"]`), true));
+      }
       if (!moved && drag.needsRender) render();
     }
 
@@ -4884,15 +5019,30 @@
 
     function activate(drag) {
       if (isPhone() && sheetState !== 'full') setSheet('full', false);
-      const { left, width } = $('.card.stop', drag.row).getBoundingClientRect();
-      drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((card) => !drag.row.contains(card));
-      const style = `left:${left}px;width:${width}px`;
-      drag.previewWidth = drag.touch ? Math.min(width * .68, 180) : width;
-      const previewStyle = drag.touch ? `left:0;width:${drag.previewWidth}px` : style;
-      drag.preview = h('div', { class: 'stop-drag-preview', style: previewStyle, 'aria-hidden': 'true' }, drag.stop.name);
-      drag.line = h('div', { class: 'stop-drop-line', style, 'aria-hidden': 'true', hidden: true });
+      const card = $('.card.stop', drag.row).getBoundingClientRect();
+      drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((c) => !drag.row.contains(c));
+      drag.previewWidth = drag.touch ? Math.min(card.width * .78, 230) : card.width;
+      drag.grabX = drag.startX - card.left;
+      drag.grabY = Math.min(drag.startY - card.top, 26); // (the lifted card is short: hold it near its top)
+      // a lifted copy of the card: its number in the tag colour, the name and the address
+      const tag = tagOf(drag.stop);
+      drag.preview = h('div', { class: `stop-drag-preview${drag.touch ? ' touch' : ''}`, style: `width:${drag.previewWidth}px`, 'aria-hidden': 'true' },
+        h('div', { class: 'sdp-card' },
+          h('span', { class: 'sdp-num', style: tag ? `background:${tag.color}` : null }, drag.from + 1),
+          h('span', { class: 'sdp-text' },
+            h('span', { class: 'sdp-name' }, drag.stop.name),
+            drag.stop.address && h('span', { class: 'sdp-addr' }, drag.stop.address)),
+          tag && h('span', { class: 'sdp-tag', style: `--tag:${tag.color}` }, tagIcon(tag))));
+      drag.line = h('div', { class: 'stop-drop-line', style: `left:${card.left}px;--w:${card.width}px${tag ? `;--line:${tag.color}` : ''}`, 'aria-hidden': 'true', hidden: true });
       drag.row.classList.add('stop-dragging');
+      document.body.classList.add('stop-drag-active');
       document.body.append(drag.preview, drag.line);
+      // Fold the list to the stops alone, and scroll so the grabbed card's slot stays under the pointer.
+      drag.scroll0 = panel.scrollTop;
+      list.classList.add('reordering');
+      const slot = drag.row.getBoundingClientRect();
+      panel.scrollTop += slot.top - (drag.startY - drag.grabY);
+      drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((c) => !drag.row.contains(c));
     }
 
     list.addEventListener('pointerdown', (e) => {
@@ -4907,7 +5057,7 @@
       drag.x = e.clientX;
       drag.y = e.clientY;
       if (!drag.preview) {
-        if (Math.abs(drag.y - drag.startY) < 6) return;
+        if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
         activate(drag);
       }
       queueDrag(drag);
@@ -5200,7 +5350,7 @@
   // ── place card ───────────────────────────────────────────
   // Details come from Places API (New) Place Details; photos only when the key allows them (the Maps
   // Demo Key returns none). The card can be collapsed to its header; the choice is remembered.
-  const PLACE_FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,'
+  const PLACE_FIELDS = 'id,displayName,formattedAddress,location,rating,userRatingCount,primaryTypeDisplayName,primaryType,types,'
     + 'regularOpeningHours.weekdayDescriptions,currentOpeningHours.openNow,nationalPhoneNumber,websiteUri,'
     + 'googleMapsUri,editorialSummary,photos';
   let placeShown = null, stationLineShown = null;
@@ -5273,7 +5423,7 @@
     tip.replaceChildren(...[ // (replaceChildren would print a null as text)
       photo ? h('img', { class: 'pt-photo', src: photo, alt: '', onerror: (e) => e.currentTarget.remove() }) : null,
       h('div', { class: 'pt-body' },
-        h('div', { class: 'pt-head' }, h('span', { class: 'pt-no' }, m.label), h('b', { class: 'pt-name' }, d?.displayName?.text || stop.name)),
+        h('div', { class: 'pt-head' }, h('span', { class: 'pt-no', style: m.tag ? `background:${m.tag.color}` : null }, m.label), h('b', { class: 'pt-name' }, d?.displayName?.text || stop.name)),
         (d?.rating != null || d?.primaryTypeDisplayName?.text) && h('div', { class: 'pt-sub' },
           d?.rating != null && h('span', { class: 'pt-rating' }, `★ ${d.rating.toFixed(1)}`), d?.userRatingCount != null && ` (${d.userRatingCount.toLocaleString('ko-KR')})`,
           d?.rating != null && d?.primaryTypeDisplayName?.text && ' · ', d?.primaryTypeDisplayName?.text),

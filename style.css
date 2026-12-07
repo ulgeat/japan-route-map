@@ -254,16 +254,107 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
   cursor: grab; touch-action: none; user-select: none; -webkit-touch-callout: none;
 }
 /* Leave the controls above the drag surface so they keep their own touch and focus behavior. */
-.stop.reorderable :is(.stop-name, .stop-actions, .dep, .note) { position: relative; z-index: 1; }
+.stop.reorderable :is(.stop-name, .stop-actions, .dep, .note, .tag-chip) { position: relative; z-index: 1; }
 .stop-drag-surface:active { cursor: grabbing; }
-.stop-dragging .card { opacity: .45; }
-.stop-drag-preview, .stop-drop-line { position: fixed; top: 0; pointer-events: none; }
-.stop-drag-preview {
-  overflow: hidden; z-index: 80; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 9px;
-  background: var(--surface); color: var(--text); box-shadow: var(--shadow); opacity: .92;
-  white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 650;
+/* while a stop is moved, the list folds to the stops alone (the routes between them are hidden), so
+   the drop line moves one short card at a time and stays next to the pointer */
+.itinerary.reordering .leg-block { display: none; }
+.itinerary.reordering .stop-row { padding-bottom: 10px; }
+.itinerary.reordering .stop-row .tcol .t-dep { display: none; }
+.itinerary.reordering .card.stop > :not(.card-top) { display: none; }
+.itinerary.reordering .stop-actions { visibility: hidden; }
+.itinerary.reordering .card.stop { padding-top: 8px; padding-bottom: 8px; }
+/* the card being moved leaves a dashed slot where it was */
+.stop-dragging .card {
+  background: transparent; box-shadow: none; border: 1.5px dashed var(--border-strong);
+  transition: none;
 }
-.stop-drop-line { z-index: 81; height: 3px; border-radius: 2px; background: var(--accent); }
+.stop-dragging .card > * { visibility: hidden; }
+.stop-dragging .num { opacity: .35; }
+.stop-drag-active, .stop-drag-active * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.stop-drag-preview, .stop-drop-line { position: fixed; top: 0; left: 0; pointer-events: none; }
+.stop-drag-preview { z-index: 80; will-change: transform; }
+.sdp-card {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 10px; border-radius: var(--radius);
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  box-shadow: 0 2px 6px rgba(20, 20, 20, .08), 0 14px 34px rgba(20, 20, 20, .2);
+  transform: rotate(-1.2deg) scale(1.02); transform-origin: 30% 50%;
+  animation: sdp-lift .16s cubic-bezier(.2, .9, .3, 1.2);
+}
+@keyframes sdp-lift {
+  from { transform: none; box-shadow: var(--shadow-sm); }
+}
+.sdp-num {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff;
+  display: grid; place-items: center; font-weight: 700; font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.sdp-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.sdp-name { font-size: 14.5px; font-weight: 650; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sdp-addr { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sdp-tag {
+  flex: none; width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center;
+  color: var(--tag); background: color-mix(in srgb, var(--tag) 13%, transparent);
+}
+.sdp-tag .tag-ico { width: 15px; height: 15px; fill: currentColor; }
+.stop-drag-preview.touch .sdp-card { padding: 8px 10px 8px 8px; gap: 8px; }
+.stop-drag-preview.touch .sdp-num { width: 22px; height: 22px; font-size: 11.5px; }
+.stop-drag-preview.touch .sdp-name { font-size: 13.5px; }
+.stop-drag-preview.touch .sdp-addr { font-size: 11px; }
+/* where it will land: a slim rounded bar with a soft glow, moved every frame (no easing: it must not trail) */
+.stop-drop-line {
+  z-index: 81; height: 4px; margin-left: 6px; margin-right: 6px; border-radius: 2px;
+  background: var(--line, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--line, var(--accent)) 18%, transparent);
+  width: calc(var(--w) - 12px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sdp-card { animation: none; transform: none; }
+}
+
+/* place tags on the stop card */
+/* one line: a long address wraps inside its own space, never pushes the tag button to a new line */
+.stop-meta { display: flex; align-items: center; gap: 6px; margin-top: 3px; min-width: 0; padding-right: 6px; }
+.stop-meta .stop-addr { margin-top: 0; flex: 1 1 auto; min-width: 0; padding-right: 0; }
+.tag-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 6px; flex: none;
+  border-radius: 11px; border: 0; font: 600 11.5px/1 var(--font); letter-spacing: -0.01em;
+  color: var(--tag); background: color-mix(in srgb, var(--tag) 12%, transparent); cursor: pointer;
+}
+button.tag-chip:hover, button.tag-chip:focus-visible { background: color-mix(in srgb, var(--tag) 20%, transparent); outline: none; }
+button.tag-chip:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--tag) 45%, transparent); }
+.tag-chip .tag-ico { width: 13px; height: 13px; fill: currentColor; }
+.tag-chip.empty {
+  margin-left: auto; color: var(--muted); background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong);
+  padding: 0 9px 0 7px;
+}
+/* (no address: on the name line, just left of the card's buttons) */
+.card-top > .tag-chip.empty { margin-top: 1px; margin-right: 4px; }
+.card-top > .tag-chip.empty + .stop-actions { margin-left: 0; }
+.tag-chip.empty:hover, .tag-chip.empty:focus-visible { color: var(--text); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--muted); }
+.tag-chip.empty svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+/* dark mode: the tag colour lightened for text on the dark card (charcoal 역·공항 would vanish) */
+@media (prefers-color-scheme: dark) {
+  .tag-chip:not(.empty), .sdp-tag { color: color-mix(in srgb, var(--tag) 55%, #fff); background: color-mix(in srgb, var(--tag) 30%, transparent); }
+  button.tag-chip:not(.empty):hover { background: color-mix(in srgb, var(--tag) 42%, transparent); }
+}
+.tag-menu {
+  position: fixed; z-index: 1000; width: 244px; max-width: calc(100vw - 16px); padding: 6px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .18); font-size: 13px;
+  animation: tag-menu-in .12s ease-out;
+}
+@keyframes tag-menu-in { from { opacity: 0; transform: translateY(-4px); } }
+.tag-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.tag-opt, .tag-none {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px;
+  background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; white-space: nowrap;
+}
+.tag-opt:hover, .tag-opt:focus-visible { background: color-mix(in srgb, var(--tag) 10%, transparent); outline: none; }
+.tag-opt.on { background: color-mix(in srgb, var(--tag) 16%, transparent); font-weight: 650; }
+.tag-dot { flex: none; width: 26px; height: 26px; display: grid; place-items: center; }
+.tag-dot .tag-ico { width: 22px; height: 22px; fill: var(--tag); }
+.tag-none { justify-content: center; margin-top: 4px; padding: 7px 8px; color: var(--muted); border-top: 1px solid var(--border); border-radius: 0 0 8px 8px; }
+.tag-none:hover, .tag-none:focus-visible { color: var(--text); background: var(--surface-2); outline: none; }
+.tag-none.on { color: var(--text); font-weight: 600; }
 .stop-actions { display: flex; gap: 0; flex: none; margin-left: auto; opacity: .0; transition: opacity .12s; }
 .card:hover .stop-actions, .card:focus-within .stop-actions { opacity: 1; }
 @media (hover: none) { .stop-actions { opacity: 1; } }
@@ -395,7 +486,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 }
 .svgmap { width: 100%; height: 100%; display: block; }
 .svgmap .grid { stroke: var(--border); stroke-width: 1; }
-.svgmap .pin-c { fill: #c8102e; stroke: #fff; stroke-width: 2.5; }
+.svgmap .pin-c { fill: #c8102e; stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; paint-order: stroke; }
+.svgmap .pin-mark { stroke: #fff; stroke-width: 2.4px; stroke-linejoin: round; paint-order: stroke; }
+.svgmap .pin-badge { stroke: #fff; stroke-width: 2; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); }
+.svgmap .pin-bt { fill: #fff; font: 800 12px var(--font); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .svgmap .pin-t { fill: #fff; font: 700 12px var(--font); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .svgmap .lbl { fill: var(--text); font: 600 12px var(--font); paint-order: stroke; stroke: var(--map-bg); stroke-width: 4px; stroke-linejoin: round; }
 .svgmap .pin-g { cursor: pointer; }
@@ -543,6 +637,25 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .mode-ico svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 /* a place visited more than once: one pill-shaped pin with every visit number */
 .pin.wide { width: auto; min-width: 28px; padding: 0 8px; border-radius: 14px; white-space: nowrap; }
+/* a tagged stop: the tag's mark itself is the pin (white outline, soft shadow), the number on a badge */
+.pin.icon-pin {
+  position: relative; width: 38px; height: 38px; background: none; border: 0; border-radius: 0; box-shadow: none;
+  transition: transform .12s;
+}
+.pin.icon-pin:hover { transform: scale(1.12); }
+#map.ml .pin.icon-pin:hover { transform: scale(1.12); }
+.icon-pin .tag-ico {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
+  fill: var(--pin); stroke: #fff; stroke-width: 3px; stroke-linejoin: round; paint-order: stroke;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .45));
+}
+/* the visit number: as in the list, white on the tag's colour, ringed in white so it stands off the mark and the map */
+.icon-pin .pin-no {
+  position: absolute; right: -12px; bottom: -8px; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
+  border-radius: 11px; border: 2px solid #fff; background: var(--pin); color: #fff;
+  font: 800 12.5px/18px var(--font); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+}
 /* hour / minute boxes */
 .hm-wrap { display: inline-flex; align-items: center; gap: 2px; border-radius: 5px; }
 .hm-wrap.bad { box-shadow: 0 0 0 2px var(--accent); }

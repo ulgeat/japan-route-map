@@ -2434,7 +2434,17 @@
   function pinEl(label, tag = null) {
     if (!tag) return h('div', { class: `pin${String(label).length > 2 ? ' wide' : ''}` }, String(label));
     return h('div', { class: 'pin icon-pin', style: `--pin:${tag.color}` },
-      tagIcon(tag), h('span', { class: 'pin-no' }, String(label)));
+      pinMark(tag), h('span', { class: 'pin-no' }, String(label)));
+  }
+  // The mark with its white outline and, under it, a faint dark outline a little lower for the shadow
+  // (drawn, not a CSS filter: Chrome redraws a filtered marker when the map stops, and it twitched)
+  function pinMark(t) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('aria-hidden', 'true');
+    s.setAttribute('class', 'pin-mark');
+    s.innerHTML = `<g class="pm-shadow" transform="translate(0 .7)">${t.icon}</g><g class="pm-body">${t.icon}</g>`;
+    return s;
   }
 
   // Stops within SAME_PLACE_M of each other are the same place visited more than once: one pin,
@@ -3294,7 +3304,9 @@
         const open = () => model.onStop(m.idx);
         if (!attachPinTip(el, m, open)) el.title = m.title;
         el.addEventListener('click', (e) => { e.stopPropagation(); open(); });
-        this.markers.push(new window.maplibregl.Marker({ element: el }).setLngLat([m.lng, m.lat]).addTo(this.map));
+        // (subpixel: by default markers snap to whole pixels while the map glides in fractions, and the thin
+        // marks visibly twitched against the map as it slowed to a stop)
+        this.markers.push(new window.maplibregl.Marker({ element: el, subpixelPositioning: true }).setLngLat([m.lng, m.lat]).addTo(this.map));
       });
       if (model.fitKey !== this.fitKey) {
         this.fitKey = model.fitKey;
@@ -3324,7 +3336,7 @@
       this.temp?.();
       this.temp = null;
       if (!p) return;
-      const mk = new window.maplibregl.Marker({ element: h('div', { class: 'pin temp', title: p.name }, '+') }).setLngLat([p.lng, p.lat]).addTo(this.map);
+      const mk = new window.maplibregl.Marker({ element: h('div', { class: 'pin temp', title: p.name }, '+'), subpixelPositioning: true }).setLngLat([p.lng, p.lat]).addTo(this.map);
       this.temp = () => mk.remove();
       this.focus(p);
     }

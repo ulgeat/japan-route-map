@@ -639,24 +639,19 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .pin.wide { width: auto; min-width: 28px; padding: 0 8px; border-radius: 14px; white-space: nowrap; }
 /* a tagged stop: the tag's mark itself is the pin (white outline, soft shadow), the number on a badge */
 /* (no transition or transform on the pin itself: MapLibre moves markers by their transform, so easing
-   it made the pins trail the map; the hover lift is on the mark inside) */
+   it made the pins trail the map; no hover motion or CSS filter either: both made the pins twitch) */
 /* (and no position: MapLibre makes each marker position:absolute at the map's corner; relative put the
    pins in a column, each pushed down by the ones before it, off their places) */
-.pin.icon-pin { width: 38px; height: 38px; background: none; border: 0; border-radius: 0; box-shadow: none; }
+.pin.icon-pin { width: 30px; height: 30px; background: none; border: 0; border-radius: 0; box-shadow: none; }
 .pin.icon-pin:not(.maplibregl-marker) { position: relative; } /* (anywhere else, it holds its mark and badge) */
-.icon-pin .tag-ico, .icon-pin .pin-no { transition: transform .12s; }
-.icon-pin:hover .tag-ico { transform: scale(1.12); }
-.icon-pin:hover .pin-no { transform: translate(2px, 2px); }
-.icon-pin .tag-ico {
-  position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
-  fill: var(--pin); stroke: #fff; stroke-width: 3px; stroke-linejoin: round; paint-order: stroke;
-  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .45));
-}
+.icon-pin .pin-mark { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.icon-pin .pm-shadow { fill: rgba(0, 0, 0, .3); stroke: rgba(0, 0, 0, .3); stroke-width: 4.4px; stroke-linejoin: round; }
+.icon-pin .pm-body { fill: var(--pin); stroke: #fff; stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
 /* the visit number: as in the list, white on the tag's colour, ringed in white so it stands off the mark and the map */
 .icon-pin .pin-no {
-  position: absolute; right: -12px; bottom: -8px; min-width: 22px; height: 22px; padding: 0 6px; box-sizing: border-box;
-  border-radius: 11px; border: 2px solid #fff; background: var(--pin); color: #fff;
-  font: 800 12.5px/18px var(--font); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
+  position: absolute; right: -10px; bottom: -7px; min-width: 19px; height: 19px; padding: 0 5px; box-sizing: border-box;
+  border-radius: 10px; border: 1.75px solid #fff; background: var(--pin); color: #fff;
+  font: 800 11px/15.5px var(--font); text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums;
   box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
 }
 /* hour / minute boxes */

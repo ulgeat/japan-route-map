@@ -347,7 +347,7 @@
     const keysOf = (id) => grouped(id) ? JSON.parse(id.slice(9)) : [id];
     const badgeInfo = (id) => keysOf(id).map((key) => {
       const [line, colour, st] = key.slice(9).split('|');
-      return { info: lineInfo?.(line, st), colour };
+      return { info: lineInfo?.(line, st), colour, line };
     });
     const distinctMarks = (parts) => [...new Map(parts.map((p) => [p.info?.icon || `${p.info?.sym}|${p.colour}`, p])).values()];
     const lineImage = (id) => {
@@ -476,13 +476,46 @@
     };
     const clickable = ['jrm-sd-line', 'jrm-sd-exit', 'jrm-sd-facility', 'jrm-sd-platform', 'jrm-sd-platform-line', 'jrm-sd-platform-estimated'];
     const canInspect = () => map.getZoom() >= visibleFrom(16.4);
+    // which mark of a grouped badge ("JC JK / 칸다역") a click is on: the badge is one image laid out as
+    // groupedBadge draws it (32 px a mark, four a row, centred; the name under them), centred on its point
+    // and scaled by the layer's icon-size; the marks' lines in its order (distinctMarks). From the click and
+    // the feature it hit: no other query.
+    const BADGE_SIZE = [[15.5, 0.55], [16, 0.65], [16.4, 0.88], [18.5, 1.08]];
+    const iconSize = (z) => {
+      if (z <= BADGE_SIZE[0][0]) return BADGE_SIZE[0][1];
+      for (let k = 1; k < BADGE_SIZE.length; k++) {
+        const [z1, s1] = BADGE_SIZE[k];
+        if (z <= z1) { const [z0, s0] = BADGE_SIZE[k - 1]; return s0 + (s1 - s0) * (z - z0) / (z1 - z0); }
+      }
+      return BADGE_SIZE[BADGE_SIZE.length - 1][1];
+    };
+    const markLineAt = (feature, point) => {
+      const id = feature.properties.badge;
+      if (!id || !grouped(id)) return null;
+      const image = map.getImage(id), marks = distinctMarks(badgeInfo(id));
+      if (!image || marks.length < 2) return null;
+      const ratio = image.pixelRatio || PR, w = image.data.width / ratio, h = image.data.height / ratio;
+      const scale = iconSize(map.getZoom()), at = map.project(feature.geometry.coordinates);
+      const x = (point.x - at.x) / scale + w / 2, y = (point.y - at.y) / scale + h / 2;
+      const slot = 32, pad = 4, columns = Math.min(marks.length, 4), rows = Math.ceil(marks.length / columns);
+      const row = Math.floor((y - pad) / slot);
+      if (row < 0 || row >= rows) return null; // (on the name: the badge as a whole)
+      const rowColumns = Math.min(columns, marks.length - row * columns), left = (w - rowColumns * slot) / 2;
+      const col = Math.floor((x - left) / slot);
+      if (col < 0 || col >= rowColumns) return null;
+      return marks[row * columns + col]?.line ?? null;
+    };
     const onClick = (e) => {
       if (!canInspect()) return;
       const hits = map.queryRenderedFeatures(e.point, { layers: clickable });
       const feature = clickable.map((id) => hits.find((f) => f.layer.id === id)).find(Boolean);
       if (feature?.layer.id === 'jrm-sd-line') {
         popup?.remove();
-        onLine?.(feature.properties, feature.geometry.coordinates);
+        // (the mark clicked first: the card opens on its line, the others a tap away)
+        const picked = markLineAt(feature, e.point), p = feature.properties;
+        const ids = String(p.lines || p.line || '').split('|').filter(Boolean);
+        const props = picked != null ? { ...p, lines: [picked, ...ids.filter((x) => x !== picked)].join('|') } : p;
+        onLine?.(props, feature.geometry.coordinates);
       } else if (feature) {
         click({ features: [feature], lngLat: e.lngLat });
       }
@@ -495,10 +528,14 @@
       const canvas = map.getCanvas();
       canvas.style.cursor = on ? 'pointer' : '';
     };
+    // (over a mark of a grouped badge: its line's name as the tooltip, so the marks read as separate buttons)
+    let hoverTitle = '';
+    const title = (text) => { if (text !== hoverTitle) { hoverTitle = text; map.getCanvas().title = text; } };
     const clearHover = () => {
       if (hoverFrame != null) cancelAnimationFrame(hoverFrame);
       hoverFrame = null;
       cursor(false);
+      title('');
     };
     const onHover = (e) => {
       if (map.isMoving() || !canInspect()) { clearHover(); return; }
@@ -506,7 +543,12 @@
       if (hoverFrame != null) return;
       hoverFrame = requestAnimationFrame(() => {
         hoverFrame = null;
-        if (!map.isMoving() && canInspect()) cursor(map.queryRenderedFeatures(hoverPoint, { layers: clickable }).length > 0);
+        if (map.isMoving() || !canInspect()) return;
+        const hits = map.queryRenderedFeatures(hoverPoint, { layers: clickable });
+        cursor(hits.length > 0);
+        const badge = hits.find((f) => f.layer.id === 'jrm-sd-line'), line = badge && markLineAt(badge, hoverPoint);
+        const info = line != null && lineInfo?.(line, badge.properties.st, true);
+        title(info?.lineName ? `${info.lineName} 열기` : '');
       });
     };
     map.on('mousemove', onHover);

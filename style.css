@@ -1179,13 +1179,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   background: color-mix(in srgb, var(--surface) 70%, transparent); font-size: 13px; text-align: center; }
 .alt-slot .alt-add:hover { background: var(--surface); border-color: var(--alt); }
 .alt-slot .alt-add.on { border-style: solid; }
-.alt-take { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--text-2);
-  font: 600 12px/1.2 var(--font); padding: 6px 4px; border-radius: 6px; cursor: pointer; max-width: 100%; text-align: left; }
-.alt-take svg { width: 14px; height: 14px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.alt-take:hover { color: var(--alt); }
 .alt-make { display: inline-flex; align-items: center; gap: 3px; margin: 0 -4px 0 auto; border: 0; background: transparent; color: var(--muted);
   font: 600 11.5px/1 var(--font); padding: 4px 4px; border-radius: 6px; cursor: pointer; white-space: nowrap; flex: none; }
 .alt-make svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .alt-make:hover { color: var(--alt); background: color-mix(in srgb, var(--alt) 10%, transparent); }
-.itinerary.reordering .alt-slot { display: none; }
+.alt-drop { display: none; }
+.itinerary.reordering .alt-slot .alt-add, .itinerary.reordering .alt-slot-note { display: none; }
+.itinerary.reordering .alt-drop { display: block; padding: 10px 12px; border-radius: var(--radius); text-align: center;
+  border: 1.5px dashed color-mix(in srgb, var(--alt) 50%, transparent); color: var(--alt); font: 600 12.5px/1.3 var(--font); }
+.itinerary.reordering .alt-slot.drop-on .alt-drop { border-style: solid; border-color: var(--alt); background: var(--alt); color: #fff; }
+.itinerary.reordering .alt-slot { padding-bottom: 4px; }
+.stop-drop-line.in-alt { --line: var(--alt) !important; }
 @media (prefers-color-scheme: dark) { .alt-tab.on, .alt-add.on { color: #15162a; } }

@@ -3739,9 +3739,9 @@
         if (!VIEW && !s.alt && !here.length) {
           const at = leg.querySelector('.leg-head');
           at?.append(h('button', {
-            type: 'button', class: 'alt-make', title: `${s.name}부터 다른 안 만들기 (1안·2안)`,
+            type: 'button', class: 'alt-make', title: `${s.name}을(를) 1안으로, 빈 2안 만들기`,
             onclick: () => { createAlt(day, i, i); refitItinerary(); saveState(); render(); },
-          }, icon('fork'), '다른 안'));
+          }, icon('fork'), '안 추가'));
         }
         rows.push(id ? band(leg, id) : leg);
       }
@@ -3782,26 +3782,22 @@
           }, 'del'))));
   }
   // the row at the bottom of a part: add a place to the picked option (search, or the stop right after the part)
+  // the row at the bottom of a part: add a place to the picked option from the search, or (while a stop is
+  // dragged) drop it here into the picked option
   function altSlot(day, id, empty = false) {
-    const adding = altInsert?.day === day.id && altInsert.id === id;
-    const r = altRange(day, id), next = day.stops[r ? r[1] + 1 : altAt(day, id)];
-    const take = !VIEW && next && !next.alt && h('button', {
-      type: 'button', class: 'alt-take', title: `${next.name}을(를) 이 안으로`,
-      onclick: () => { next.alt = id; refitItinerary(); saveState(); render(); },
-    }, icon('down'), `다음 장소 ‘${next.name}’ 넣기`);
+    const adding = altInsert?.day === day.id && altInsert.id === id, n = day.alts[id].pick + 1;
     return h('li', { class: 'alt-slot' },
       h('div', { class: 'alt-slot-body' },
-        empty && h('div', { class: 'alt-slot-note' }, '들를 곳 없이 바로 다음 장소로 갑니다.'),
-        !VIEW && h('div', { class: 'alt-slot-actions' },
-          h('button', {
-            type: 'button', class: `alt-add${adding ? ' on' : ''}`,
-            onclick: () => {
-              altInsert = adding ? null : { day: day.id, id };
-              render();
-              if (!adding) { if (isPhone()) setSheet('peek', false); $('#searchInput')?.focus(); }
-            },
-          }, adding ? '검색창에서 장소를 고르세요 · 취소' : `+ ${day.alts[id].pick + 1}안에 장소 추가`),
-          !adding && take)));
+        empty && h('div', { class: 'alt-slot-note' }, '들를 곳 없이 바로 다음 장소로 갑니다. 장소를 끌어 넣을 수 있어요.'),
+        !VIEW && h('button', {
+          type: 'button', class: `alt-add${adding ? ' on' : ''}`,
+          onclick: () => {
+            altInsert = adding ? null : { day: day.id, id };
+            render();
+            if (!adding) { if (isPhone()) setSheet('peek', false); $('#searchInput')?.focus(); }
+          },
+        }, adding ? '검색창에서 장소를 고르세요 · 취소' : `+ ${n}안에 장소 검색해서 추가`),
+        h('div', { class: 'alt-drop' }, `여기에 놓으면 ${n}안에 들어갑니다`)));
   }
 
   function stopRow(day, s, i, t) {
@@ -5133,17 +5129,23 @@
     return { id, at: r ? r[1] + 1 : altAt(day, id) };
   }
 
-  function moveStop(day, stop, to) {
+  // alt: where a drop put it (a part's id, or null: in none); undefined (the up/down buttons): by its neighbours
+  function moveStop(day, stop, to, alt) {
     const { stops } = day;
     const from = stops.indexOf(stop);
-    if (VIEW || day !== activeDay() || from < 0 || to === from || to < 0 || to >= stops.length) return false;
+    const reAlt = alt !== undefined && alt !== (stop.alt || null);
+    if (VIEW || day !== activeDay() || from < 0 || (to === from && !reAlt) || to < 0 || to >= stops.length) return false;
     const previous = new Map(stops.map((s, i) => [s, stops[i - 1]]));
     stops.splice(from, 1);
     stops.splice(to, 0, stop);
-    // into a part when put between two of its stops; out of it when put away from all of them
-    const prevAlt = stops[to - 1]?.alt, nextAlt = stops[to + 1]?.alt;
-    if (prevAlt && prevAlt === nextAlt) stop.alt = prevAlt;
-    else if (!stop.alt || (prevAlt !== stop.alt && nextAlt !== stop.alt)) delete stop.alt;
+    if (alt !== undefined) {
+      if (alt && day.alts?.[alt]) stop.alt = alt; else delete stop.alt;
+    } else {
+      // into a part when put between two of its stops; out of it when put away from all of them
+      const prevAlt = stops[to - 1]?.alt, nextAlt = stops[to + 1]?.alt;
+      if (prevAlt && prevAlt === nextAlt) stop.alt = prevAlt;
+      else if (!stop.alt || (prevAlt !== stop.alt && nextAlt !== stop.alt)) delete stop.alt;
+    }
     // A saved route is tied to its two endpoints.
     stops.forEach((s, i) => {
       if (previous.get(s) === stops[i - 1]) return;
@@ -5179,15 +5181,30 @@
       const before = panel.scrollTop;
       if (scroll && delta) panel.scrollTop += delta;
 
-      // The route details between two cards belong to the same insertion point.
-      const cards = drag.targets.map((card) => card.getBoundingClientRect());
-      const next = cards.findIndex((r) => cursorY < (r.top + r.bottom) / 2);
-      drag.to = next < 0 ? cards.length : next;
-      if (drag.to !== drag.from) {
-        const lineOffset = 5;
-        const lineY = next < 0 ? cards.at(-1).bottom + lineOffset : cards[next].top - lineOffset;
-        const visibleY = Math.max(top + 2, Math.min(lineY, bounds.bottom - 3));
+      // The route details between two cards belong to the same insertion point. A 1안·2안 part: above its
+      // header is before it, between its cards or on its bottom row ("여기에 놓으면 2안에") is in the picked
+      // option, below that row is after it.
+      const lineOffset = 5;
+      let k = 0, point = null;
+      for (const el of drag.targets) {
+        const r = el.getBoundingClientRect();
+        if (el.classList.contains('card')) {
+          if (cursorY < (r.top + r.bottom) / 2) { point = { to: k, alt: el.closest('.stop-row').dataset.alt || null, y: r.top - lineOffset }; break; }
+          k++;
+        } else if (el.classList.contains('alt-head')) {
+          if (cursorY < (r.top + r.bottom) / 2) { point = { to: k, alt: null, y: r.top - lineOffset }; break; }
+        } else if (cursorY < r.bottom) { point = { to: k, alt: el.dataset.alt, y: r.top + r.height / 2, zone: el }; break; }
+      }
+      const cards = drag.targets.filter((el) => el.classList.contains('card'));
+      point ||= { to: k, alt: null, y: (cards.at(-1)?.getBoundingClientRect().bottom ?? 0) + lineOffset };
+      drag.to = point.to;
+      drag.alt = point.alt;
+      for (const z of drag.zones) z.classList.toggle('drop-on', z === point.zone);
+      if (point.zone) drag.line.hidden = true;
+      else if (drag.to !== drag.from || drag.alt !== (drag.stop.alt || null)) {
+        const visibleY = Math.max(top + 2, Math.min(point.y, bounds.bottom - 3));
         drag.line.style.transform = `translateY(calc(${visibleY}px - 50%))`;
+        drag.line.classList.toggle('in-alt', !!drag.alt);
         drag.line.hidden = false;
       }
       if (panel.scrollTop !== before) queueDrag(drag);
@@ -5219,7 +5236,8 @@
       if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
       const folded = list.classList.contains('reordering');
       list.classList.remove('reordering');
-      const moved = drop && drag.to != null && moveStop(drag.day, drag.stop, drag.to);
+      drag.zones?.forEach((z) => z.classList.remove('drop-on'));
+      const moved = drop && drag.to != null && moveStop(drag.day, drag.stop, drag.to, drag.alt);
       // unfolded: back where the list was, or (moved) to the stop in its new place
       if (folded && !moved) panel.scrollTop = drag.scroll0;
       if (folded && moved) {
@@ -5240,7 +5258,6 @@
     function activate(drag) {
       if (isPhone() && sheetState !== 'full') setSheet('full', false);
       const card = $('.card.stop', drag.row).getBoundingClientRect();
-      drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((c) => !drag.row.contains(c));
       drag.previewWidth = drag.touch ? Math.min(card.width * .78, 230) : card.width;
       drag.grabX = drag.startX - card.left;
       drag.grabY = Math.min(drag.startY - card.top, 26); // (the lifted card is short: hold it near its top)
@@ -5262,7 +5279,9 @@
       list.classList.add('reordering');
       const slot = drag.row.getBoundingClientRect();
       panel.scrollTop += slot.top - (drag.startY - drag.grabY);
-      drag.targets = [...list.querySelectorAll('.stop-row .card.stop')].filter((c) => !drag.row.contains(c));
+      // (in page order: the other stops' cards, and the parts' headers and bottom rows)
+      drag.targets = [...list.querySelectorAll('.stop-row .card.stop, .alt-head, .alt-slot')].filter((c) => !drag.row.contains(c));
+      drag.zones = drag.targets.filter((el) => el.classList.contains('alt-slot'));
     }
 
     list.addEventListener('pointerdown', (e) => {

@@ -307,7 +307,7 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 .stop-drag-preview.touch .sdp-addr { font-size: 11px; }
 /* where it will land: a slim rounded bar with a soft glow, moved every frame (no easing: it must not trail) */
 .stop-drop-line {
-  z-index: 81; height: 4px; margin-left: 6px; margin-right: 6px; border-radius: 2px;
+  z-index: 79; height: 4px; margin-left: 6px; margin-right: 6px; border-radius: 2px;
   background: var(--line, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--line, var(--accent)) 18%, transparent);
   width: calc(var(--w) - 12px);
 }

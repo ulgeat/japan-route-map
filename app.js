@@ -3738,9 +3738,9 @@
         if (!VIEW && !s.alt && !here.length) {
           const at = leg.querySelector('.leg-head');
           at?.append(h('button', {
-            type: 'button', class: 'alt-make', title: `${s.name}을(를) 1안으로, 빈 2안 만들기`,
+            type: 'button', class: 'alt-make', title: `${s.name} 대신 갈 곳(2안) 만들기`,
             onclick: () => { createAlt(day, i, i); refitItinerary(); saveState(); render(); },
-          }, icon('fork'), '안 추가'));
+          }, icon('fork'), '대안 추가'));
         }
         rows.push(id ? band(leg, id) : leg);
       }
@@ -3775,10 +3775,13 @@
             if (!confirm(`${alt.pick + 1}안으로 정할까요? 다른 안의 장소는 지워집니다.`)) return;
             dissolveAlt(day, id); redo();
           }),
-          tool('trash', `${alt.pick + 1}안 지우기`, () => {
-            if (size(null, alt.pick) && !confirm(`${alt.pick + 1}안을 지울까요? 이 안의 장소 ${size(null, alt.pick)}곳이 함께 지워집니다.`)) return;
-            removeAltOption(day, id); redo();
-          }, 'del'))));
+          h('button', {
+            type: 'button', class: 'alt-del', title: `${alt.pick + 1}안과 그 장소 지우기`,
+            onclick: () => {
+              if (size(null, alt.pick) && !confirm(`${alt.pick + 1}안을 지울까요? 이 안의 장소 ${size(null, alt.pick)}곳이 함께 지워집니다.`)) return;
+              removeAltOption(day, id); redo();
+            },
+          }, icon('trash'), `${alt.pick + 1}안 지우기`))));
   }
   // the row at the bottom of a part: while a stop is dragged, drop it here into the picked option
   function altSlot(day, id) {

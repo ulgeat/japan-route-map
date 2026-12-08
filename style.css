@@ -275,7 +275,9 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
   transition: none;
 }
 .stop-dragging .card > * { visibility: hidden; }
-.stop-dragging .num { opacity: .35; }
+/* (faded by a veil of the background, not opacity: the rail line must not show through the number) */
+.stop-dragging .num::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--bg); opacity: .65; }
+.itinerary > .in-alt.stop-dragging .num::after { background: var(--alt-band); }
 .stop-drag-active, .stop-drag-active * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
 .stop-drag-preview, .stop-drop-line { position: fixed; top: 0; left: 0; pointer-events: none; }
 .stop-drag-preview { z-index: 80; will-change: transform; }
@@ -1167,11 +1169,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .alt-new { color: var(--alt); font-size: 16px; padding: 4px 9px; }
 .alt-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
 .alt-tool:hover:not(:disabled) { color: var(--alt); background: color-mix(in srgb, var(--alt) 12%, transparent); }
+.alt-del { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--muted);
+  font: 600 12px/1 var(--font); padding: 6px 6px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.alt-del svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.alt-del:hover { color: var(--accent); background: var(--accent-soft); }
 .alt-slot { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; }
 .alt-slot-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; }
-.alt-make { display: inline-flex; align-items: center; gap: 3px; margin: 0 -4px 0 auto; border: 0; background: transparent; color: var(--muted);
-  font: 600 11.5px/1 var(--font); padding: 4px 4px; border-radius: 6px; cursor: pointer; white-space: nowrap; flex: none; }
-.alt-make svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.alt-make { display: inline-flex; align-items: center; gap: 2px; margin: 0 -6px 0 auto; border: 0; background: transparent; color: var(--muted);
+  font: 600 11px/1 var(--font); letter-spacing: -0.02em; padding: 4px 3px; border-radius: 6px; cursor: pointer; white-space: nowrap; flex: none; }
+.alt-make svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .alt-make:hover { color: var(--alt); background: color-mix(in srgb, var(--alt) 10%, transparent); }
 .alt-drop { display: none; }
 .itinerary.reordering .alt-drop { display: block; padding: 10px 12px; border-radius: var(--radius); text-align: center;

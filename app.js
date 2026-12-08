@@ -65,6 +65,8 @@
     refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.2h-4.2"/>',
     tag: '<path d="M3.5 12.3V4.5a1 1 0 0 1 1-1h7.8l8.2 8.2a1 1 0 0 1 0 1.4l-7.4 7.4a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.2"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    fork: '<circle cx="6" cy="4.5" r="2"/><circle cx="6" cy="19.5" r="2"/><circle cx="18" cy="6.5" r="2"/><path d="M6 6.5v11M18 8.5c0 4.5-4 5-8.5 6.6A3.6 3.6 0 0 0 6 17.5"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     bus: '<path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/>', // Material Icons directions_bus (Apache 2.0)
     plane: '<path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>', // Material Icons flight (Apache 2.0)
     walk: '<path d="M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9L7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7"/>', // Material Icons directions_walk (Apache 2.0)
@@ -3084,6 +3086,8 @@
         };
         // (and the station + line card's timetable: why a line shows no trains)
         window.__jrmStationLine = { meta: stationLineMeta, departures: stationDepartures, onLine: departuresOnLine, data: () => stationsData, load: () => Promise.all([loadStations(), loadLineShapes()]) };
+        // (a place added as from a search result, for trying 1안·2안 without the Places API)
+        window.__jrmAddStop = (p) => addStop(p);
         window.__jrmKo = { unread: () => [...mapMissing.keys(), ...mapAskedNames], learn: (fresh) => { Object.assign(learned, fresh); koWorker?.postMessage({ names: fresh }); }, worker: () => koWorker };
       }
       // a place kind without an icon in the sprite: draw its name without one, quietly
@@ -3533,6 +3537,9 @@
       return;
     }
     const day = activeDay();
+    tidyAlts(day);
+    if (altPick && altPick.day !== day.id) altPick = null;
+    if (altInsert && !altInsertAt(day)) altInsert = null;
     const sched = computeSchedule(day);
 
     // Keep focus/caret across a full rebuild (async route results re-render while the user types).
@@ -3711,11 +3718,76 @@
     if (!day.stops.length) {
       rows.push(h('li', { class: 'empty' }, h('b', null, '아직 장소가 없습니다'), '지도 위 검색창에서 첫 장소를 추가하세요.'));
     }
+    // a part with 1안·2안 is one tinted band: its tabs, the route into it, its stops, the route out of it
+    // (an empty option: the tabs and a note where its places would be, on the route that skips it)
+    const empties = new Map();
+    for (const id of Object.keys(day.alts || {})) {
+      if (altRange(day, id)) continue;
+      const at = altAt(day, id);
+      (empties.get(at) || empties.set(at, []).get(at)).push(id);
+    }
+    const band = (el, id) => { el.classList.add('in-alt'); el.dataset.alt = id; return el; };
+    const emptyPart = (id) => [band(altHead(day, id), id), band(altEmpty(day, id), id)];
+    const picking = altPick && day.stops.findIndex((s) => s.id === altPick.from);
     day.stops.forEach((s, i) => {
-      if (i > 0) rows.push(legRow(day, sched.legs[i - 1], i));
-      rows.push(stopRow(day, s, i, sched.stops[i]));
+      const prev = day.stops[i - 1], here = empties.get(i) || [];
+      for (const id of here) rows.push(...emptyPart(id));
+      if (s.alt && prev?.alt !== s.alt) rows.push(band(altHead(day, s.alt), s.alt));
+      if (picking === i) rows.push(altPickNote());
+      if (i > 0) {
+        const leg = legRow(day, sched.legs[i - 1], i), id = s.alt || here.at(-1) || prev.alt;
+        rows.push(id ? band(leg, id) : leg);
+      }
+      const row = stopRow(day, s, i, sched.stops[i]);
+      rows.push(s.alt ? band(row, s.alt) : row);
     });
+    for (const id of empties.get(day.stops.length) || []) rows.push(...emptyPart(id));
+    // the band's last row gets the rounded bottom
+    rows.forEach((el, k) => { if (el.dataset.alt && rows[k + 1]?.dataset.alt !== el.dataset.alt) el.classList.add('alt-last'); });
     $('#itinerary').replaceChildren(...rows);
+  }
+
+  function altHead(day, id) {
+    const alt = day.alts[id], r = altRange(day, id);
+    const size = (o, k) => (k === alt.pick ? (r ? r[1] - r[0] + 1 : 0) : o.stops.length);
+    const redo = () => { refitItinerary(); saveState(); render(); };
+    const adding = altInsert?.id === id;
+    const tool = (name, title, onclick, cls = '') => h('button', { type: 'button', class: `icon-btn alt-tool ${cls}`, title, 'aria-label': title, onclick }, icon(name));
+    return h('li', { class: 'alt-head' },
+      h('div', { class: 'alt-label' }, icon('fork')),
+      h('div', { class: 'alt-bar' },
+        h('div', { class: 'alt-tabs', role: 'tablist', 'aria-label': '1안·2안' },
+          ...alt.options.map((o, k) => h('button', {
+            type: 'button', role: 'tab', class: `alt-tab${k === alt.pick ? ' on' : ''}`, 'aria-selected': String(k === alt.pick),
+            title: `${k + 1}안 · 장소 ${size(o, k)}곳`, disabled: VIEW && k !== alt.pick,
+            onclick: () => { switchAlt(day, id, k); redo(); },
+          }, `${k + 1}안`, h('span', { class: 'alt-count' }, size(o, k)))),
+          !VIEW && alt.options.length < 5 && h('button', { type: 'button', class: 'alt-tab alt-new', title: '안 하나 더 만들기', 'aria-label': '안 추가', onclick: () => { addAltOption(day, id); redo(); } }, '+')),
+        !VIEW && h('div', { class: 'alt-tools' },
+          h('button', {
+            type: 'button', class: `alt-add${adding ? ' on' : ''}`, title: adding ? '이 안에 장소 넣기 끝내기' : '검색해서 고르는 장소를 이 안에 넣기',
+            onclick: () => { altInsert = adding ? null : { day: day.id, id }; render(); if (!adding) $('#searchInput')?.focus(); },
+          }, adding ? '추가 끝' : '+ 장소'),
+          tool('check', `${alt.pick + 1}안으로 정하기 (다른 안은 지움)`, () => {
+            if (!confirm(`${alt.pick + 1}안으로 정할까요? 다른 안의 장소는 지워집니다.`)) return;
+            dissolveAlt(day, id); redo();
+          }),
+          tool('trash', `${alt.pick + 1}안 지우기`, () => {
+            if (size(null, alt.pick) && !confirm(`${alt.pick + 1}안을 지울까요? 이 안의 장소 ${size(null, alt.pick)}곳이 함께 지워집니다.`)) return;
+            removeAltOption(day, id); redo();
+          }, 'del'))));
+  }
+  function altEmpty(day, id) {
+    const adding = altInsert?.id === id;
+    return h('li', { class: 'alt-empty' },
+      h('div', { class: 'alt-empty-body' },
+        adding ? '위 검색창에서 장소를 고르면 이 안에 들어갑니다.' : '이 안에는 들를 곳이 없어 바로 다음 장소로 갑니다.'));
+  }
+  function altPickNote() {
+    return h('li', { class: 'alt-pick-note' },
+      h('div', { class: 'alt-pick-body' },
+        h('span', null, '1안·2안으로 나눌 구간의 ', h('b', null, '마지막 장소'), '를 고르세요.'),
+        h('button', { type: 'button', class: 'alt-pick-cancel', onclick: () => { altPick = null; render(); } }, '취소')));
   }
 
   function stopRow(day, s, i, t) {
@@ -3734,7 +3806,13 @@
         })),
       t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`),
       !s.address && !tag && !VIEW && tagChip(s, null));
-    return h('li', { class: 'row stop-row', 'data-stop-id': s.id },
+    // choosing the end of a new 1안·2안 part: from its first stop up to the next part
+    const pickFrom = altPick?.day === day.id ? day.stops.findIndex((x) => x.id === altPick.from) : -1;
+    const canEnd = pickFrom >= 0 && i >= pickFrom && day.stops.slice(pickFrom, i + 1).every((x) => !x.alt);
+    const endHere = canEnd && h('button', {
+      type: 'button', class: 'alt-end', onclick: () => { createAlt(day, pickFrom, i); refitItinerary(); saveState(); render(); },
+    }, icon('fork'), i === pickFrom ? '이 장소만 나누기' : '여기까지 나누기');
+    return h('li', { class: `row stop-row${i === 0 ? ' first' : ''}${last ? ' last' : ''}${canEnd ? ' alt-pickable' : ''}`, 'data-stop-id': s.id },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
         !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
@@ -3745,6 +3823,10 @@
           h('button', { type: 'button', class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
           !s.address && !tag && !VIEW && last && tagChip(s, null),
           h('div', { class: 'stop-actions' },
+            !VIEW && !s.alt && !altPick && h('button', {
+              type: 'button', class: 'icon-btn alt-fork', title: '여기부터 1안·2안 나누기', 'aria-label': '1안·2안 나누기',
+              onclick: () => { altPick = { day: day.id, from: s.id }; altInsert = null; render(); },
+            }, icon('fork')),
             h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
             h('button', { type: 'button', class: 'icon-btn del', title: '삭제', 'aria-label': '삭제', onclick: del }, icon('x')))),
@@ -3754,6 +3836,7 @@
           tag && tagChip(s, tag),
           s.address && h('div', { class: 'stop-addr' }, s.address),
           s.address && !tag && !VIEW && tagChip(s, null)),
+        endHere,
         depField,
         h('input', {
           class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
@@ -4927,8 +5010,9 @@
   }
 
   function addStop(p) {
-    const stop = newStop(p);
-    activeDay().stops.push(stop);
+    const stop = newStop(p), day = activeDay(), into = altInsertAt(day);
+    if (into) { stop.alt = into.id; day.stops.splice(into.at, 0, stop); }
+    else day.stops.push(stop);
     rememberRecent(p);
     if (isPhone()) setSheet('half', false);
     else if (S.panelCollapsed) {
@@ -4954,6 +5038,100 @@
       tag: guessTag({ primaryType: d?.primaryType, types: d?.types || p.types, name }) });
   }
 
+  // ── 1안·2안: a part of a day kept in two or more versions ──
+  // day.alts[id] = { pick, options: [{ stops }…], after, before }. The picked option's stops are in day.stops,
+  // side by side and marked s.alt = id (its options[pick].stops is null); the others are kept in their option.
+  // Picking another swaps them in, so times, routes, the map and sharing all work on the picked plan as before.
+  // after/before: the stops around the part, where an empty option goes.
+  let altPick = null; // { day, from }: choosing where a new part ends
+  let altInsert = null; // { day, id }: places added go into this part
+  const altRange = (day, id) => {
+    let a = -1, b = -1;
+    day.stops.forEach((s, i) => { if (s.alt === id) { if (a < 0) a = i; b = i; } });
+    return a < 0 ? null : [a, b];
+  };
+  function altAt(day, id) {
+    const r = altRange(day, id);
+    if (r) return r[0];
+    const alt = day.alts[id];
+    const after = alt.after ? day.stops.findIndex((s) => s.id === alt.after) : -1;
+    if (after >= 0) return after + 1;
+    const before = alt.before ? day.stops.findIndex((s) => s.id === alt.before) : -1;
+    if (before >= 0) return before;
+    return alt.after ? day.stops.length : 0;
+  }
+  function tidyAlts(day) {
+    const alts = day.alts || {};
+    for (const s of day.stops) if (s.alt && !alts[s.alt]) delete s.alt;
+    for (const [id, alt] of Object.entries(alts)) {
+      if (!alt || !Array.isArray(alt.options) || alt.options.length < 2) { dissolveAlt(day, id); continue; }
+      alt.pick = Math.max(0, Math.min(alt.options.length - 1, alt.pick | 0));
+      alt.options.forEach((o, k) => { o.stops = k === alt.pick ? null : Array.isArray(o.stops) ? o.stops : []; });
+      // one run: a stop left apart from it is no longer in the part
+      let run = 0;
+      day.stops.forEach((s, i) => {
+        if (s.alt !== id) { if (run === 1) run = 2; return; }
+        if (run === 2) delete s.alt; else run = 1;
+      });
+      const r = altRange(day, id);
+      if (r) { alt.after = day.stops[r[0] - 1]?.id ?? null; alt.before = day.stops[r[1] + 1]?.id ?? null; }
+    }
+    if (day.alts && !Object.keys(day.alts).length) delete day.alts;
+  }
+  // keeps the picked option as the plain plan
+  function dissolveAlt(day, id) {
+    for (const s of day.stops) if (s.alt === id) delete s.alt;
+    if (day.alts) delete day.alts[id];
+    if (day.alts && !Object.keys(day.alts).length) delete day.alts;
+    if (altInsert?.id === id) altInsert = null;
+  }
+  function switchAlt(day, id, k) {
+    const alt = day.alts?.[id];
+    if (!alt || k === alt.pick || !alt.options[k]) return;
+    const at = altAt(day, id), r = altRange(day, id);
+    alt.options[alt.pick].stops = r ? day.stops.splice(r[0], r[1] - r[0] + 1) : [];
+    const incoming = alt.options[k].stops || [];
+    for (const s of incoming) s.alt = id;
+    day.stops.splice(at, 0, ...incoming);
+    alt.options[k].stops = null;
+    alt.pick = k;
+    // the stop after the part now comes from somewhere else: its saved route choice no longer fits
+    const next = day.stops[at + incoming.length];
+    if (next) { delete next.routePick; delete next.routeTime; }
+    if (altInsert?.id === id && altInsert.day === day.id) altInsert = null;
+  }
+  function createAlt(day, from, to) {
+    const id = uid('a');
+    for (let i = from; i <= to; i++) day.stops[i].alt = id;
+    day.alts ||= {};
+    day.alts[id] = { pick: 0, options: [{ stops: null }, { stops: [] }] };
+    altPick = null;
+    tidyAlts(day);
+    switchAlt(day, id, 1); // straight to the new, empty 2안, to fill it
+  }
+  function addAltOption(day, id) {
+    const alt = day.alts?.[id];
+    if (!alt) return;
+    alt.options.push({ stops: [] });
+    switchAlt(day, id, alt.options.length - 1);
+  }
+  function removeAltOption(day, id) {
+    const alt = day.alts?.[id];
+    if (!alt) return;
+    const k = alt.pick;
+    switchAlt(day, id, k === 0 ? 1 : k - 1);
+    alt.options.splice(k, 1);
+    if (alt.pick > k) alt.pick--;
+    if (alt.options.length < 2) dissolveAlt(day, id);
+  }
+  // where places go while "장소 추가" of a part is on: the end of the part
+  function altInsertAt(day) {
+    const id = altInsert?.day === day.id && day.alts?.[altInsert.id] ? altInsert.id : null;
+    if (!id) return null;
+    const r = altRange(day, id);
+    return { id, at: r ? r[1] + 1 : altAt(day, id) };
+  }
+
   function moveStop(day, stop, to) {
     const { stops } = day;
     const from = stops.indexOf(stop);
@@ -4961,6 +5139,10 @@
     const previous = new Map(stops.map((s, i) => [s, stops[i - 1]]));
     stops.splice(from, 1);
     stops.splice(to, 0, stop);
+    // into a part when put between two of its stops; out of it when put away from all of them
+    const prevAlt = stops[to - 1]?.alt, nextAlt = stops[to + 1]?.alt;
+    if (prevAlt && prevAlt === nextAlt) stop.alt = prevAlt;
+    else if (!stop.alt || (prevAlt !== stop.alt && nextAlt !== stop.alt)) delete stop.alt;
     // A saved route is tied to its two endpoints.
     stops.forEach((s, i) => {
       if (previous.get(s) === stops[i - 1]) return;
@@ -6737,6 +6919,9 @@
   function viewPayload(srcDays) {
     const days = clone(srcDays), routes = {};
     for (const d of days) {
+      // the plan as picked: the other options' routes were never fetched
+      delete d.alts;
+      for (const s of d.stops) delete s.alt;
       const legs = computeSchedule(d).legs;
       legs.forEach((leg, i) => {
         const b = d.stops[i + 1];

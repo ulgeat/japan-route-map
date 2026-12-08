@@ -10,6 +10,8 @@
   --border-strong: #d0d0cb;
   --accent: #c8102e;
   --accent-soft: #fbe9ec;
+  --alt: #5b5bd6;
+  --alt-band: #eeeefb;
   --accent-text: #ffffff;
   --warn: #8a5a00;
   --warn-bg: #fdf1dc;
@@ -37,6 +39,8 @@
     --border-strong: #3a3d44;
     --accent: #ff4d63;
     --accent-soft: #3a1a20;
+    --alt: #9b9cf5;
+    --alt-band: #212336;
     --accent-text: #141518;
     --warn: #f3c06b;
     --warn-bg: #3a2d15;
@@ -228,7 +232,8 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 }
 .stop-row .rail::before { top: 0; height: 12px; }
 .stop-row .rail::after { top: 38px; bottom: 0; }
-.stop-row:first-child .rail::before, .stop-row:last-child .rail::after { display: none; }
+.stop-row:first-child .rail::before, .stop-row:last-child .rail::after,
+.stop-row.first .rail::before, .stop-row.last .rail::after { display: none; }
 .num {
   position: relative; z-index: 1; margin-top: 8px;
   width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff;
@@ -1142,3 +1147,44 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .slc-route li button { width: 100%; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .slc-route li button:hover { color: var(--text); text-decoration: underline; }
 .slc-links { margin-top: 4px; }
+
+/* 1안·2안: a part of the day in two or more versions, one tinted band (tabs, the routes in and out, its stops) */
+.itinerary > .in-alt { background: var(--alt-band); margin: 0 -6px; padding-left: 6px; padding-right: 6px; box-shadow: inset 3px 0 0 var(--alt); }
+.itinerary > .alt-last { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; padding-bottom: 6px; margin-bottom: 6px; }
+.itinerary > .in-alt .num { box-shadow: 0 0 0 3px var(--alt-band); }
+.alt-head { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; align-items: center;
+  padding-top: 8px; padding-bottom: 6px; margin-top: 4px; border-top-left-radius: 12px; border-top-right-radius: 12px; }
+.alt-label { grid-column: 2; display: grid; place-items: center; color: var(--alt); }
+.alt-label svg, .alt-end svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.alt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.alt-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--alt) 12%, var(--surface)); }
+.alt-tab { border: 0; background: transparent; color: var(--text-2); font: 650 13px/1 var(--font); padding: 6px 9px; border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.alt-tab:hover:not(:disabled):not(.on) { color: var(--text); background: color-mix(in srgb, var(--alt) 10%, transparent); }
+.alt-tab.on { background: var(--alt); color: #fff; box-shadow: var(--shadow-sm); }
+.alt-tab:disabled { opacity: .45; cursor: default; }
+.alt-count { font-size: 11px; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
+.alt-new { color: var(--alt); font-size: 16px; padding: 4px 9px; }
+.alt-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
+.alt-add { border: 1px solid color-mix(in srgb, var(--alt) 40%, transparent); background: var(--surface); color: var(--alt);
+  font: 650 12px/1 var(--font); padding: 6px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap; margin-right: 2px; }
+.alt-add:hover { background: color-mix(in srgb, var(--alt) 10%, var(--surface)); }
+.alt-add.on { background: var(--alt); border-color: var(--alt); color: #fff; }
+.alt-tool:hover:not(:disabled) { color: var(--alt); background: color-mix(in srgb, var(--alt) 12%, transparent); }
+.alt-empty { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; padding-bottom: 8px; }
+.alt-empty-body { grid-column: 3; border: 1.5px dashed color-mix(in srgb, var(--alt) 45%, transparent); border-radius: var(--radius);
+  padding: 12px 14px; color: var(--text-2); font-size: 13px; line-height: 1.45; background: color-mix(in srgb, var(--surface) 60%, transparent); }
+.alt-fork { color: var(--muted); }
+.alt-fork:hover:not(:disabled) { color: var(--alt) !important; background: color-mix(in srgb, var(--alt) 12%, transparent) !important; }
+.alt-end { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 8px;
+  border: 0; border-radius: 9px; background: var(--alt); color: #fff; font: 650 13px/1 var(--font); padding: 9px 10px; cursor: pointer; }
+.alt-end:hover { filter: brightness(1.06); }
+.stop-row.alt-pickable .card.stop { border-color: color-mix(in srgb, var(--alt) 50%, var(--border)); }
+.alt-pick-note { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; padding: 4px 0 8px; }
+.alt-pick-body { grid-column: 2 / 4; display: flex; align-items: center; gap: 8px; padding: 9px 10px 9px 12px; border-radius: 10px;
+  background: var(--alt-band); color: var(--text); font-size: 13px; box-shadow: inset 3px 0 0 var(--alt); }
+.alt-pick-body b { color: var(--alt); }
+.alt-pick-cancel { margin-left: auto; border: 0; background: transparent; color: var(--muted); font: 600 13px/1 var(--font); cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+.alt-pick-cancel:hover { color: var(--text); background: var(--surface-2); }
+.itinerary.reordering .alt-empty { display: none; }
+@media (prefers-color-scheme: dark) { .alt-tab.on, .alt-add.on, .alt-end { color: #15162a; } }

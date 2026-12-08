@@ -3249,6 +3249,28 @@
       if (window.JRMStationDetail && params.get('detail') !== '0' && !this.detail) {
         try {
           this.detail = window.JRMStationDetail.attach({ map: this.map, under: 'jrm-casing', onFocus: () => { if (isPhone()) setSheet('peek'); }, lineInfo: detailLineInfo, onLine: showStationLine });
+          // a line badge under the mouse: its station's trains fetched ahead, ready when it is clicked
+          this.map.on('mouseenter', 'jrm-sd-line', (e) => {
+            const f = e.features?.[0], st = f && stationsData?.stations[Number(f.properties.st)];
+            if (!st || f.properties.st === '' || f.properties.st == null) return;
+            const [lng, lat] = f.geometry.coordinates;
+            stationDepartures(st, { lat, lng }, false).catch(() => {});
+          });
+          // the badges in view once the map stops: their stations' stops looked up ahead (kept 30 days), so even
+          // a first tap asks only for the trains (0.7 s instead of 1.3–4 s)
+          const stopsAhead = () => {
+            if (this.map.getZoom() < 16.4 || !this.map.getLayer('jrm-sd-line')) return;
+            // (the station data may still be coming: wait for it rather than skip)
+            if (!stationsData) { loadStations().then(() => { if (stationsData) stopsAhead(); }); return; }
+            for (const f of this.map.queryRenderedFeatures({ layers: ['jrm-sd-line'] }).slice(0, 6)) {
+              const st = f.properties.st === '' || f.properties.st == null ? null : stationsData.stations[Number(f.properties.st)];
+              if (!st) continue;
+              const [lng, lat] = f.geometry.coordinates;
+              stationStops(st, { lat, lng }, STATION_RAIL_MODES).catch(() => {});
+            }
+          };
+          // (once drawn: right when the map stops, the station map's tiles and badges are not there yet)
+          this.map.on('moveend', () => this.map.once('idle', stopsAhead));
         } catch (e) { console.warn('station detail map', e); }
       }
     }
@@ -5885,50 +5907,85 @@
     return !!reading && reading === stReading(b);
   };
   const stationDepartureKey = (n) => stKey(n).replace(/^(?:JR|OsakaMetro|東京メトロ|東京地下鉄|都営)[,、]*/i, '').replace(/・.*$/, '');
-  let lastStationDepartures;
 
-  function stationDepartures(st, point, highspeed) {
+  // A station's stops in the timetable feeds, kept (they hardly change): the card's first request (map/stops,
+  // 0.6–1.8 s) is then skipped on any later visit. [stopId…] by station and place, 30 days, latest 400.
+  const LS_STATION_STOPS = 'jrm:stationstops';
+  let stationStopsMemo = null;
+  const transitousJson = async (endpoint, query) => {
+    const r = await fetch(`https://api.transitous.org/api/v6/${endpoint}?${query}`,
+      { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error(`Transitous HTTP ${r.status}`);
+    return r.json();
+  };
+  const stationStopsPending = new Map(); // (one lookup at a time for a key: ahead-of-time and a tap share it)
+  function stationStops(st, point, modes) {
+    stationStopsMemo ||= load(LS_STATION_STOPS, {}) || {};
+    const key = `${st[0]}/${point.lat.toFixed(3)}/${point.lng.toFixed(3)}/${modes}`;
+    const had = stationStopsMemo[key];
+    if (had && Date.now() - had.at < 30 * 86400000) return Promise.resolve(had.stops);
+    if (!stationStopsPending.has(key)) {
+      const job = lookUpStationStops(st, point, modes, key);
+      stationStopsPending.set(key, job);
+      job.finally(() => stationStopsPending.delete(key)).catch(() => {});
+    }
+    return stationStopsPending.get(key);
+  }
+  async function lookUpStationStops(st, point, modes, key) {
+    const radius = 0.006;
+    const bounds = new URLSearchParams({ min: `${point.lat - radius},${point.lng - radius}`, max: `${point.lat + radius},${point.lng + radius}`, modes });
+    const places = (await transitousJson('map/stops', bounds)).filter((p) => p.stopId && sameStationName(jaPart(p.name), st[0]));
+    const stopDistance = (p) => haversine(point, { lat: p.lat, lng: p.lon });
+    // the nearest stops of each feed: a station can be in two (Tokyo's named one, JR's numbered one: at
+    // 横浜 the nearest was the numbered one, and only one line in ten could be told apart)
+    // (and up to three of one feed: JR 難波 and 南海 難波, or 博多's JR and Shinkansen stops, are each
+    // their own stop in the numbered feed)
+    const byFeed = new Map();
+    for (const p of places.sort((a, b) => stopDistance(a) - stopDistance(b))) {
+      const feed = String(p.stopId).split('_')[0], list = byFeed.get(feed) || byFeed.set(feed, []).get(feed);
+      if (list.length < 3) list.push(p);
+    }
+    const stops = [...byFeed.values()].flatMap((list, k) => list.map((p, n) => [n, k, p]))
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2].stopId).slice(0, 6);
+    stationStopsMemo[key] = { at: Date.now(), stops };
+    const keys = Object.keys(stationStopsMemo);
+    if (keys.length > 400) keys.sort((a, b) => stationStopsMemo[a].at - stationStopsMemo[b].at).slice(0, keys.length - 400).forEach((k) => delete stationStopsMemo[k]);
+    store(LS_STATION_STOPS, stationStopsMemo);
+    return stops;
+  }
+  // (names as "保土ケ谷 Hodogaya" in the named feed: the Japanese only, as the line data spells them)
+  function plainDeparture(r) {
+    if (r.place) r.place.name = jaPart(r.place.name);
+    for (const x of r.nextStops || []) x.name = jaPart(x.name);
+    if (r.tripTo?.name) r.tripTo.name = jaPart(r.tripTo.name);
+    if (r.routeLongName) r.routeLongName = jaPart(r.routeLongName);
+    return r;
+  }
+  // The next departures at a station from all its stops. onPart(rows so far) as each stop answers: the card
+  // shows the first trains without waiting for the slowest stop. Kept 45 s for the latest 8 stations, so a
+  // badge looked at (hovered) first is ready when it is opened.
+  const recentDepartures = new Map();
+  function stationDepartures(st, point, highspeed, onPart) {
     const modes = highspeed ? 'HIGHSPEED_RAIL' : STATION_RAIL_MODES;
     const key = `${st[0]}/${point.lat.toFixed(3)}/${point.lng.toFixed(3)}/${modes}`;
-    if (lastStationDepartures?.key === key && Date.now() - lastStationDepartures.at < 45000) return lastStationDepartures.job;
-    const options = { headers: { Accept: 'application/json', 'X-Client-Id': 'japan-route-map' }, signal: AbortSignal.timeout(10000) };
-    const fetchJson = async (endpoint, query) => {
-      const r = await fetch(`https://api.transitous.org/api/v6/${endpoint}?${query}`, options);
-      if (!r.ok) throw new Error(`Transitous HTTP ${r.status}`);
-      return r.json();
-    };
+    const had = recentDepartures.get(key);
+    if (had && Date.now() - had.at < 45000) return had.job;
+    const usable = (r) => (r.place?.departure || r.place?.scheduledDeparture) && !r.tripCancelled && !r.cancelled &&
+      !String(r.pickupDropoffType || r.place?.pickupType || '').startsWith('NOT_ALLOWED') && sameStationName(r.place.name, st[0]);
     const job = (async () => {
-      const radius = 0.006;
-      const bounds = new URLSearchParams({ min: `${point.lat - radius},${point.lng - radius}`, max: `${point.lat + radius},${point.lng + radius}`, modes });
-      const places = (await fetchJson('map/stops', bounds)).filter((p) => p.stopId && sameStationName(jaPart(p.name), st[0]));
-      const stopDistance = (p) => haversine(point, { lat: p.lat, lng: p.lon });
-      // the nearest stops of each feed: a station can be in two (Tokyo's named one, JR's numbered one: at
-      // 横浜 the nearest was the numbered one, and only one line in ten could be told apart)
-      // (and up to three of one feed: JR 難波 and 南海 難波, or 博多's JR and Shinkansen stops, are each
-      // their own stop in the numbered feed)
-      const byFeed = new Map();
-      for (const p of places.sort((a, b) => stopDistance(a) - stopDistance(b))) {
-        const feed = String(p.stopId).split('_')[0], list = byFeed.get(feed) || byFeed.set(feed, []).get(feed);
-        if (list.length < 3) list.push(p);
-      }
-      const stops = [...byFeed.values()].flatMap((list, k) => list.map((p, n) => [n, k, p])).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 6);
-      if (!stops.length) return [];
-      const lists = await Promise.all(stops.map((stop) => fetchJson('stoptimes',
-        new URLSearchParams({ stopId: stop.stopId, n: highspeed ? '48' : '64', mode: modes, fetchStops: 'true', withAlerts: 'false' }))
-        .then((j) => j.stopTimes || [], () => [])));
-      // (names as "保土ケ谷 Hodogaya" in the named feed: the Japanese only, as the line data spells them)
-      const stopTimes = lists.flat().map((r) => {
-        if (r.place) r.place.name = jaPart(r.place.name);
-        for (const x of r.nextStops || []) x.name = jaPart(x.name);
-        if (r.tripTo?.name) r.tripTo.name = jaPart(r.tripTo.name);
-        if (r.routeLongName) r.routeLongName = jaPart(r.routeLongName);
-        return r;
-      });
-      return stopTimes.filter((r) => (r.place?.departure || r.place?.scheduledDeparture) && !r.tripCancelled && !r.cancelled &&
-        !String(r.pickupDropoffType || r.place?.pickupType || '').startsWith('NOT_ALLOWED') && sameStationName(jaPart(r.place.name), st[0]));
+      const stops = await stationStops(st, point, modes);
+      const rows = [];
+      await Promise.all(stops.map((stopId) => transitousJson('stoptimes',
+        new URLSearchParams({ stopId, n: highspeed ? '48' : '64', mode: modes, fetchStops: 'true', withAlerts: 'false' }))
+        .then((j) => {
+          rows.push(...(j.stopTimes || []).map(plainDeparture).filter(usable));
+          onPart?.(rows.slice());
+        }, () => {})));
+      return rows;
     })();
-    const entry = lastStationDepartures = { key, at: Date.now(), job };
-    job.catch(() => { if (lastStationDepartures === entry) lastStationDepartures = null; });
+    recentDepartures.set(key, { at: Date.now(), job });
+    if (recentDepartures.size > 8) recentDepartures.delete(recentDepartures.keys().next().value);
+    job.catch(() => { if (recentDepartures.get(key)?.job === job) recentDepartures.delete(key); });
     return job;
   }
 
@@ -6020,7 +6077,12 @@
         meta.line && !meta.pattern && !lineShapes ? loadLineShapes().then(() => {
           if (stationLineShown === selection && selection.request === request) renderPlaceCard();
         }) : null,
-        (selection.st && (meta.line || meta.pattern) ? stationDepartures(selection.st, selection.point, !!meta.pattern && !id.startsWith('rail:')) : Promise.resolve([]))
+        (selection.st && (meta.line || meta.pattern) ? stationDepartures(selection.st, selection.point, !!meta.pattern && !id.startsWith('rail:'), (rows) => {
+          // (the first stops' trains while the others are still coming)
+          if (stationLineShown !== selection || selection.request !== request) return;
+          selection.departures = departuresOnLine(rows, meta, selection.st);
+          if (selection.departures.length) renderPlaceCard();
+        }) : Promise.resolve([]))
           .then((rows) => { request.rows = rows; }, () => { request.failed = true; }),
       ]);
       if (stationLineShown !== selection || selection.request !== request) return;
@@ -6166,7 +6228,7 @@
       h('div', { class: 'slc-times-head' },
         h('span', { class: 'slc-tag' }, '시간표'),
         h('span', { class: 'slc-now' }, `일본 ${fmtHM(nowJst)}`),
-        h('button', { type: 'button', class: 'icon-btn slc-refresh', title: '새로고침', 'aria-label': '새로고침', onclick: () => { lastStationDepartures = null; selectStationLine(selection, selection.id); } }, icon('refresh'))),
+        h('button', { type: 'button', class: 'icon-btn slc-refresh', title: '새로고침', 'aria-label': '새로고침', onclick: () => { recentDepartures.clear(); selectStationLine(selection, selection.id); } }, icon('refresh'))),
       dirs.length ? h('div', { class: 'slc-dirs' }, dirs.map(dirCard))
         : h('p', { class: 'pc-unknown', role: 'status' }, loading ? '시간표 불러오는 중…' : failed ? '출발 정보를 불러오지 못했습니다.' : '해당 노선의 출발 정보를 확인할 수 없습니다.'));
 

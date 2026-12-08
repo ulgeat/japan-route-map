@@ -65,6 +65,7 @@
     refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.2h-4.2"/>',
     tag: '<path d="M3.5 12.3V4.5a1 1 0 0 1 1-1h7.8l8.2 8.2a1 1 0 0 1 0 1.4l-7.4 7.4a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.2"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    more: '<circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/>',
     fork: '<circle cx="6" cy="4.5" r="2"/><circle cx="6" cy="19.5" r="2"/><circle cx="18" cy="6.5" r="2"/><path d="M6 6.5v11M18 8.5c0 4.5-4 5-8.5 6.6A3.6 3.6 0 0 0 6 17.5"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     bus: '<path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/>', // Material Icons directions_bus (Apache 2.0)
@@ -3759,23 +3760,49 @@
             type: 'button', role: 'tab', class: `alt-tab${k === alt.pick ? ' on' : ''}`, 'aria-selected': String(k === alt.pick),
             title: `${k + 1}안 · 장소 ${size(o, k)}곳`, disabled: VIEW && k !== alt.pick,
             onclick: () => { switchAlt(day, id, k); redo(); },
-          }, `${k + 1}안`, h('span', { class: 'alt-count' }, size(o, k)))),
+          }, `${k + 1}안`)),
           !VIEW && alt.options.length < 5 && h('button', { type: 'button', class: 'alt-tab alt-new', title: '안 하나 더 만들기', 'aria-label': '안 추가', onclick: () => { addAltOption(day, id); redo(); } }, '+')),
-        !VIEW && h('div', { class: 'alt-tools' },
-          h('button', {
-            type: 'button', class: 'alt-keep', title: `${alt.pick + 1}안으로 정하고 다른 안은 지우기`,
-            onclick: () => {
-              if (!confirm(`${alt.pick + 1}안으로 확정할까요? 다른 안의 장소는 지워집니다.`)) return;
-              dissolveAlt(day, id); redo();
-            },
-          }, '확정'),
-          h('button', {
-            type: 'button', class: 'alt-del', title: `${alt.pick + 1}안과 그 장소 지우기`,
-            onclick: () => {
-              if (size(null, alt.pick) && !confirm(`${alt.pick + 1}안을 지울까요? 이 안의 장소 ${size(null, alt.pick)}곳이 함께 지워집니다.`)) return;
-              removeAltOption(day, id); redo();
-            },
-          }, icon('trash'), `${alt.pick + 1}안 지우기`))));
+        !VIEW && h('button', {
+          type: 'button', class: 'icon-btn alt-more', title: `${alt.pick + 1}안 확정·지우기`, 'aria-label': '안 메뉴', 'aria-haspopup': 'menu',
+          onclick: (e) => {
+            const n = alt.pick + 1, count = size(null, alt.pick);
+            altMenu(e.currentTarget, [
+              [icon('check'), `${n}안으로 확정`, '', () => {
+                if (!confirm(`${n}안으로 확정할까요? 다른 안의 장소는 지워집니다.`)) return;
+                dissolveAlt(day, id); redo();
+              }],
+              [icon('trash'), `${n}안 지우기`, 'danger', () => {
+                if (count && !confirm(`${n}안을 지울까요? 이 안의 장소 ${count}곳이 함께 지워집니다.`)) return;
+                removeAltOption(day, id); redo();
+              }],
+            ]);
+          },
+        }, icon('more'))));
+  }
+  // a small menu under a part's ⋯ button: [[icon, label, class, run]…]; closes on a pick, a click elsewhere or Esc
+  function closeAltMenu() { $('#altMenu')?.remove(); }
+  function altMenu(opener, items) {
+    if ($('#altMenu')) { closeAltMenu(); return; }
+    const menu = h('div', { id: 'altMenu', class: 'alt-menu', role: 'menu' },
+      ...items.map(([ic, label, cls, run]) => h('button', {
+        type: 'button', role: 'menuitem', class: `alt-menu-item ${cls}`,
+        onclick: () => { closeAltMenu(); run(); },
+      }, ic, label)));
+    document.body.append(menu);
+    const r = opener.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${r.bottom + menu.offsetHeight + 4 > innerHeight - 8 ? r.top - menu.offsetHeight - 4 : r.bottom + 4}px`;
+    menu.querySelector('button').focus({ preventScroll: true });
+    const away = (e) => {
+      if (e.type === 'keydown' ? e.key !== 'Escape' : e.target.closest?.('#altMenu, .alt-more')) return;
+      closeAltMenu();
+      window.removeEventListener('pointerdown', away, true);
+      window.removeEventListener('keydown', away, true);
+      if (e.type === 'keydown') opener.focus({ preventScroll: true });
+    };
+    window.addEventListener('pointerdown', away, true);
+    window.addEventListener('keydown', away, true);
+    document.querySelector('#panel')?.addEventListener('scroll', closeAltMenu, { once: true });
   }
   // the row at the bottom of a part: while a stop is dragged, drop it here into the picked option
   function altSlot(day, id) {
@@ -7218,12 +7245,13 @@
           y += 36;
         }
         if (notes && s.note?.trim()) {
+          // (the same space above the first line's letters as below the last's)
           ctx.font = picFont(500, 27);
-          const noteLines = picWrap(ctx, s.note.trim(), textW - 32);
-          const nh = noteLines.length * 40 + 24;
+          const noteLines = picWrap(ctx, s.note.trim(), textW - 40), padY = 18, lineH = 40, glyphH = 27;
+          const nh = padY * 2 + (noteLines.length - 1) * lineH + glyphH;
           y += 16;
           if (draw) { picRound(ctx, textX, y, textW, nh, 16); ctx.fillStyle = PIC.soft; ctx.fill(); }
-          noteLines.forEach((l, k) => text(l, textX + 16, y + 40 + k * 40 - 8, picFont(500, 27), PIC.ink2));
+          noteLines.forEach((l, k) => text(l, textX + 20, y + padY + 22 + k * lineH, picFont(500, 27), PIC.ink2));
           y += nh;
         }
         y += 30;

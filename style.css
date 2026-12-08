@@ -1159,21 +1159,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   padding-top: 8px; padding-bottom: 6px; margin-top: 4px; border-top-left-radius: 12px; border-top-right-radius: 12px; }
 .alt-label { grid-column: 2; display: grid; place-items: center; color: var(--alt); }
 .alt-label svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.alt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.alt-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .alt-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--alt) 12%, var(--surface)); }
 .alt-tab { border: 0; background: transparent; color: var(--text-2); font: 650 13px/1 var(--font); padding: 6px 9px; border-radius: 7px; cursor: pointer;
   display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .alt-tab:hover:not(:disabled):not(.on) { color: var(--text); background: color-mix(in srgb, var(--alt) 10%, transparent); }
 .alt-tab.on { background: var(--alt); color: #fff; box-shadow: var(--shadow-sm); }
 .alt-tab:disabled { opacity: .45; cursor: default; }
-.alt-count { font-size: 11px; font-weight: 600; opacity: .7; font-variant-numeric: tabular-nums; }
 .alt-new { color: var(--alt); font-size: 16px; padding: 4px 9px; }
-.alt-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
 .alt-tool:hover:not(:disabled) { color: var(--alt); background: color-mix(in srgb, var(--alt) 12%, transparent); }
-.alt-del { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: var(--muted);
-  font: 600 12px/1 var(--font); padding: 6px 6px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
-.alt-del svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.alt-del:hover { color: var(--accent); background: var(--accent-soft); }
 .alt-slot { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; }
 .alt-slot-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; }
 .alt-make { display: inline-flex; align-items: center; gap: 3px; height: 26px; margin-right: 2px; border: 0; background: transparent; color: var(--muted);
@@ -1194,9 +1188,6 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .itinerary.reordering .alt-slot { padding-bottom: 4px; }
 .stop-drop-line.in-alt { --line: var(--alt) !important; }
 @media (prefers-color-scheme: dark) { .alt-tab.on { color: #15162a; } }
-.alt-keep { border: 0; background: color-mix(in srgb, var(--alt) 12%, transparent); color: var(--alt); font: 700 12px/1 var(--font);
-  padding: 6px 9px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
-.alt-keep:hover { background: var(--alt); color: #fff; }
 
 /* 사진으로 공유 */
 .share-pic { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
@@ -1204,3 +1195,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .pic-out { display: flex; flex-direction: column; gap: 10px; }
 .pic-out img { display: block; width: 100%; max-height: 46vh; object-fit: contain; object-position: top; border-radius: 10px;
   border: 1px solid var(--border); background: #fff; }
+
+.alt-more { margin-left: auto; flex: none; }
+.alt-more svg { fill: currentColor; stroke: none; width: 17px; height: 17px; }
+.alt-more:hover:not(:disabled) { color: var(--alt); background: color-mix(in srgb, var(--alt) 12%, transparent); }
+.alt-menu { position: fixed; z-index: 90; min-width: 160px; padding: 5px; border-radius: 12px; background: var(--surface);
+  border: 1px solid var(--border); box-shadow: 0 8px 28px rgba(0, 0, 0, .14); display: flex; flex-direction: column; }
+.alt-menu-item { display: flex; align-items: center; gap: 9px; border: 0; background: transparent; color: var(--text);
+  font: 600 13.5px/1 var(--font); padding: 10px 12px; border-radius: 8px; cursor: pointer; text-align: left; white-space: nowrap; }
+.alt-menu-item svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--alt); }
+.alt-menu-item:hover, .alt-menu-item:focus-visible { background: var(--surface-2); outline: none; }
+.alt-menu-item.danger, .alt-menu-item.danger svg { color: var(--accent); }
+.alt-menu-item.danger:hover { background: var(--accent-soft); }

@@ -1173,7 +1173,6 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .alt-tool:hover:not(:disabled) { color: var(--alt); background: color-mix(in srgb, var(--alt) 12%, transparent); }
 .alt-slot { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; padding-top: 2px; }
 .alt-slot-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; }
-.alt-slot-note { color: var(--text-2); font-size: 13px; line-height: 1.45; padding: 2px 2px 0; }
 .alt-slot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .alt-slot .alt-add { flex: 1 1 auto; margin: 0; padding: 10px 12px; border-radius: var(--radius); border: 1.5px dashed color-mix(in srgb, var(--alt) 50%, transparent);
   background: color-mix(in srgb, var(--surface) 70%, transparent); font-size: 13px; text-align: center; }
@@ -1184,10 +1183,17 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .alt-make svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .alt-make:hover { color: var(--alt); background: color-mix(in srgb, var(--alt) 10%, transparent); }
 .alt-drop { display: none; }
-.itinerary.reordering .alt-slot .alt-add, .itinerary.reordering .alt-slot-note { display: none; }
+.itinerary.reordering .alt-slot .alt-add { display: none; }
 .itinerary.reordering .alt-drop { display: block; padding: 10px 12px; border-radius: var(--radius); text-align: center;
-  border: 1.5px dashed color-mix(in srgb, var(--alt) 50%, transparent); color: var(--alt); font: 600 12.5px/1.3 var(--font); }
-.itinerary.reordering .alt-slot.drop-on .alt-drop { border-style: solid; border-color: var(--alt); background: var(--alt); color: #fff; }
+  border: 1.5px dashed color-mix(in srgb, var(--alt) 50%, transparent); color: var(--alt); font: 600 12.5px/1.3 var(--font);
+  transition: background-color .14s, color .14s, border-color .14s, transform .14s, box-shadow .14s; }
+.itinerary.reordering .alt-slot.drop-on .alt-drop { border-style: solid; border-color: var(--alt); background: var(--alt); color: #fff;
+  transform: scale(1.02); box-shadow: 0 4px 14px color-mix(in srgb, var(--alt) 35%, transparent); }
+/* the drop point opens: rows from there slide down (inside a part its band stays whole: padding, not margin) */
+.itinerary.reordering > li { transition: padding-top .14s ease-out, margin-top .14s ease-out; }
+.itinerary.reordering > li.gap-before:not(.alt-head) { padding-top: 18px; }
+.itinerary.reordering > li.alt-head.gap-before { margin-top: 22px; }
+@media (prefers-reduced-motion: reduce) { .itinerary.reordering > li, .itinerary.reordering .alt-drop { transition: none; } }
 .itinerary.reordering .alt-slot { padding-bottom: 4px; }
 .stop-drop-line.in-alt { --line: var(--alt) !important; }
 @media (prefers-color-scheme: dark) { .alt-tab.on, .alt-add.on { color: #15162a; } }

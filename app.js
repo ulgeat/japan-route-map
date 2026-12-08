@@ -3538,7 +3538,6 @@
     }
     const day = activeDay();
     tidyAlts(day);
-    if (altPick && altPick.day !== day.id) altPick = null;
     if (altInsert && !altInsertAt(day)) altInsert = null;
     const sched = computeSchedule(day);
 
@@ -3727,20 +3726,30 @@
       (empties.get(at) || empties.set(at, []).get(at)).push(id);
     }
     const band = (el, id) => { el.classList.add('in-alt'); el.dataset.alt = id; return el; };
-    const emptyPart = (id) => [band(altHead(day, id), id), band(altEmpty(day, id), id)];
-    const picking = altPick && day.stops.findIndex((s) => s.id === altPick.from);
+    const emptyPart = (id) => [band(altHead(day, id), id), band(altSlot(day, id, true), id)];
     day.stops.forEach((s, i) => {
       const prev = day.stops[i - 1], here = empties.get(i) || [];
+      // (the part before ends: its "add a place" row after its last stop, before the route out of it)
+      if (prev?.alt && prev.alt !== s.alt) rows.push(band(altSlot(day, prev.alt), prev.alt));
       for (const id of here) rows.push(...emptyPart(id));
       if (s.alt && prev?.alt !== s.alt) rows.push(band(altHead(day, s.alt), s.alt));
-      if (picking === i) rows.push(altPickNote());
       if (i > 0) {
-        const leg = legRow(day, sched.legs[i - 1], i), id = s.alt || here.at(-1) || prev.alt;
+        const leg = legRow(day, sched.legs[i - 1], i), id = s.alt;
+        // a new part from here: "+ 다른 안" on the route into a stop that is in no part yet
+        if (!VIEW && !s.alt && !here.length) {
+          const at = leg.querySelector('.leg-head');
+          at?.append(h('button', {
+            type: 'button', class: 'alt-make', title: `${s.name}부터 다른 안 만들기 (1안·2안)`,
+            onclick: () => { createAlt(day, i, i); refitItinerary(); saveState(); render(); },
+          }, icon('fork'), '다른 안'));
+        }
         rows.push(id ? band(leg, id) : leg);
       }
       const row = stopRow(day, s, i, sched.stops[i]);
       rows.push(s.alt ? band(row, s.alt) : row);
     });
+    const tail = day.stops.at(-1)?.alt;
+    if (tail) rows.push(band(altSlot(day, tail), tail));
     for (const id of empties.get(day.stops.length) || []) rows.push(...emptyPart(id));
     // the band's last row gets the rounded bottom
     rows.forEach((el, k) => { if (el.dataset.alt && rows[k + 1]?.dataset.alt !== el.dataset.alt) el.classList.add('alt-last'); });
@@ -3751,7 +3760,6 @@
     const alt = day.alts[id], r = altRange(day, id);
     const size = (o, k) => (k === alt.pick ? (r ? r[1] - r[0] + 1 : 0) : o.stops.length);
     const redo = () => { refitItinerary(); saveState(); render(); };
-    const adding = altInsert?.id === id;
     const tool = (name, title, onclick, cls = '') => h('button', { type: 'button', class: `icon-btn alt-tool ${cls}`, title, 'aria-label': title, onclick }, icon(name));
     return h('li', { class: 'alt-head' },
       h('div', { class: 'alt-label' }, icon('fork')),
@@ -3764,10 +3772,6 @@
           }, `${k + 1}안`, h('span', { class: 'alt-count' }, size(o, k)))),
           !VIEW && alt.options.length < 5 && h('button', { type: 'button', class: 'alt-tab alt-new', title: '안 하나 더 만들기', 'aria-label': '안 추가', onclick: () => { addAltOption(day, id); redo(); } }, '+')),
         !VIEW && h('div', { class: 'alt-tools' },
-          h('button', {
-            type: 'button', class: `alt-add${adding ? ' on' : ''}`, title: adding ? '이 안에 장소 넣기 끝내기' : '검색해서 고르는 장소를 이 안에 넣기',
-            onclick: () => { altInsert = adding ? null : { day: day.id, id }; render(); if (!adding) $('#searchInput')?.focus(); },
-          }, adding ? '추가 끝' : '+ 장소'),
           tool('check', `${alt.pick + 1}안으로 정하기 (다른 안은 지움)`, () => {
             if (!confirm(`${alt.pick + 1}안으로 정할까요? 다른 안의 장소는 지워집니다.`)) return;
             dissolveAlt(day, id); redo();
@@ -3777,17 +3781,27 @@
             removeAltOption(day, id); redo();
           }, 'del'))));
   }
-  function altEmpty(day, id) {
-    const adding = altInsert?.id === id;
-    return h('li', { class: 'alt-empty' },
-      h('div', { class: 'alt-empty-body' },
-        adding ? '위 검색창에서 장소를 고르면 이 안에 들어갑니다.' : '이 안에는 들를 곳이 없어 바로 다음 장소로 갑니다.'));
-  }
-  function altPickNote() {
-    return h('li', { class: 'alt-pick-note' },
-      h('div', { class: 'alt-pick-body' },
-        h('span', null, '1안·2안으로 나눌 구간의 ', h('b', null, '마지막 장소'), '를 고르세요.'),
-        h('button', { type: 'button', class: 'alt-pick-cancel', onclick: () => { altPick = null; render(); } }, '취소')));
+  // the row at the bottom of a part: add a place to the picked option (search, or the stop right after the part)
+  function altSlot(day, id, empty = false) {
+    const adding = altInsert?.day === day.id && altInsert.id === id;
+    const r = altRange(day, id), next = day.stops[r ? r[1] + 1 : altAt(day, id)];
+    const take = !VIEW && next && !next.alt && h('button', {
+      type: 'button', class: 'alt-take', title: `${next.name}을(를) 이 안으로`,
+      onclick: () => { next.alt = id; refitItinerary(); saveState(); render(); },
+    }, icon('down'), `다음 장소 ‘${next.name}’ 넣기`);
+    return h('li', { class: 'alt-slot' },
+      h('div', { class: 'alt-slot-body' },
+        empty && h('div', { class: 'alt-slot-note' }, '들를 곳 없이 바로 다음 장소로 갑니다.'),
+        !VIEW && h('div', { class: 'alt-slot-actions' },
+          h('button', {
+            type: 'button', class: `alt-add${adding ? ' on' : ''}`,
+            onclick: () => {
+              altInsert = adding ? null : { day: day.id, id };
+              render();
+              if (!adding) { if (isPhone()) setSheet('peek', false); $('#searchInput')?.focus(); }
+            },
+          }, adding ? '검색창에서 장소를 고르세요 · 취소' : `+ ${day.alts[id].pick + 1}안에 장소 추가`),
+          !adding && take)));
   }
 
   function stopRow(day, s, i, t) {
@@ -3806,13 +3820,7 @@
         })),
       t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`),
       !s.address && !tag && !VIEW && tagChip(s, null));
-    // choosing the end of a new 1안·2안 part: from its first stop up to the next part
-    const pickFrom = altPick?.day === day.id ? day.stops.findIndex((x) => x.id === altPick.from) : -1;
-    const canEnd = pickFrom >= 0 && i >= pickFrom && day.stops.slice(pickFrom, i + 1).every((x) => !x.alt);
-    const endHere = canEnd && h('button', {
-      type: 'button', class: 'alt-end', onclick: () => { createAlt(day, pickFrom, i); refitItinerary(); saveState(); render(); },
-    }, icon('fork'), i === pickFrom ? '이 장소만 나누기' : '여기까지 나누기');
-    return h('li', { class: `row stop-row${i === 0 ? ' first' : ''}${last ? ' last' : ''}${canEnd ? ' alt-pickable' : ''}`, 'data-stop-id': s.id },
+    return h('li', { class: `row stop-row${i === 0 ? ' first' : ''}${last ? ' last' : ''}`, 'data-stop-id': s.id },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
         !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
@@ -3823,10 +3831,6 @@
           h('button', { type: 'button', class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
           !s.address && !tag && !VIEW && last && tagChip(s, null),
           h('div', { class: 'stop-actions' },
-            !VIEW && !s.alt && !altPick && h('button', {
-              type: 'button', class: 'icon-btn alt-fork', title: '여기부터 1안·2안 나누기', 'aria-label': '1안·2안 나누기',
-              onclick: () => { altPick = { day: day.id, from: s.id }; altInsert = null; render(); },
-            }, icon('fork')),
             h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
             h('button', { type: 'button', class: 'icon-btn del', title: '삭제', 'aria-label': '삭제', onclick: del }, icon('x')))),
@@ -3836,7 +3840,6 @@
           tag && tagChip(s, tag),
           s.address && h('div', { class: 'stop-addr' }, s.address),
           s.address && !tag && !VIEW && tagChip(s, null)),
-        endHere,
         depField,
         h('input', {
           class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
@@ -5011,7 +5014,7 @@
 
   function addStop(p) {
     const stop = newStop(p), day = activeDay(), into = altInsertAt(day);
-    if (into) { stop.alt = into.id; day.stops.splice(into.at, 0, stop); }
+    if (into) { stop.alt = into.id; day.stops.splice(into.at, 0, stop); altInsert = null; }
     else day.stops.push(stop);
     rememberRecent(p);
     if (isPhone()) setSheet('half', false);
@@ -5043,8 +5046,7 @@
   // side by side and marked s.alt = id (its options[pick].stops is null); the others are kept in their option.
   // Picking another swaps them in, so times, routes, the map and sharing all work on the picked plan as before.
   // after/before: the stops around the part, where an empty option goes.
-  let altPick = null; // { day, from }: choosing where a new part ends
-  let altInsert = null; // { day, id }: places added go into this part
+  let altInsert = null; // { day, id }: the next place added goes to the end of this part
   const altRange = (day, id) => {
     let a = -1, b = -1;
     day.stops.forEach((s, i) => { if (s.alt === id) { if (a < 0) a = i; b = i; } });
@@ -5105,7 +5107,6 @@
     for (let i = from; i <= to; i++) day.stops[i].alt = id;
     day.alts ||= {};
     day.alts[id] = { pick: 0, options: [{ stops: null }, { stops: [] }] };
-    altPick = null;
     tidyAlts(day);
     switchAlt(day, id, 1); // straight to the new, empty 2안, to fill it
   }

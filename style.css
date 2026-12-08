@@ -1175,9 +1175,9 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .alt-del:hover { color: var(--accent); background: var(--accent-soft); }
 .alt-slot { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; }
 .alt-slot-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; }
-.alt-make { display: inline-flex; align-items: center; gap: 2px; margin: 0 -6px 0 auto; border: 0; background: transparent; color: var(--muted);
-  font: 600 11px/1 var(--font); letter-spacing: -0.02em; padding: 4px 3px; border-radius: 6px; cursor: pointer; white-space: nowrap; flex: none; }
-.alt-make svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.alt-make { display: inline-flex; align-items: center; gap: 3px; height: 26px; margin-right: 2px; border: 0; background: transparent; color: var(--muted);
+  font: 600 12px/1 var(--font); padding: 0 6px; border-radius: 6px; cursor: pointer; white-space: nowrap; flex: none; }
+.alt-make svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .alt-make:hover { color: var(--alt); background: color-mix(in srgb, var(--alt) 10%, transparent); }
 .alt-drop { display: none; }
 .itinerary.reordering .alt-drop { display: block; padding: 10px 12px; border-radius: var(--radius); text-align: center;

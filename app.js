@@ -3734,14 +3734,6 @@
       if (s.alt && prev?.alt !== s.alt) rows.push(band(altHead(day, s.alt), s.alt));
       if (i > 0) {
         const leg = legRow(day, sched.legs[i - 1], i), id = s.alt;
-        // a new part from here: "+ 다른 안" on the route into a stop that is in no part yet
-        if (!VIEW && !s.alt && !here.length) {
-          const at = leg.querySelector('.leg-head');
-          at?.append(h('button', {
-            type: 'button', class: 'alt-make', title: `${s.name} 대신 갈 곳(2안) 만들기`,
-            onclick: () => { createAlt(day, i, i); refitItinerary(); saveState(); render(); },
-          }, icon('fork'), '대안 추가'));
-        }
         rows.push(id ? band(leg, id) : leg);
       }
       const row = stopRow(day, s, i, sched.stops[i]);
@@ -3816,6 +3808,11 @@
           h('button', { type: 'button', class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
           !s.address && !tag && !VIEW && last && tagChip(s, null),
           h('div', { class: 'stop-actions' },
+            // this stop becomes 1안 of a new part, with an empty 2안 to fill
+            !VIEW && !s.alt && h('button', {
+              type: 'button', class: 'alt-make', title: `${s.name} 대신 갈 곳(2안) 만들기`,
+              onclick: () => { createAlt(day, i, i); refitItinerary(); saveState(); render(); },
+            }, icon('fork'), '대안 추가'),
             h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
             h('button', { type: 'button', class: 'icon-btn del', title: '삭제', 'aria-label': '삭제', onclick: del }, icon('x')))),

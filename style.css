@@ -1160,13 +1160,13 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .alt-label { grid-column: 2; display: grid; place-items: center; color: var(--alt); }
 .alt-label svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .alt-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.alt-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--alt) 12%, var(--surface)); }
-.alt-tab { border: 0; background: transparent; color: var(--text-2); font: 650 13px/1 var(--font); padding: 6px 9px; border-radius: 7px; cursor: pointer;
+.alt-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--alt) 12%, var(--surface)); }
+.alt-tab { flex: 1 1 0; min-width: 0; justify-content: center; border: 0; background: transparent; color: var(--text-2); font: 650 13px/1 var(--font); padding: 7px 9px; border-radius: 7px; cursor: pointer;
   display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .alt-tab:hover:not(:disabled):not(.on) { color: var(--text); background: color-mix(in srgb, var(--alt) 10%, transparent); }
 .alt-tab.on { background: var(--alt); color: #fff; box-shadow: var(--shadow-sm); }
 .alt-tab:disabled { opacity: .45; cursor: default; }
-.alt-new { color: var(--alt); font-size: 16px; padding: 4px 9px; }
+.alt-new { flex: none; color: var(--alt); font-size: 16px; padding: 4px 11px; }
 .alt-tool:hover:not(:disabled) { color: var(--alt); background: color-mix(in srgb, var(--alt) 12%, transparent); }
 .alt-slot { display: grid; grid-template-columns: 52px 30px minmax(0, 1fr); column-gap: 8px; }
 .alt-slot-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; }

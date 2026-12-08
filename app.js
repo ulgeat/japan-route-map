@@ -3752,6 +3752,20 @@
     const alt = day.alts[id], r = altRange(day, id);
     const size = (o, k) => (k === alt.pick ? (r ? r[1] - r[0] + 1 : 0) : o.stops.length);
     const redo = () => { refitItinerary(); saveState(); render(); };
+    // option k's menu: keep it (the others go) or remove it
+    const menu = (opener, k) => {
+      const n = k + 1, count = size(alt.options[k], k);
+      altMenu(opener, [
+        [icon('check'), `${n}안으로 확정`, '', () => {
+          if (!confirm(`${n}안으로 확정할까요? 다른 안의 장소는 지워집니다.`)) return;
+          switchAlt(day, id, k); dissolveAlt(day, id); redo();
+        }],
+        [icon('trash'), `${n}안 지우기`, 'danger', () => {
+          if (count && !confirm(`${n}안을 지울까요? 이 안의 장소 ${count}곳이 함께 지워집니다.`)) return;
+          removeAltOption(day, id, k); redo();
+        }],
+      ]);
+    };
     return h('li', { class: 'alt-head' },
       h('div', { class: 'alt-label' }, icon('fork')),
       h('div', { class: 'alt-bar' },
@@ -3760,29 +3774,23 @@
             type: 'button', role: 'tab', class: `alt-tab${k === alt.pick ? ' on' : ''}`, 'aria-selected': String(k === alt.pick),
             title: `${k + 1}안 · 장소 ${size(o, k)}곳`, disabled: VIEW && k !== alt.pick,
             onclick: () => { switchAlt(day, id, k); redo(); },
+            // (right click, or a long press on a phone: this option's menu)
+            oncontextmenu: VIEW ? null : (e) => { e.preventDefault(); menu(e.currentTarget, k); },
           }, `${k + 1}안`)),
           !VIEW && alt.options.length < 5 && h('button', { type: 'button', class: 'alt-tab alt-new', title: '안 하나 더 만들기', 'aria-label': '안 추가', onclick: () => { addAltOption(day, id); redo(); } }, '+')),
         !VIEW && h('button', {
-          type: 'button', class: 'icon-btn alt-more', title: `${alt.pick + 1}안 확정·지우기`, 'aria-label': '안 메뉴', 'aria-haspopup': 'menu',
-          onclick: (e) => {
-            const n = alt.pick + 1, count = size(null, alt.pick);
-            altMenu(e.currentTarget, [
-              [icon('check'), `${n}안으로 확정`, '', () => {
-                if (!confirm(`${n}안으로 확정할까요? 다른 안의 장소는 지워집니다.`)) return;
-                dissolveAlt(day, id); redo();
-              }],
-              [icon('trash'), `${n}안 지우기`, 'danger', () => {
-                if (count && !confirm(`${n}안을 지울까요? 이 안의 장소 ${count}곳이 함께 지워집니다.`)) return;
-                removeAltOption(day, id); redo();
-              }],
-            ]);
-          },
+          type: 'button', class: 'icon-btn alt-more', title: `${alt.pick + 1}안 확정·지우기 (안 탭을 우클릭해도 됩니다)`, 'aria-label': '안 메뉴', 'aria-haspopup': 'menu',
+          onclick: (e) => menu(e.currentTarget, alt.pick),
         }, icon('more'))));
   }
   // a small menu under a part's ⋯ button: [[icon, label, class, run]…]; closes on a pick, a click elsewhere or Esc
-  function closeAltMenu() { $('#altMenu')?.remove(); }
+  let altMenuOpener = null;
+  function closeAltMenu() { $('#altMenu')?.remove(); altMenuOpener = null; }
   function altMenu(opener, items) {
-    if ($('#altMenu')) { closeAltMenu(); return; }
+    const again = altMenuOpener === opener && $('#altMenu');
+    closeAltMenu();
+    if (again) return; // (the same button again: just closed)
+    altMenuOpener = opener;
     const menu = h('div', { id: 'altMenu', class: 'alt-menu', role: 'menu' },
       ...items.map(([ic, label, cls, run]) => h('button', {
         type: 'button', role: 'menuitem', class: `alt-menu-item ${cls}`,
@@ -3794,7 +3802,7 @@
     menu.style.top = `${r.bottom + menu.offsetHeight + 4 > innerHeight - 8 ? r.top - menu.offsetHeight - 4 : r.bottom + 4}px`;
     menu.querySelector('button').focus({ preventScroll: true });
     const away = (e) => {
-      if (e.type === 'keydown' ? e.key !== 'Escape' : e.target.closest?.('#altMenu, .alt-more')) return;
+      if (e.type === 'keydown' ? e.key !== 'Escape' : e.target.closest?.('#altMenu') || e.target === opener || opener.contains(e.target)) return;
       closeAltMenu();
       window.removeEventListener('pointerdown', away, true);
       window.removeEventListener('keydown', away, true);
@@ -5124,11 +5132,10 @@
     alt.options.push({ stops: [] });
     switchAlt(day, id, alt.options.length - 1);
   }
-  function removeAltOption(day, id) {
+  function removeAltOption(day, id, k = day.alts?.[id]?.pick) {
     const alt = day.alts?.[id];
-    if (!alt) return;
-    const k = alt.pick;
-    switchAlt(day, id, k === 0 ? 1 : k - 1);
+    if (!alt || !alt.options[k]) return;
+    if (k === alt.pick) switchAlt(day, id, k === 0 ? 1 : k - 1);
     alt.options.splice(k, 1);
     if (alt.pick > k) alt.pick--;
     if (alt.options.length < 2) dissolveAlt(day, id);

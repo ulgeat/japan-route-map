@@ -3725,7 +3725,13 @@
       const at = altAt(day, id);
       (empties.get(at) || empties.set(at, []).get(at)).push(id);
     }
-    const band = (el, id) => { el.classList.add('in-alt'); el.dataset.alt = id; return el; };
+    const entering = altEnter;
+    const band = (el, id) => {
+      el.classList.add('in-alt');
+      el.dataset.alt = id;
+      if (entering?.id === id && entering.k == null) el.classList.add('alt-enter');
+      return el;
+    };
     const emptyPart = (id) => [band(altHead(day, id), id), band(altSlot(day, id), id)];
     day.stops.forEach((s, i) => {
       const prev = day.stops[i - 1], here = empties.get(i) || [];
@@ -3745,6 +3751,7 @@
     for (const id of empties.get(day.stops.length) || []) rows.push(...emptyPart(id));
     // the band's last row gets the rounded bottom
     rows.forEach((el, k) => { if (el.dataset.alt && rows[k + 1]?.dataset.alt !== el.dataset.alt) el.classList.add('alt-last'); });
+    altEnter = null; // (animated once: the next render draws them still)
     $('#itinerary').replaceChildren(...rows);
   }
 
@@ -3771,7 +3778,7 @@
       h('div', { class: 'alt-bar' },
         h('div', { class: 'alt-tabs', role: 'tablist', 'aria-label': '1안·2안' },
           ...alt.options.map((o, k) => h('button', {
-            type: 'button', role: 'tab', class: `alt-tab${k === alt.pick ? ' on' : ''}`, 'aria-selected': String(k === alt.pick),
+            type: 'button', role: 'tab', class: `alt-tab${k === alt.pick ? ' on' : ''}${altEnter?.id === id && altEnter.k === k ? ' tab-enter' : ''}`, 'aria-selected': String(k === alt.pick),
             title: `${k + 1}안 · 장소 ${size(o, k)}곳`, disabled: VIEW && k !== alt.pick,
             onclick: () => { switchAlt(day, id, k); redo(); },
             // (right click, or a long press on a phone: this option's menu)
@@ -5066,6 +5073,7 @@
   // side by side and marked s.alt = id (its options[pick].stops is null); the others are kept in their option.
   // Picking another swaps them in, so times, routes, the map and sharing all work on the picked plan as before.
   // after/before: the stops around the part, where an empty option goes.
+  let altEnter = null; // { id, k }: a part just made (k null) or its option k just added: animated once in
   const altRange = (day, id) => {
     let a = -1, b = -1;
     day.stops.forEach((s, i) => { if (s.alt === id) { if (a < 0) a = i; b = i; } });
@@ -5125,12 +5133,14 @@
     day.alts ||= {};
     day.alts[id] = { pick: 0, options: [{ stops: null }, { stops: [] }] };
     tidyAlts(day); // (staying on 1안: the band shows the part is there, 2안 is a tab away)
+    altEnter = { id, k: null };
   }
   function addAltOption(day, id) {
     const alt = day.alts?.[id];
     if (!alt) return;
     alt.options.push({ stops: [] });
     switchAlt(day, id, alt.options.length - 1);
+    altEnter = { id, k: alt.options.length - 1 };
   }
   function removeAltOption(day, id, k = day.alts?.[id]?.pick) {
     const alt = day.alts?.[id];

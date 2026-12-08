@@ -1823,6 +1823,71 @@
     return Math.max(0, Math.round((parseIsoJst(r.steps[i].dep) - parseIsoJst(ready)) / MIN));
   }
   const rideMin = (r) => (r.durationMin == null ? null : r.durationMin - startWait(r));
+
+  // ── fares where the timetable feed has none (Transitous): estimated from each operator's distance table ──
+  // [up to km, IC fare in yen]…, distance = the ride's track length (its line on the map). JR rides one after
+  // another make one fare (JR's through fare); each other operator charges its own; Tokyo Metro and Toei in
+  // a row are 70 yen less (their transfer discount). Operators with no table here count as unknown.
+  // JR West 幹線 (also used for JR Central / Kyushu / Hokkaido / Shikoku) and its Osaka 電車特定区間, from
+  // jr-group.jp/nishinihon-fare (2026-12); JR East from 2026-03-14 (its tables to 40 km; beyond, JR West's
+  // scaled by their 40 km ratio 715/680: Tokyo–Totsuka 41 km comes out 810 for the real 803).
+  const JRW_FARES = [[3,150],[6,190],[10,200],[15,240],[20,330],[25,420],[30,510],[35,590],[40,680],[45,770],[50,860],[60,990],[70,1170],[80,1340],[90,1520],[100,1690],[120,1980],[140,2310],[160,2640],[180,3080],[200,3410],[220,3740],[240,4070],[260,4510],[280,4840],[300,5170],[320,5500],[340,5720],[360,6050],[380,6380],[400,6600],[420,6930],[440,7150],[460,7480],[480,7700],[500,8030],[520,8360],[540,8580],[560,8910],[580,9130],[600,9460],[640,9790],[680,10010],[720,10340],[760,10670],[800,11000],[840,11330],[880,11550],[920,11880],[960,12210],[1000,12540],[1040,12870],[1080,13200],[1120,13420],[1160,13750],[1200,14080],[1240,14410],[1280,14740],[1320,15070],[1360,15290],[1400,15620],[1440,15950],[1480,16280],[1520,16610],[1560,16830],[1600,17160],[1640,17490],[1680,17820],[1720,18150],[1760,18480],[1800,18700],[1840,19030],[1880,19360],[1920,19690],[1960,20020],[2000,20240],[2040,20570],[2080,20900],[2120,21230],[2160,21560],[2200,21890],[2240,22110],[2280,22440],[2320,22770],[2360,23100],[2400,23430],[2440,23650],[2480,23980],[2520,24310],[2560,24640],[2600,24970],[2640,25300],[2680,25520],[2720,25850],[2760,26180],[2800,26510],[2840,26840],[2880,27060],[2920,27390],[2960,27720],[3000,28050],[3040,28380],[3080,28710],[3120,28930],[3160,29260],[3200,29590],[3240,29920],[3280,30250],[3320,30580],[3360,30800],[3400,31130]];
+  const JRW_OSAKA_FARES = [[3,150],[6,180],[10,200],[15,240],[20,320],[25,410],[30,490],[35,580],[40,660],[45,750],[50,840],[60,960],[70,1120],[80,1300],[90,1460],[100,1640],[120,1880],[140,2210],[160,2540],[180,2870],[200,3200],[220,3640],[240,3970],[260,4300],[280,4630],[300,4960],[320,5290],[340,5510],[360,5840],[380,6060],[400,6390]];
+  const JRE_FARES = [[3,155],[6,199],[10,209],[15,253],[20,341],[25,440],[30,528],[35,616],[40,715]];
+  const FARE_TABLES = {
+    metro: [[6,178],[11,209],[19,252],[27,293],[40,324]], // Tokyo Metro
+    toei: [[4,178],[9,220],[15,272],[21,325],[27,377],[46,430]], // Toei subway
+    osaka: [[3,190],[7,240],[13,290],[19,340],[9999,390]], // Osaka Metro
+  };
+  const tableFare = (table, km) => (table.find(([k]) => km <= k) || table.at(-1))[1];
+  function jrFare(company, km, at) {
+    if (company === 'jre') return km <= 40 ? tableFare(JRE_FARES, km) : Math.round(tableFare(JRW_FARES, km) * 715 / 680);
+    const osaka = at && at[0] > 34.3 && at[0] < 35.1 && at[1] > 135 && at[1] < 135.9;
+    return tableFare(company === 'jrw' && osaka && km <= 400 ? JRW_OSAKA_FARES : JRW_FARES, km);
+  }
+  const pathKm = (coords = []) => coords.reduce((sum, p, i) => (i ? sum + haversine({ lat: coords[i - 1][0], lng: coords[i - 1][1] }, { lat: p[0], lng: p[1] }) : 0), 0) / 1000;
+  // which fare a ride pays: 'jre' / 'jrw' / … (any JR), or an operator with a table, else null
+  function fareOperator(s) {
+    let id = companyKey(s.company);
+    if (!id || !/^jr|^(metro|toei|osaka)$/.test(id)) {
+      if (!/^JR$/i.test(String(s.company || '').trim())) return null;
+      // (the numbered feed calls every JR company "JR": the one at the station, else east or west of Atami)
+      id = (stationsData && s.fromCoord && companyKey(jrNear(s.fromCoord))) || (s.fromCoord?.[1] > 139 ? 'jre' : 'jrw');
+    }
+    return /^jr/.test(id) || FARE_TABLES[id] ? id : null;
+  }
+  // { yen, approx, unknown } for a route: its own fare when it has one, else the estimate; null for no rides
+  const fareMemo = new WeakMap();
+  function routeFare(r) {
+    if (!r) return null;
+    if (r.fare != null) return { yen: r.fare, approx: false, unknown: 0 };
+    if (fareMemo.has(r)) return fareMemo.get(r);
+    const rides = (r.steps || []).filter((s) => s.kind === 'rail' && !s.flight);
+    const solids = (r.paths || []).filter((p) => p.style === 'solid'); // (the k-th ride is the k-th solid line)
+    let yen = 0, unknown = 0, group = null, last = null;
+    const close = () => {
+      if (!group) return;
+      const km = Math.max(1, Math.ceil(group.km));
+      yen += group.sys === 'jr' ? jrFare(group.co, km, group.at) : tableFare(FARE_TABLES[group.sys], km);
+      if ((last === 'metro' && group.sys === 'toei') || (last === 'toei' && group.sys === 'metro')) yen -= 70;
+      last = group.sys;
+      group = null;
+    };
+    rides.forEach((s, k) => {
+      if (s.bus) { close(); last = null; if (s.fare) yen += s.fare; else unknown++; return; }
+      const co = fareOperator(s), sys = co && (/^jr/.test(co) ? 'jr' : co);
+      if (!sys) { close(); last = null; unknown++; return; }
+      const km = s.distanceM ? s.distanceM / 1000 : pathKm(solids[k]?.coords);
+      if (group?.sys === sys) group.km += km;
+      else { close(); group = { sys, co, km, at: s.fromCoord }; }
+    });
+    close();
+    const out = rides.length ? { yen, approx: true, unknown } : null;
+    if (stationsData || !rides.some((s) => /^JR$/i.test(String(s.company || '').trim()))) fareMemo.set(r, out);
+    return out;
+  }
+  // a fare for display: "178엔", "약 178엔", "약 178엔+" (some rides not counted), or null
+  const fareText = (f) => (f && (f.yen || !f.approx) ? `${f.approx ? '약 ' : ''}${fmtYen(f.yen)}${f.unknown ? '+' : ''}` : null);
   // minutes from the asked departure to arrival, waiting included: a train 101 minutes later that rides
   // 4 minutes shorter is not the better choice (every candidate of a leg was asked for the same time)
   function arriveMin(r) {
@@ -3681,10 +3746,12 @@
     const set = (field, rerender) => (e) => { day[field] = e.target.value; saveState(); if (rerender) render(); else renderTabs(); };
     const okLegs = sched.legs.filter((l) => l.route);
     const moveMin = okLegs.reduce((s, l) => s + (rideMin(l.route) || 0), 0);
-    // fares: only rides cost money; a ride with no fare data is "unknown", not 0
-    const fareLegs = okLegs.filter((l) => l.route.fare != null || l.route.steps?.some((x) => x.kind === 'rail'));
-    const fare = fareLegs.reduce((s, l) => s + (l.route.fare || 0), 0);
-    const fareUnknown = fareLegs.filter((l) => l.route.fare == null).length;
+    // fares: only rides cost money; the feed's fare, else the table estimate (approx); rides with neither are
+    // "unknown", not 0
+    const fares = okLegs.map((l) => routeFare(l.route)).filter(Boolean);
+    const fare = fares.reduce((s, f) => s + f.yen, 0);
+    const fareUnknown = fares.filter((f) => f.unknown || (f.approx && !f.yen)).length;
+    const fareApprox = fares.some((f) => f.approx && f.yen);
     const failed = sched.legs.filter((l) => l.status === 'fail').length;
     const pending = sched.legs.filter((l) => l.status === 'loading' || l.status === 'pending').length;
     const last = sched.stops.at(-1);
@@ -3704,9 +3771,9 @@
       day.stops.length > 1 && h('div', { class: 'day-stats' },
         stat('장소', day.stops.length, '곳'),
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
-        h('div', { class: 'stat', title: fare && fareUnknown ? `운임 정보가 없는 구간 ${fareUnknown}개는 빠진 금액입니다` : null },
-          h('div', { class: 'stat-label' }, fare && fareUnknown ? '확인된 운임' : '운임'),
-          h('div', { class: 'stat-value' }, fare ? fare.toLocaleString('ko-KR') : '–', fare ? h('small', null, fareUnknown ? `엔 +${fareUnknown}구간 미확인` : '엔') : null)),
+        h('div', { class: 'stat', title: [fareApprox ? '운임표로 계산한 추정이 들어간 금액(IC 기준)' : '', fare && fareUnknown ? `운임을 모르는 구간 ${fareUnknown}개는 빠진 금액` : ''].filter(Boolean).join(' · ') || null },
+          h('div', { class: 'stat-label' }, fareApprox ? '운임(추정)' : fare && fareUnknown ? '확인된 운임' : '운임'),
+          h('div', { class: 'stat-value' }, fare ? `${fareApprox ? '약 ' : ''}${fare.toLocaleString('ko-KR')}` : '–', fare ? h('small', null, fareUnknown ? `엔 +${fareUnknown}구간 미확인` : '엔') : null)),
         stat('일정 끝', pending ? '…' : last?.arr != null ? timeEl(last.arr, day, '') : '?'),
         failed > 0 && stat('경로 없음', `${failed}`, '구간')),
     ].filter(Boolean));
@@ -4768,6 +4835,9 @@
       if (r.fare != null) {
         sum.push(h('span', { title: r.fareTicket != null ? `IC 카드 ${fmtYen(r.fare)} · 승차권 ${fmtYen(r.fareTicket)}` : null },
           `운임 ${fmtYen(r.fare)}`));
+      } else if (leg.mode === 'transit' && !directWalk) {
+        const est = routeFare(r), text = fareText(est);
+        if (text) sum.push(h('span', { class: 'fare-est', title: `회사별 운임표와 탄 거리로 계산한 IC 운임(추정)${est.unknown ? ` · 운임표가 없는 승차 ${est.unknown}번은 빠진 금액` : ''}` }, `운임 ${text}`));
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
@@ -7144,7 +7214,8 @@
     const walkOnlyTransit = leg.mode === 'transit' && !rides.length;
     bits.push(`${walkOnlyTransit ? '도보' : MODE_LABEL[leg.mode] || ''} ${fmtDuration(rideMin(r))}`.trim());
     if (leg.mode === 'transit' && rides.length) bits.push(r.transfers ? `환승 ${r.transfers}회` : '환승 없음');
-    if (r.fare != null) bits.push(`운임 ${fmtYen(r.fare)}`);
+    if (leg.mode === 'transit' && rides.length) { const t = fareText(routeFare(r)); if (t) bits.push(`운임 ${t}`); }
+    else if (r.fare != null) bits.push(`운임 ${fmtYen(r.fare)}`);
     if (r.distanceM != null && leg.mode !== 'transit') bits.push(fmtDist(r.distanceM));
     return {
       mode: leg.mode, walk: walkOnlyTransit || leg.mode === 'walk', color: rides[0]?.color,
@@ -7181,15 +7252,16 @@
     const W = PIC.w, P = PIC.pad, timeR = 158, dotX = 200, dotR = 24, textX = 248, textW = W - P - textX;
     const legs = sched.legs.map(picLeg);
     // the timeline: what each place and route takes, laid out once to know the height, then drawn
-    const fares = sched.legs.filter((l) => l.route && (l.route.fare != null || l.route.steps?.some((x) => x.kind === 'rail')));
-    const fare = fares.reduce((s, l) => s + (l.route.fare || 0), 0), fareUnknown = fares.some((l) => l.route.fare == null);
+    const fares = sched.legs.map((l) => routeFare(l.route)).filter(Boolean);
+    const fare = fares.reduce((s, f) => s + f.yen, 0), fareUnknown = fares.some((f) => f.unknown || (f.approx && !f.yen));
+    const fareApprox = fares.some((f) => f.approx && f.yen);
     const moveMin = sched.legs.reduce((s, l) => s + (l.route ? rideMin(l.route) || 0 : 0), 0);
     const first = sched.stops[0]?.arr, last = sched.stops.at(-1)?.arr;
     const date = day.date ? new Date(`${day.date}T00:00:00`) : null;
     const dateText = date ? `${date.getMonth() + 1}월 ${date.getDate()}일 (${'일월화수목금토'[date.getDay()]})` : '';
     const span = first != null && last != null ? `${fmtHM(first)} ~ ${fmtHM(last)}` : '';
     // (fares known for none of the rides: no fare at all rather than "0엔"; some unknown: "+")
-    const stats = [`장소 ${day.stops.length}곳`, moveMin ? `이동 ${fmtDuration(moveMin)}` : '', fare ? `운임 ${fmtYen(fare)}${fareUnknown ? '+' : ''}` : ''].filter(Boolean).join(' · ');
+    const stats = [`장소 ${day.stops.length}곳`, moveMin ? `이동 ${fmtDuration(moveMin)}` : '', fare ? `운임 ${fareApprox ? '약 ' : ''}${fmtYen(fare)}${fareUnknown ? '+' : ''}` : ''].filter(Boolean).join(' · ');
     const allText = [day.title, dateText, span, stats, '일본 여행 경로 지도', ...day.stops.flatMap((s) => [s.name, notes ? s.note || '' : '', tagOf(s)?.label || '']),
       ...legs.flatMap((l) => [l.text, ...l.rides.flatMap((r) => [r.name, r.sub, r.sym])]), '0123456789:→·~ 안분'].join('');
     try { await Promise.all([400, 600, 700, 800].map((w) => document.fonts.load(picFont(w, 30), allText))); } catch { /* system font then */ }

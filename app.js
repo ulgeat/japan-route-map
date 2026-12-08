@@ -62,6 +62,7 @@
     back: '<path d="m15 18-6-6 6-6"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
     ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.2h-4.2"/>',
     tag: '<path d="M3.5 12.3V4.5a1 1 0 0 1 1-1h7.8l8.2 8.2a1 1 0 0 1 0 1.4l-7.4 7.4a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.2"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     bus: '<path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/>', // Material Icons directions_bus (Apache 2.0)
@@ -5837,7 +5838,7 @@
     mapView?.showTemp?.(null);
     if (isPhone()) setSheet('peek');
     placeCardCollapsed = false;
-    const selection = stationLineShown = { ids, id: ids[0], loading: true, departures: [], point: { lat, lng } };
+    const selection = stationLineShown = { ids, id: ids[0], loading: true, departures: [], point: { lat, lng }, lc: properties.lc || null };
     renderPlaceCard();
     loadStations().then((data) => {
       if (stationLineShown !== selection) return;
@@ -5959,7 +5960,7 @@
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
-    }).slice(0, 8);
+    }).slice(0, 24); // (the card shows three a direction)
   }
 
   async function selectStationLine(selection, id) {
@@ -6008,47 +6009,152 @@
     return N.ko(key, learned) || stationCardNames.get(key) || koOf(key, 'station') || key;
   }
 
+  // ── station + line card (a line badge of the station map) ──
+  // As transit apps lay it out: the station and its line in the line's colour; a strip of the line with the
+  // stations either side (tap: that station); the next trains by direction, minutes away; the other lines
+  // there (tap: that line); a short strip map of the line round the station.
+  const inkOn = (hex) => {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return '#fff';
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.62 ? '#1d1d1f' : '#fff';
+  };
+  function stationLineColour(meta, selection) {
+    if (meta.line) return lineColor(meta.idx, selection.st) || selection.lc || COLORS.rail;
+    return selection.lc || COLORS.rail;
+  }
+  // the line's stops round the station: [names before…, the station, names after…] and its place in them
+  function stationLineWindow(meta, st, each = 3) {
+    const order = stationLineStops(meta);
+    const key = stKey(st[0]), alternate = stReading(st[0]);
+    const i = order.findIndex((n) => stKey(n) === key || (alternate && stReading(n) === alternate));
+    if (i < 0) return null;
+    const circular = meta.line?.n === 'JR山手線';
+    const at = (k) => (circular ? order[(k + order.length) % order.length] : order[k]);
+    const before = [], after = [];
+    for (let k = 1; k <= each; k++) {
+      const b = at(i - k), a = at(i + k);
+      if (b && (circular || i - k >= 0)) before.unshift(b);
+      if (a && (circular || i + k < order.length)) after.push(a);
+    }
+    return { before, after, name: order[i] };
+  }
+  // another station of the line, by name: the card moves there (and the map with it)
+  function openLineNeighbour(selection, name) {
+    const meta = stationLineMeta(selection.id, selection.st);
+    const on = stationsData.stations.filter((s) => sameStationName(s[0], name) && (!meta.line || s[5].includes(meta.idx)));
+    const here = { lat: selection.st[3], lng: selection.st[4] };
+    const st = on.sort((a, b) => haversine(here, { lat: a[3], lng: a[4] }) - haversine(here, { lat: b[3], lng: b[4] }))[0];
+    if (!st) return;
+    selection.st = st;
+    selection.point = { lat: st[3], lng: st[4] };
+    mapView?.map?.easeTo?.({ center: [st[4], st[3]], duration: 600 });
+    selectStationLine(selection, selection.id);
+  }
+
   function stationLineCard(card) {
     const selection = stationLineShown;
     const { st, id, ids, loading, failed, departures } = selection;
     const meta = stationLineMeta(id, st);
+    const colour = stationLineColour(meta, selection), ink = inkOn(colour);
     const stationName = st ? stationPlace(st).name : '역 · 노선 정보';
-    const closed = placeCardCollapsed;
-    const mark = (m) => m.info?.icon ? h('img', { src: m.info.icon, alt: '' })
-      : m.info?.sym && h('span', { class: 'pc-rail-symbol' }, m.info.sym);
-    const tabs = ids.length > 1 && h('div', { class: 'pc-rail-tabs', role: 'group', 'aria-label': '노선 선택' }, ids.map((i) => {
-      const m = stationLineMeta(i, st);
-      return h('button', { type: 'button', 'aria-pressed': String(id === i), onclick: () => { if (i !== id) selectStationLine(selection, i); } }, mark(m), m.name);
-    }));
+    const mark = (m, cls = 'slc-mark') => (m.info?.icon ? h('img', { class: cls, src: m.info.icon, alt: '' })
+      : h('span', { class: `${cls} slc-sym`, style: `--c:${m.line ? lineColor(m.idx, st) : colour}` }, m.info?.sym || (m.name || '?').slice(0, 1)));
     const head = h('div', { class: 'pc-head' },
-      h('div', { class: 'pc-title' }, h('div', { class: 'pc-name' }, stationName),
-        st && h('div', { class: 'pc-sub' }, st[0])),
+      h('div', { class: 'pc-title' },
+        h('div', { class: 'pc-name slc-name' }, stationName, ' ', h('span', { class: 'slc-line', style: `--c:${colour}` }, meta.name)),
+        h('div', { class: 'pc-sub' }, [meta.operator && koCompany(meta.operator), st && st[0]].filter(Boolean).join(' · '))),
       placeCardToggle(), placeCardClose());
-    if (closed) { replacePlaceCard(card, head); return; }
-    const neighbors = st ? nearLineStops(meta, st) : [];
-    const timeLabel = (time) => {
-      const jst = parseIsoJst(time);
-      return (fmtLocalIso(jst).slice(0, 10) > todayStr() ? '내일 ' : '') + fmtHM(jst);
+    if (placeCardCollapsed) { replacePlaceCard(card, head); return; }
+    if (!st) { replacePlaceCard(card, head, h('div', { class: 'pc-body' }, h('p', { class: 'pc-unknown' }, loading ? '역 정보 불러오는 중…' : '연결된 역 정보가 없습니다.'))); return; }
+
+    const win = stationLineWindow(meta, st);
+    const prev = win?.before.at(-1), next = win?.after[0];
+    const hop = (name) => (name ? () => openLineNeighbour(selection, name) : null);
+    const strip = h('div', { class: 'slc-strip', style: `--c:${colour};--ink:${ink}` },
+      h('button', { type: 'button', class: 'slc-side prev', disabled: !prev, onclick: hop(prev), title: prev ? '이전 역' : '' }, prev && '‹ ', prev ? stationLineStationName(prev) : ''),
+      h('div', { class: 'slc-here' }, mark(meta), h('b', null, stationName.replace(/역$/, ''))),
+      h('button', { type: 'button', class: 'slc-side next', disabled: !next, onclick: hop(next), title: next ? '다음 역' : '' }, next ? stationLineStationName(next) : '', next && ' ›'));
+
+    // the next trains, by the stop they call at next: the line's two directions in its order
+    const nowJst = Date.now() + JST;
+    const groups = new Map();
+    for (const r of departures) {
+      const nx = r.nextStops.find((p) => !p.cancelled && !sameStationName(p.name, st[0]));
+      if (!nx) continue;
+      const k = stKey(nx.name);
+      (groups.get(k) || groups.set(k, { next: nx.name, rows: [] }).get(k)).rows.push(r);
+    }
+    const sideOf = (g) => (prev && sameStationName(g.next, prev) ? 0 : next && sameStationName(g.next, next) ? 1 : 2);
+    const dirs = [...groups.values()].sort((a, b) => sideOf(a) - sideOf(b)).slice(0, 2);
+    const away = (time) => {
+      const t = parseIsoJst(time), min = Math.floor((t - nowJst) / 60000);
+      return min <= 0 ? { text: '곧 출발', soon: true } : min < 60 ? { text: `${min}분`, soon: min <= 5 } : { text: fmtHM(t), soon: false };
     };
-    const body = h('div', { class: 'pc-body pc-rail' },
-      tabs,
-      h('div', { class: 'pc-rail-line' }, mark(meta), h('strong', null, meta.name),
-        meta.operator && h('small', null, koCompany(meta.operator))),
-      st && h('div', { class: 'pc-sec' }, '노선상 인접역'),
-      st && (neighbors.length ? h('ul', { class: 'pc-rail-neighbors' }, neighbors.map((n) => h('li', null, stationLineStationName(n))))
-        : h('p', { class: 'pc-unknown' }, loading ? '인접역 확인 중…' : '인접역 정보가 없습니다.')),
-      st && h('div', { class: 'pc-rail-timehead' }, h('div', { class: 'pc-sec' }, '출발 시간표'), h('small', null, '일본 현지 시각')),
-      st && (departures.length ? h('ul', { class: 'pc-rail-times' }, departures.map((r) => {
-        const next = r.nextStops.find((p) => !p.cancelled && !sameStationName(p.name, st[0]));
-        const dest = r.tripTo?.name || r.headsign || next.name;
-        return h('li', null, h('time', null, timeLabel(r.place.departure || r.place.scheduledDeparture)),
-          h('div', null, h('strong', null, `${stationLineStationName(dest)} 방면`), h('small', null, `다음 정차 ${stationLineStationName(next.name)}`)));
-      })) : h('p', { class: 'pc-unknown', role: 'status' }, loading ? '시간표 불러오는 중…'
-        : failed ? '출발 정보를 불러오지 못했습니다.' : '해당 노선의 출발 정보를 확인할 수 없습니다.')),
-      st && h('div', { class: 'pc-links pc-rail-links' },
+    const destOf = (r, nx) => jaPart(String(r.tripTo?.name || r.headsign || nx).normalize('NFKC').replace(/^\(.+?\)\s*/, ''));
+    const typeOf = (r) => {
+      const m = /^\((.+?)\s+[A-Za-z][^)]*\)/.exec(String(r.headsign || '').normalize('NFKC'));
+      const t = m?.[1] || '';
+      return t && !/^(普通|各駅停車|各停)$/.test(t) ? trainTypeKo(t) : '';
+    };
+    const mainDest = (g) => {
+      const counts = new Map();
+      for (const r of g.rows) { const d = destOf(r, g.next); counts.set(d, (counts.get(d) || 0) + 1); }
+      return [...counts].sort((a, b) => b[1] - a[1])[0][0];
+    };
+    // (both ways to the same end, as on a loop (山手線 to 大崎 both ways): named by the next stop instead)
+    const sameEnds = dirs.length === 2 && sameStationName(mainDest(dirs[0]), mainDest(dirs[1]));
+    const dirCard = (g) => {
+      const main = sameEnds ? g.next : mainDest(g);
+      return h('div', { class: 'slc-dir' },
+        h('div', { class: 'slc-dir-head' }, `${stationLineStationName(main)} 방면`),
+        h('ul', null, g.rows.slice(0, 3).map((r) => {
+          const when = away(r.place.departure || r.place.scheduledDeparture), type = typeOf(r);
+          return h('li', { title: fmtHM(parseIsoJst(r.place.departure || r.place.scheduledDeparture)) },
+            h('span', { class: 'slc-dest' }, stationLineStationName(destOf(r, g.next)), type && h('span', { class: 'slc-type' }, type)),
+            h('span', { class: `slc-when${when.soon ? ' soon' : ''}` }, when.text));
+        })));
+    };
+    const times = h('div', { class: 'slc-times' },
+      h('div', { class: 'slc-times-head' },
+        h('span', { class: 'slc-tag' }, '시간표'),
+        h('span', { class: 'slc-now' }, `일본 ${fmtHM(nowJst)}`),
+        h('button', { type: 'button', class: 'icon-btn slc-refresh', title: '새로고침', 'aria-label': '새로고침', onclick: () => { lastStationDepartures = null; selectStationLine(selection, selection.id); } }, icon('refresh'))),
+      dirs.length ? h('div', { class: 'slc-dirs' }, dirs.map(dirCard))
+        : h('p', { class: 'pc-unknown', role: 'status' }, loading ? '시간표 불러오는 중…' : failed ? '출발 정보를 불러오지 못했습니다.' : '해당 노선의 출발 정보를 확인할 수 없습니다.'));
+
+    // the other lines here (the badge's own first, then the station's): one per name
+    const others = [];
+    const seenNames = new Set([meta.name]);
+    for (const i of [...ids, ...st[5].map(String)]) {
+      if (i === id) continue;
+      const m = stationLineMeta(i, st);
+      if (!m.name || seenNames.has(m.name)) continue;
+      seenNames.add(m.name);
+      others.push(m);
+    }
+    const transfers = others.length > 0 && h('div', { class: 'slc-transfer' },
+      h('span', { class: 'slc-k' }, '환승'),
+      h('div', { class: 'slc-chips' }, others.map((m) => {
+        const c = m.line ? lineColor(m.idx, st) : COLORS.rail;
+        return h('button', { type: 'button', class: 'slc-chip', style: `--c:${c};--ink:${inkOn(c)}`, title: `${m.name} 보기`,
+          onclick: () => { if (!ids.includes(m.id)) selection.ids = [...ids, m.id]; selectStationLine(selection, m.id); } },
+        m.info?.icon && h('img', { src: m.info.icon, alt: '' }), m.name);
+      })));
+
+    // the line round the station: three stops either side
+    const route = win && h('div', { class: 'slc-route', style: `--c:${colour}` },
+      h('div', { class: 'pc-sec' }, '노선도'),
+      h('ol', null, [...win.before.map((n) => [n, false]), [win.name, true], ...win.after.map((n) => [n, false])].map(([n, here]) =>
+        h('li', { class: here ? 'here' : '' },
+          here ? h('span', null, stationLineStationName(n))
+            : h('button', { type: 'button', onclick: hop(n) }, stationLineStationName(n))))));
+
+    const body = h('div', { class: 'pc-body slc' },
+      strip, times, transfers, route,
+      h('div', { class: 'pc-links slc-links' },
         h('a', { href: stationLineTimetable(meta, st), target: '_blank', rel: 'noopener' }, '운영사 시간표', icon('ext')),
-        departures.length > 0 && h('a', { href: 'https://transitous.org/sources/', target: '_blank', rel: 'noopener' }, '시간표 출처')),
-      !st && h('p', { class: 'pc-unknown' }, loading ? '역 정보 불러오는 중…' : '연결된 역 정보가 없습니다.'));
+        departures.length > 0 && h('a', { href: 'https://transitous.org/sources/', target: '_blank', rel: 'noopener' }, '시간표 출처')));
     replacePlaceCard(card, head, body);
   }
 

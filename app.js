@@ -3082,6 +3082,8 @@
           await loadStations(); await loadLineShapes();
           return stationsData.lines.map((L, i) => lineColor(i, stationsData.stations.find((st) => st[5].includes(i))));
         };
+        // (and the station + line card's timetable: why a line shows no trains)
+        window.__jrmStationLine = { meta: stationLineMeta, departures: stationDepartures, onLine: departuresOnLine, data: () => stationsData, load: () => Promise.all([loadStations(), loadLineShapes()]) };
         window.__jrmKo = { unread: () => [...mapMissing.keys(), ...mapAskedNames], learn: (fresh) => { Object.assign(learned, fresh); koWorker?.postMessage({ names: fresh }); }, worker: () => koWorker };
       }
       // a place kind without an icon in the sprite: draw its name without one, quietly
@@ -5898,22 +5900,48 @@
     const job = (async () => {
       const radius = 0.006;
       const bounds = new URLSearchParams({ min: `${point.lat - radius},${point.lng - radius}`, max: `${point.lat + radius},${point.lng + radius}`, modes });
-      const places = (await fetchJson('map/stops', bounds)).filter((p) => p.stopId && sameStationName(p.name, st[0]));
+      const places = (await fetchJson('map/stops', bounds)).filter((p) => p.stopId && sameStationName(jaPart(p.name), st[0]));
       const stopDistance = (p) => haversine(point, { lat: p.lat, lng: p.lon });
-      const stop = places.sort((a, b) => stopDistance(a) - stopDistance(b))[0];
-      if (!stop) return [];
-      const q = new URLSearchParams({ stopId: stop.stopId, n: highspeed ? '48' : '64', mode: modes, fetchStops: 'true', withAlerts: 'false' });
-      const { stopTimes } = await fetchJson('stoptimes', q);
-      return (stopTimes || []).filter((r) => (r.place?.departure || r.place?.scheduledDeparture) && !r.tripCancelled && !r.cancelled &&
-        !String(r.pickupDropoffType || r.place?.pickupType || '').startsWith('NOT_ALLOWED') && sameStationName(r.place.name, st[0]));
+      // the nearest stops of each feed: a station can be in two (Tokyo's named one, JR's numbered one: at
+      // 横浜 the nearest was the numbered one, and only one line in ten could be told apart)
+      // (and up to three of one feed: JR 難波 and 南海 難波, or 博多's JR and Shinkansen stops, are each
+      // their own stop in the numbered feed)
+      const byFeed = new Map();
+      for (const p of places.sort((a, b) => stopDistance(a) - stopDistance(b))) {
+        const feed = String(p.stopId).split('_')[0], list = byFeed.get(feed) || byFeed.set(feed, []).get(feed);
+        if (list.length < 3) list.push(p);
+      }
+      const stops = [...byFeed.values()].flatMap((list, k) => list.map((p, n) => [n, k, p])).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]).slice(0, 6);
+      if (!stops.length) return [];
+      const lists = await Promise.all(stops.map((stop) => fetchJson('stoptimes',
+        new URLSearchParams({ stopId: stop.stopId, n: highspeed ? '48' : '64', mode: modes, fetchStops: 'true', withAlerts: 'false' }))
+        .then((j) => j.stopTimes || [], () => [])));
+      // (names as "保土ケ谷 Hodogaya" in the named feed: the Japanese only, as the line data spells them)
+      const stopTimes = lists.flat().map((r) => {
+        if (r.place) r.place.name = jaPart(r.place.name);
+        for (const x of r.nextStops || []) x.name = jaPart(x.name);
+        if (r.tripTo?.name) r.tripTo.name = jaPart(r.tripTo.name);
+        if (r.routeLongName) r.routeLongName = jaPart(r.routeLongName);
+        return r;
+      });
+      return stopTimes.filter((r) => (r.place?.departure || r.place?.scheduledDeparture) && !r.tripCancelled && !r.cancelled &&
+        !String(r.pickupDropoffType || r.place?.pickupType || '').startsWith('NOT_ALLOWED') && sameStationName(jaPart(r.place.name), st[0]));
     })();
     const entry = lastStationDepartures = { key, at: Date.now(), job };
     job.catch(() => { if (lastStationDepartures === entry) lastStationDepartures = null; });
     return job;
   }
 
+  const bareLine = (L) => String(L?.n || '').normalize('NFKC').replace(SERVICE_TAIL, '').trim();
+  // the stops of a line by their keys, once
+  const servedByCache = new Map();
+  const servedBy = (i) => {
+    if (!servedByCache.has(i)) servedByCache.set(i, new Set((lineShapes?.[i]?.s || []).map((k) => stKey(stationsData.stations[k]?.[0])).filter(Boolean)));
+    return servedByCache.get(i);
+  };
   function departuresOnLine(rows, meta, st) {
     const lineName = stationDepartureKey(meta.service);
+    const sym = /^[A-Z]{1,3}$/.test(meta.info?.sym || '') ? meta.info.sym : '';
     const stops = stationLineStops(meta);
     const adjacent = nearLineStops(meta, st);
     const candidates = new Map();
@@ -5938,7 +5966,13 @@
       }
       if (!meta.line || row.mode === 'HIGHSPEED_RAIL') return false;
       if (lineName && route.some((n) => stationDepartureKey(n) === lineName)) return true;
+      // (the named feed's trains carry the line's code: JO, JT, G …)
+      if (sym && String(row.routeShortName || '').normalize('NFKC') === sym) return true;
       if (!contains(served, next[0].name)) return false;
+      // (JR West's numbered feed puts the line's letter before a train's name: "Ａ快速736号" — the letter
+      // and a next stop on this line; A is both 京都線 and 神戸線, the next stop tells them apart)
+      const letter = LINE_LETTER.exec(String(row.routeShortName || row.displayName || '').normalize('NFKC'))?.[0];
+      if (letter && sym && letter === sym) return true;
       const name = next[0].name;
       const key = stKey(name);
       if (!candidates.has(key)) {
@@ -5948,11 +5982,24 @@
         candidates.set(key, [...new Set(from.flatMap((s) => s[5]))].filter((i) => other.has(i)));
       }
       const shared = candidates.get(key);
-      if (!shared.includes(meta.idx)) return false;
-      if (shared.length === 1) return contains(neighbors, name) || next.slice(1, 4).some((p) => contains(served, p.name));
+      // (the data has copies of a line under other names: "JR神戸線" and "JR神戸線 新", the same code A —
+      // one line, not rivals; told apart only from other lines)
+      // (and "JR鹿児島本線 区快": the same line with a service after its name)
+      const own = (i) => i === meta.idx || (!!meta.line.ref && stationsData.lines[i]?.ref === meta.line.ref)
+        || bareLine(stationsData.lines[i]) === bareLine(meta.line);
+      if (!shared.some(own)) return false;
+      if (shared.every(own)) return contains(neighbors, name) || next.slice(1, 4).some((p) => contains(served, p.name));
+      // two lines part after the next stop (吉塚: 鹿児島本線 on, 福北ゆたか線 off): the stops after it say which
+      const later = next.slice(1, 4).map((p) => p.name);
+      if (later.length) {
+        const onOwn = later.some((n) => contains(served, n));
+        const onRival = shared.filter((i) => !own(i)).some((i) => later.some((n) => servedBy(i).has(stKey(n))));
+        if (onOwn && !onRival) return true;
+        if (onRival && !onOwn) return false;
+      }
       const distance = (i) => Math.min(...[stationsData.lines[i].c, lineShapes?.[i]?.c].filter(Boolean).map((c) => hexDist(c, row.routeColor)));
-      const own = distance(meta.idx);
-      return own <= 55 && shared.every((i) => i === meta.idx || distance(i) - own >= 15);
+      const ownDistance = Math.min(...shared.filter(own).map(distance));
+      return ownDistance <= 55 && shared.every((i) => own(i) || distance(i) - ownDistance >= 15);
     });
     const seen = new Set();
     return matching.filter((row) => {

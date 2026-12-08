@@ -3538,7 +3538,6 @@
     }
     const day = activeDay();
     tidyAlts(day);
-    if (altInsert && !altInsertAt(day)) altInsert = null;
     const sched = computeSchedule(day);
 
     // Keep focus/caret across a full rebuild (async route results re-render while the user types).
@@ -3781,22 +3780,10 @@
             removeAltOption(day, id); redo();
           }, 'del'))));
   }
-  // the row at the bottom of a part: add a place to the picked option (search, or the stop right after the part)
-  // the row at the bottom of a part: add a place to the picked option from the search, or (while a stop is
-  // dragged) drop it here into the picked option
+  // the row at the bottom of a part: while a stop is dragged, drop it here into the picked option
   function altSlot(day, id) {
-    const adding = altInsert?.day === day.id && altInsert.id === id, n = day.alts[id].pick + 1;
     return h('li', { class: 'alt-slot' },
-      h('div', { class: 'alt-slot-body' },
-        !VIEW && h('button', {
-          type: 'button', class: `alt-add${adding ? ' on' : ''}`,
-          onclick: () => {
-            altInsert = adding ? null : { day: day.id, id };
-            render();
-            if (!adding) { if (isPhone()) setSheet('peek', false); $('#searchInput')?.focus(); }
-          },
-        }, adding ? '검색해서 고르기 · 취소' : `+ ${n}안에 장소 추가`),
-        h('div', { class: 'alt-drop' }, `여기에 놓아 ${n}안에 추가`)));
+      h('div', { class: 'alt-slot-body' }, h('div', { class: 'alt-drop' }, `여기에 놓아 ${day.alts[id].pick + 1}안에 추가`)));
   }
 
   function stopRow(day, s, i, t) {
@@ -5008,9 +4995,8 @@
   }
 
   function addStop(p) {
-    const stop = newStop(p), day = activeDay(), into = altInsertAt(day);
-    if (into) { stop.alt = into.id; day.stops.splice(into.at, 0, stop); altInsert = null; }
-    else day.stops.push(stop);
+    const stop = newStop(p);
+    activeDay().stops.push(stop);
     rememberRecent(p);
     if (isPhone()) setSheet('half', false);
     else if (S.panelCollapsed) {
@@ -5041,7 +5027,6 @@
   // side by side and marked s.alt = id (its options[pick].stops is null); the others are kept in their option.
   // Picking another swaps them in, so times, routes, the map and sharing all work on the picked plan as before.
   // after/before: the stops around the part, where an empty option goes.
-  let altInsert = null; // { day, id }: the next place added goes to the end of this part
   const altRange = (day, id) => {
     let a = -1, b = -1;
     day.stops.forEach((s, i) => { if (s.alt === id) { if (a < 0) a = i; b = i; } });
@@ -5080,7 +5065,6 @@
     for (const s of day.stops) if (s.alt === id) delete s.alt;
     if (day.alts) delete day.alts[id];
     if (day.alts && !Object.keys(day.alts).length) delete day.alts;
-    if (altInsert?.id === id) altInsert = null;
   }
   function switchAlt(day, id, k) {
     const alt = day.alts?.[id];
@@ -5095,7 +5079,6 @@
     // the stop after the part now comes from somewhere else: its saved route choice no longer fits
     const next = day.stops[at + incoming.length];
     if (next) { delete next.routePick; delete next.routeTime; }
-    if (altInsert?.id === id && altInsert.day === day.id) altInsert = null;
   }
   function createAlt(day, from, to) {
     const id = uid('a');
@@ -5120,14 +5103,6 @@
     if (alt.pick > k) alt.pick--;
     if (alt.options.length < 2) dissolveAlt(day, id);
   }
-  // where places go while "장소 추가" of a part is on: the end of the part
-  function altInsertAt(day) {
-    const id = altInsert?.day === day.id && day.alts?.[altInsert.id] ? altInsert.id : null;
-    if (!id) return null;
-    const r = altRange(day, id);
-    return { id, at: r ? r[1] + 1 : altAt(day, id) };
-  }
-
   // alt: where a drop put it (a part's id, or null: in none); undefined (the up/down buttons): by its neighbours
   function moveStop(day, stop, to, alt) {
     const { stops } = day;

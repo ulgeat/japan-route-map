@@ -3765,11 +3765,11 @@
       altMenu(opener, [
         [icon('check'), `${n}안으로 확정`, '', () => {
           if (!confirm(`${n}안으로 확정할까요? 다른 안의 장소는 지워집니다.`)) return;
-          switchAlt(day, id, k); dissolveAlt(day, id); redo();
+          altLeave(id, null, () => { switchAlt(day, id, k); dissolveAlt(day, id); redo(); });
         }],
         [icon('trash'), `${n}안 지우기`, 'danger', () => {
           if (count && !confirm(`${n}안을 지울까요? 이 안의 장소 ${count}곳이 함께 지워집니다.`)) return;
-          removeAltOption(day, id, k); redo();
+          altLeave(id, alt.options.length > 2 ? k : null, () => { removeAltOption(day, id, k); redo(); });
         }],
       ]);
     };
@@ -3789,6 +3789,16 @@
           type: 'button', class: 'icon-btn alt-more', title: `${alt.pick + 1}안 확정·지우기 (안 탭을 우클릭해도 됩니다)`, 'aria-label': '안 메뉴', 'aria-haspopup': 'menu',
           onclick: (e) => menu(e.currentTarget, alt.pick),
         }, icon('more'))));
+  }
+  // eases out what is about to go, then does it: option k's tab shrinks away, or (k null) the whole part's
+  // band fades and its header folds up
+  function altLeave(id, k, then) {
+    const rows = [...document.querySelectorAll(`#itinerary > [data-alt="${CSS.escape(id)}"]`)];
+    const tab = k == null ? null : rows.find((el) => el.classList.contains('alt-head'))?.querySelectorAll('.alt-tab:not(.alt-new)')[k];
+    if (!rows.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { then(); return; }
+    if (tab) tab.classList.add('tab-leave');
+    else rows.forEach((el) => el.classList.add('alt-leave'));
+    setTimeout(then, tab ? 240 : 320);
   }
   // a small menu under a part's ⋯ button: [[icon, label, class, run]…]; closes on a pick, a click elsewhere or Esc
   let altMenuOpener = null;
@@ -6867,9 +6877,11 @@
         const name = `${(day.title || '일정').replace(/[\/:*?"<>|]+/g, ' ').trim()}.png`;
         pic = { blob, url: URL.createObjectURL(blob), file: new File([blob], name, { type: 'image/png' }), name };
         $('#picImg').src = pic.url;
+        $('#picImg').hidden = false;
+        $('#picEmpty').hidden = true;
         $('#picShare').hidden = !(navigator.canShare && navigator.canShare({ files: [pic.file] }));
         $('#picCopy').hidden = !(navigator.clipboard?.write && window.ClipboardItem);
-        $('#picOut').hidden = false;
+        $('#picActions').hidden = false;
         msg.textContent = '';
       } catch (e) {
         console.warn(e);
@@ -7077,8 +7089,11 @@
   // HTML markers, not in the map's canvas). null without the vector map.
   async function picMap(cssW, cssH) {
     const main = mapView?.map, model = mapView?.model;
-    if (!(mapView instanceof MapLibreView) || !main?.isStyleLoaded?.() || !model?.stops?.length || !window.maplibregl) return null;
-    const style = main.getStyle();
+    // (not isStyleLoaded(): that is false while any tile or image is still coming, and the map was skipped)
+    if (!(mapView instanceof MapLibreView) || !main || !model?.stops?.length || !window.maplibregl) return null;
+    let style;
+    try { style = main.getStyle(); } catch { return null; }
+    if (!style?.sources) return null;
     const lines = model.paths.filter((p) => p.coords.length > 1);
     if (style.sources['jrm-paths']) {
       style.sources['jrm-paths'].data = { type: 'FeatureCollection', features: lines.map((p) => ({
@@ -7123,7 +7138,7 @@
   // what a route between two places says in the picture: a summary and the rides (mark, name, minutes)
   function picLeg(leg) {
     const r = leg.route;
-    if (!r) return { text: leg.status === 'fail' ? '경로 없음' : '경로 찾는 중', rides: [] };
+    if (!r) return { mode: leg.mode, walk: leg.mode === 'walk', text: leg.status === 'fail' ? '경로 없음' : '경로 찾는 중', rides: [] };
     const bits = [];
     const rides = r.steps.filter((s) => s.kind === 'rail' || s.bus || s.flight);
     const walkOnlyTransit = leg.mode === 'transit' && !rides.length;
@@ -7132,6 +7147,7 @@
     if (r.fare != null) bits.push(`운임 ${fmtYen(r.fare)}`);
     if (r.distanceM != null && leg.mode !== 'transit') bits.push(fmtDist(r.distanceM));
     return {
+      mode: leg.mode, walk: walkOnlyTransit || leg.mode === 'walk', color: rides[0]?.color,
       text: bits.join(' · '),
       rides: rides.map((s) => {
         let name;
@@ -7144,6 +7160,20 @@
           color: s.color || PIC.muted, sym: s.bus || s.flight ? '' : lineSymbol(s) || '', src };
       }),
     };
+  }
+
+  // the route's mark on the rail: a white disc with walking / car / plane / bus, or a dot of the first ride's colour
+  const iconPath = (name) => new Path2D((ICONS[name].match(/ d="([^"]+)"/) || [])[1] || '');
+  function picLegIcon(ctx, x, y, leg) {
+    ctx.beginPath(); ctx.arc(x, y, 19, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = PIC.rail; ctx.stroke();
+    const name = leg.walk ? 'walk' : leg.mode === 'drive' ? 'car' : null;
+    if (name) {
+      ctx.save(); ctx.translate(x - 12, y - 12); ctx.fillStyle = PIC.ink2; ctx.fill(iconPath(name)); ctx.restore();
+    } else {
+      ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fillStyle = leg.color || PIC.muted; ctx.fill();
+    }
   }
 
   async function dayPicture(day, { notes = true } = {}) {
@@ -7198,14 +7228,26 @@
         y += mh + 48;
       }
       // timeline (the rail behind the numbers first, from where the measuring pass put them)
-      if (draw && rail?.length > 1) { ctx.fillStyle = PIC.rail; ctx.fillRect(dotX - 3, rail[0], 6, rail.at(-1) - rail[0]); }
+      // (a walk is dotted, as on the map; anything else a solid line)
+      if (draw && rail?.length > 1) {
+        ctx.fillStyle = PIC.rail;
+        rail.slice(1).forEach((to, j) => {
+          const from = rail[j];
+          if (!legs[j]?.walk) { ctx.fillRect(dotX - 3, from, 6, to - from); return; }
+          for (let yy = from + 34; yy < to - 30; yy += 15) { ctx.beginPath(); ctx.arc(dotX, yy, 3.5, 0, Math.PI * 2); ctx.fill(); }
+        });
+      }
       const dots = [];
       day.stops.forEach((s, i) => {
         if (i > 0) {
           const leg = legs[i - 1];
           y += 6;
           ctx.font = picFont(600, 27);
-          for (const l of picWrap(ctx, leg.text, textW)) { y += 38; text(l, textX, y, picFont(600, 27), PIC.ink2); }
+          picWrap(ctx, leg.text, textW).forEach((l, k) => {
+            y += 38;
+            text(l, textX, y, picFont(600, 27), PIC.ink2);
+            if (k === 0 && draw) picLegIcon(ctx, dotX, y - 9, leg); // on the rail, level with the route's line
+          });
           for (const ride of leg.rides) {
             y += 16;
             const top = y, markS = 40;
@@ -7271,10 +7313,11 @@
           noteLines.forEach((l, k) => text(l, textX + 20, y + padY + 22 + k * lineH, picFont(500, 27), PIC.ink2));
           y += nh;
         }
-        y += 30;
+        // (so a route's line sits as far from the place above as from the place below)
+        y += 14;
       });
       // footer
-      y += 10;
+      y += 26;
       if (draw) { ctx.fillStyle = '#e4e4e0'; ctx.fillRect(P, y, W - P * 2, 2); }
       y += 54;
       text(stats, P, y, picFont(700, 28), PIC.ink);

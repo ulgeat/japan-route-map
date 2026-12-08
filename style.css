@@ -1193,8 +1193,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .share-pic { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
 .share-pic h3 { margin: 0; font-size: 15px; letter-spacing: -0.02em; }
 .pic-out { display: flex; flex-direction: column; gap: 10px; }
-.pic-out img { display: block; width: 100%; max-height: 46vh; object-fit: contain; object-position: top; border-radius: 10px;
-  border: 1px solid var(--border); background: #fff; }
+.pic-out [hidden] { display: none !important; }
+.pic-frame { border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
+.pic-frame img { display: block; width: 100%; max-height: 46vh; object-fit: contain; object-position: top; background: #fff; }
+.pic-empty { display: grid; place-items: center; height: 96px; color: var(--muted); font-size: 13px; background: var(--surface-2); }
 
 .alt-more { margin-left: auto; flex: none; }
 .alt-more svg { fill: currentColor; stroke: none; width: 17px; height: 17px; }
@@ -1216,3 +1218,10 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .itinerary > .alt-head.alt-enter { animation: alt-band-in .36s ease-out, alt-head-in .36s ease-out; overflow: hidden; }
 .alt-tab.tab-enter { animation: alt-tab-in .28s cubic-bezier(.2, .8, .2, 1); }
 @media (prefers-reduced-motion: reduce) { .itinerary > .in-alt.alt-enter, .itinerary > .alt-head.alt-enter, .alt-tab.tab-enter { animation: none; } }
+/* and out when removed (then the change is made) */
+@keyframes alt-band-out { to { background-color: transparent; box-shadow: inset 0 0 0 transparent; } }
+@keyframes alt-head-out { from { max-height: 46px; } to { max-height: 0; padding-top: 0; padding-bottom: 0; margin-top: 0; opacity: 0; } }
+@keyframes alt-tab-out { to { flex-grow: 0.001; opacity: 0; transform: scale(.85); padding-left: 0; padding-right: 0; } }
+.itinerary > .in-alt.alt-leave { animation: alt-band-out .32s ease-in forwards; }
+.itinerary > .alt-head.alt-leave { animation: alt-band-out .32s ease-in forwards, alt-head-out .32s ease-in forwards; overflow: hidden; }
+.alt-tab.tab-leave { animation: alt-tab-out .24s ease-in forwards; pointer-events: none; }

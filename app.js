@@ -3558,7 +3558,7 @@
       for (const [k, v] of typing) { const box = document.querySelector(`[data-fk="${CSS.escape(k)}"]`); if (box) box.value = v; }
       if (el) { el.focus(); if (sel) try { el.setSelectionRange(...sel); } catch { /* number inputs */ } }
     }
-    if (VIEW) for (const el of document.querySelectorAll('#dayHeader input, #itinerary input')) { el.readOnly = true; el.tabIndex = -1; }
+    if (VIEW) for (const el of document.querySelectorAll('#dayHeader input, #itinerary input, #itinerary textarea')) { el.readOnly = true; el.tabIndex = -1; }
     ensureRoutes(day, sched);
   }
 
@@ -3823,9 +3823,11 @@
           s.address && h('div', { class: 'stop-addr' }, s.address),
           s.address && !tag && !VIEW && tagChip(s, null)),
         depField,
-        h('input', {
+        // several lines (Enter is a new line); as tall as its text (CSS field-sizing, else rows = its lines)
+        h('textarea', {
           class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
-          oninput: (e) => { s.note = e.target.value; saveState(); },
+          rows: String(s.note || '').split('\n').length,
+          oninput: (e) => { s.note = e.target.value; e.target.rows = s.note.split('\n').length; saveState(); },
         })));
   }
 
@@ -5085,8 +5087,7 @@
     for (let i = from; i <= to; i++) day.stops[i].alt = id;
     day.alts ||= {};
     day.alts[id] = { pick: 0, options: [{ stops: null }, { stops: [] }] };
-    tidyAlts(day);
-    switchAlt(day, id, 1); // straight to the new, empty 2안, to fill it
+    tidyAlts(day); // (staying on 1안: the band shows the part is there, 2안 is a tab away)
   }
   function addAltOption(day, id) {
     const alt = day.alts?.[id];

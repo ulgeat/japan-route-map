@@ -7660,7 +7660,19 @@
     } catch { /* offline: keep running what we have */ }
   }
 
+  // The page itself never zooms, only the map does (it handles its own pinch and wheel first): no Ctrl+wheel
+  // or trackpad pinch on the panels, no Ctrl + + / - / 0, no Safari pinch gestures. (Pinch and double-tap on
+  // touch screens: CSS touch-action; the zoom iOS does into small inputs: the viewport's maximum-scale.)
+  function blockPageZoom() {
+    window.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && ['+', '=', '-', '_', '0', ';'].includes(e.key)) e.preventDefault();
+    });
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+  }
+
   async function init() {
+    blockPageZoom();
     $('#verBadge').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     $('#verBadgeM').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     checkForUpdate();

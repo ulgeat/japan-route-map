@@ -590,3 +590,10 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 - viewport `maximum-scale=1, user-scalable=no`(iOS가 16px보다 작은 입력칸에 포커스할 때 저절로 확대하던 것도 막힘). `html, body { touch-action: pan-x pan-y }`: 화면 핀치·두 번 탭 확대 없음(지도 캔버스는 MapLibre가 touch-action none으로 직접 처리). `blockPageZoom`(init): Ctrl+휠·트랙패드 핀치(wheel + ctrlKey)는 window 버블 단계에서 preventDefault(지도 위는 지도가 먼저 받아 지도 확대), Ctrl/⌘ + + − 0 막음, Safari gesturestart/change/end 막음.
 - 검증(헤드리스): 컴퓨터 패널 위 Ctrl+휠·Ctrl+＋ 취소됨, 지도 위 Ctrl+휠은 지도 12 → 12.76; 폰 지도 핀치 12 → 13.7, 화면 배율 1. 헤드리스 폰 흉내는 수정 전에도 패널 핀치로 화면이 커지지 않아 폰 화면 확대 차단 자체는 실기기로 확인할 것.
+
+## v276~v278 함께 편집(실시간), 맛집 공유 (사용자: 링크로 실시간 공유, 맛집을 넣어 두고 근처 맛집 켜면 뜨게)
+
+- 워커(`worker/navitime-proxy.js`)에 추가, 배포는 `worker/wrangler.toml`로 `wrangler deploy`(Durable Object 클래스는 마이그레이션이 필요해 대시보드 붙여넣기로는 안 됨). 로컬 시험: scratchpad의 wrangler로 `wrangler dev --local --port 8787`, 앱은 `?debug&worker=http://127.0.0.1:8787`(localhost 주소만 받음).
+- 함께 편집: 공유 창에서 "보기 전용"을 끄고 만든 링크 = `#live=<id>`(워커에 /live가 없으면 예전처럼 #s= 복사본). `POST /live`가 Durable Object `LiveRoom`(SQLite, 무료 플랜) 하나를 만들고 일차마다 저장('d:<id>', 순서·rev는 'meta', 공유 때 경로는 'r:<key>'). 앱(`openLiveSpace`)은 열 때 `GET /live/<id>`로 최신을 받고 `/live/<id>/ws` WebSocket에 붙는다. 저장(`saveState` → `liveChanged`) 0.3 s 뒤 바뀐 일차만 보냄(`liveSend`, 마지막으로 보내거나 받은 JSON과 비교), 받은 일차는 바로 반영(`liveApply`) — 단 여기서 고치고 아직 안 보낸 일차는 우리 것을 남기고 보냄. 순서는 방의 것, 여기서 새로 만든(안 보낸) 일차는 유지, 방에서 지워진 일차는 지움. 보고 있는 일차는 기기마다. 끊기면 1·2·4… 30 s 간격 재연결. 띠(#wsText)에 "함께 편집 · N명 보는 중"/"실시간 연결됨"/"다시 연결하는 중…". 검증(헤드리스 두 브라우저 + 로컬 워커): A 장소 추가 → B 0.34 s, B 메모 → A 0.42 s, 나중에 연 C에 둘 다.
+- 맛집 공유: D1 `DB`(테이블 eats·eat_stars·eat_reports, 첫 요청 때 CREATE IF NOT EXISTS). 기기 id(`jrm:device`, 무작위 24자) 하나에 가게마다 별점 하나. 같은 가게 = Google place id, 없으면 같은 이름 60 m 안. 신고 3번이면 숨김, 신고한 기기에는 바로 안 보임. 내 별점 취소(아무도 안 남으면 가게도 지움). 지도 왼쪽 위 "맛집" 칩(`toggleEats`): 켜면 화면 안(z11+, 1° 상자까지) 것을 moveend마다 `GET /eats`로, 레이어 `jrm-eats-dot`(주황 원)·`jrm-eats-label`(z14.5+ 이름과 ★평균·N명), 누르면 장소 카드. 음식점·카페 장소 카드(`isFoodPlace`: 태그 food/cafe 또는 Google 유형)에 "공유 맛집 ★평균 · N명"과 별 5개(누르면 그 별점으로 공유), 취소·신고. 맛집을 안 켜도 카드를 열면 그 근처를 한 번 조회(`lookUpEat`).
+- `isStyleLoaded()`는 타일이 오는 중이면 false라 레이어 추가를 건너뛰었다 → `map.style._loaded`로.

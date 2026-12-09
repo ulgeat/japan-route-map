@@ -2,6 +2,11 @@
 //   GET  /route_transit, /shape_transit  relay to NAVITIME (RapidAPI) with the key kept here
 //   POST /share                          store a shared itinerary (with its routes) in KV → { id }
 //   GET  /share/<id>                     read it back
+//   POST /live                           a live (함께 편집) itinerary → { id }; GET /live/<id> its state,
+//                                        GET /live/<id>/ws (WebSocket) edits in real time (Durable Object LIVE)
+//   GET  /eats?min=lat,lng&max=lat,lng&me=<device>   shared restaurants (맛집) in a box (D1 database DB)
+//   POST /eats { name, lat, lng, gid, stars, device } add one / rate it; POST /eats/<id>/report { device };
+//   POST /eats/<id>/remove { device } take back one's own rating (and the place, if nobody else rated it)
 //   POST /translate  { items: [{ ja, kind }] } → { names: { ja: ko } }
 //        Korean for Japanese place / station / shop names the app could not read itself. Each answer
 //        is kept in KV (SHARES, keys "tr:<name>"), so a name is translated once for every visitor.
@@ -16,6 +21,8 @@
 // Settings → Variables and Secrets: secret RAPIDAPI_KEY (Production).
 // Settings → Bindings: KV namespace, variable name SHARES.
 // For /translate, one of: secret GEMINI_API_KEY, or Settings → Bindings → Workers AI, variable name AI.
+// For /live: Durable Object binding LIVE → class LiveRoom (SQLite). For /eats: D1 database binding DB.
+// Both need `wrangler deploy` with worker/wrangler.toml (a Durable Object class needs its migration).
 
 const UPSTREAM_HOST = 'navitime-route-totalnavi.p.rapidapi.com';
 const RELAY_PATHS = new Set(['/route_transit', '/shape_transit']);
@@ -135,6 +142,168 @@ async function translate(request, env, origin) {
   return reply(origin, JSON.stringify(error ? { names, error } : { names }), 200, { 'content-type': 'application/json' });
 }
 
+// ── 함께 편집: one Durable Object per live itinerary ──
+// It keeps the days (each its own storage key, 'd:<id>'), their order and a revision, plus the routes it was
+// shared with ('r:<key>'), and relays edits between everyone connected. Edits come whole days at a time:
+// two people editing different days both keep theirs; the same day at the same moment, the later wins.
+const LIVE_MAX_DAY = 120 * 1024, LIVE_MAX_DAYS = 60, LIVE_MAX_ROUTE = 120 * 1024, LIVE_MAX_ROUTES = 600;
+const isDay = (d) => d && typeof d.id === 'string' && d.id.length <= 40 && Array.isArray(d.stops);
+
+export class LiveRoom {
+  constructor(ctx) { this.ctx = ctx; }
+  async snapshot(withRoutes) {
+    const meta = await this.ctx.storage.get('meta');
+    if (!meta) return null;
+    const got = await this.ctx.storage.get(meta.order.map((id) => `d:${id}`));
+    const days = meta.order.map((id) => got.get(`d:${id}`)).filter(Boolean);
+    const out = { rev: meta.rev, days };
+    if (withRoutes) {
+      const routes = await this.ctx.storage.list({ prefix: 'r:' });
+      out.routes = Object.fromEntries([...routes].map(([k, v]) => [k.slice(2), v]));
+    }
+    return out;
+  }
+  async putDays(days, order, meta) {
+    const puts = {};
+    for (const d of days) if (isDay(d) && JSON.stringify(d).length <= LIVE_MAX_DAY) puts[`d:${d.id}`] = d;
+    const keep = new Set(order);
+    const gone = (meta?.order || []).filter((id) => !keep.has(id)).map((id) => `d:${id}`);
+    if (Object.keys(puts).length) await this.ctx.storage.put(puts);
+    if (gone.length) await this.ctx.storage.delete(gone);
+    const next = { rev: (meta?.rev || 0) + 1, order };
+    await this.ctx.storage.put('meta', next);
+    return next;
+  }
+  // how many are here now, to everyone (leaving: the socket that is closing)
+  peers(leaving) {
+    const sockets = this.ctx.getWebSockets().filter((ws) => ws !== leaving), out = JSON.stringify({ t: 'peers', n: sockets.length });
+    for (const ws of sockets) try { ws.send(out); } catch { /* closing */ }
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/init') {
+      if (await this.ctx.storage.get('meta')) return new Response('exists', { status: 409 });
+      const { days, routes } = await request.json();
+      const order = days.filter(isDay).slice(0, LIVE_MAX_DAYS).map((d) => d.id);
+      await this.putDays(days, order, null);
+      const rs = Object.entries(routes || {}).slice(0, LIVE_MAX_ROUTES)
+        .filter(([k, v]) => k.length < 200 && JSON.stringify(v).length < LIVE_MAX_ROUTE);
+      for (let i = 0; i < rs.length; i += 100) await this.ctx.storage.put(Object.fromEntries(rs.slice(i, i + 100).map(([k, v]) => [`r:${k}`, v])));
+      return new Response('ok');
+    }
+    if (request.headers.get('Upgrade') === 'websocket') {
+      if (!(await this.ctx.storage.get('meta'))) return new Response('not found', { status: 404 });
+      const [client, server] = Object.values(new WebSocketPair());
+      this.ctx.acceptWebSocket(server);
+      server.send(JSON.stringify({ t: 'state', ...(await this.snapshot(false)) }));
+      this.peers();
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const snap = await this.snapshot(true);
+    return snap ? Response.json(snap) : new Response('not found', { status: 404 });
+  }
+  async webSocketMessage(ws, message) {
+    let m;
+    try { m = JSON.parse(message); } catch { return; }
+    if (m.t !== 'days' || !Array.isArray(m.days) || !Array.isArray(m.order)) return;
+    const order = [...new Set(m.order.filter((id) => typeof id === 'string' && id.length <= 40))].slice(0, LIVE_MAX_DAYS);
+    const days = m.days.filter((d) => isDay(d) && order.includes(d.id));
+    const meta = await this.putDays(days, order, await this.ctx.storage.get('meta'));
+    const out = JSON.stringify({ t: 'days', days, order, rev: meta.rev, from: String(m.from || '').slice(0, 40) });
+    for (const other of this.ctx.getWebSockets()) if (other !== ws) try { other.send(out); } catch { /* closing */ }
+  }
+  webSocketClose(ws) { try { ws.close(); } catch { /* closed */ } this.peers(ws); }
+  webSocketError(ws) { this.peers(ws); }
+}
+
+async function createLive(request, env, origin) {
+  if (!env.LIVE) return reply(origin, 'LIVE Durable Object binding is not set', 501);
+  const body = await request.text();
+  if (body.length > SHARE_MAX_BYTES) return reply(origin, 'too large', 413);
+  let data;
+  try { data = JSON.parse(body); if (!Array.isArray(data.days)) throw new Error(); } catch { return reply(origin, 'bad itinerary', 400); }
+  const id = newId();
+  const res = await env.LIVE.get(env.LIVE.idFromName(id)).fetch('https://live/init',
+    { method: 'POST', body: JSON.stringify({ days: data.days, routes: data.routes }) });
+  if (!res.ok) return reply(origin, 'could not create', 500);
+  return reply(origin, JSON.stringify({ id }), 200, { 'content-type': 'application/json' });
+}
+async function openLive(id, request, env, origin) {
+  if (!env.LIVE) return reply(origin, 'LIVE Durable Object binding is not set', 501);
+  const res = await env.LIVE.get(env.LIVE.idFromName(id)).fetch(request);
+  if (res.status === 101) return res; // (a WebSocket: the upgrade carries no CORS headers)
+  return new Response(res.body, { status: res.status, headers: { ...corsHeaders(origin), 'content-type': 'application/json' } });
+}
+
+// ── 맛집 공유: restaurants people put in, with stars; 3 reports hide one ──
+// device: a random id each browser keeps (no accounts). One rating per device and place.
+const EATS_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS eats (id TEXT PRIMARY KEY, gid TEXT, name TEXT NOT NULL, lat REAL NOT NULL, lng REAL NOT NULL,
+     owner TEXT NOT NULL, created INTEGER NOT NULL, reports INTEGER NOT NULL DEFAULT 0)`,
+  'CREATE INDEX IF NOT EXISTS eats_pos ON eats (lat, lng)',
+  'CREATE INDEX IF NOT EXISTS eats_gid ON eats (gid)',
+  `CREATE TABLE IF NOT EXISTS eat_stars (eat TEXT NOT NULL, device TEXT NOT NULL, stars INTEGER NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY (eat, device))`,
+  'CREATE TABLE IF NOT EXISTS eat_reports (eat TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY (eat, device))',
+];
+let eatsReady = null;
+const eatsDb = (env) => (eatsReady ||= env.DB.batch(EATS_SCHEMA.map((q) => env.DB.prepare(q))).then(() => env.DB));
+const EATS_HIDE_AT = 3, EATS_MAX = 300;
+const okDevice = (d) => typeof d === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(d);
+const sendJson = (origin, obj, status = 200) => reply(origin, JSON.stringify(obj), status, { 'content-type': 'application/json' });
+
+async function listEats(url, env, origin) {
+  const [a, b] = ['min', 'max'].map((k) => (url.searchParams.get(k) || '').split(',').map(Number));
+  if (a.length !== 2 || b.length !== 2 || ![...a, ...b].every(Number.isFinite) || b[0] - a[0] > 1 || b[1] - a[1] > 1) return reply(origin, 'bad box', 400);
+  const me = url.searchParams.get('me') || '';
+  const db = await eatsDb(env);
+  const { results } = await db.prepare(`SELECT e.id, e.name, e.lat, e.lng, e.gid, e.owner = ?5 AS mine,
+      COUNT(s.device) AS n, AVG(s.stars) AS avg, MAX(CASE WHEN s.device = ?5 THEN s.stars END) AS myStars
+    FROM eats e LEFT JOIN eat_stars s ON s.eat = e.id
+    WHERE e.lat BETWEEN ?1 AND ?3 AND e.lng BETWEEN ?2 AND ?4 AND e.reports < ${EATS_HIDE_AT}
+      AND e.id NOT IN (SELECT eat FROM eat_reports WHERE device = ?5)
+    GROUP BY e.id ORDER BY n DESC, avg DESC LIMIT ${EATS_MAX}`).bind(a[0], a[1], b[0], b[1], me).all();
+  return sendJson(origin, { eats: results.map((r) => ({ ...r, mine: !!r.mine, avg: r.avg == null ? null : Math.round(r.avg * 10) / 10 })) });
+}
+async function addEat(request, env, origin) {
+  let m;
+  try { m = await request.json(); } catch { return reply(origin, 'bad request', 400); }
+  const name = String(m.name || '').trim().slice(0, 80), gid = String(m.gid || '').slice(0, 120) || null;
+  const lat = Number(m.lat), lng = Number(m.lng), stars = Math.round(Number(m.stars));
+  if (!name || !okDevice(m.device) || !(stars >= 1 && stars <= 5) || !(lat > 20 && lat < 46 && lng > 122 && lng < 154)) return reply(origin, 'bad request', 400);
+  const db = await eatsDb(env);
+  // the same place: its Google id, else the same name within about 60 m
+  const same = gid ? await db.prepare('SELECT id FROM eats WHERE gid = ?').bind(gid).first()
+    : await db.prepare('SELECT id FROM eats WHERE name = ? AND ABS(lat - ?) < 0.0006 AND ABS(lng - ?) < 0.0007').bind(name, lat, lng).first();
+  const id = same?.id || newId(), now = Date.now();
+  if (!same) await db.prepare('INSERT INTO eats (id, gid, name, lat, lng, owner, created) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, gid, name, lat, lng, m.device, now).run();
+  await db.prepare('INSERT INTO eat_stars (eat, device, stars, at) VALUES (?, ?, ?, ?) ON CONFLICT (eat, device) DO UPDATE SET stars = excluded.stars, at = excluded.at')
+    .bind(id, m.device, stars, now).run();
+  return sendJson(origin, { id });
+}
+async function reportEat(id, request, env, origin) {
+  let m;
+  try { m = await request.json(); } catch { return reply(origin, 'bad request', 400); }
+  if (!okDevice(m.device)) return reply(origin, 'bad request', 400);
+  const db = await eatsDb(env);
+  const r = await db.prepare('INSERT OR IGNORE INTO eat_reports (eat, device) VALUES (?, ?)').bind(id, m.device).run();
+  if (r.meta.changes) await db.prepare('UPDATE eats SET reports = reports + 1 WHERE id = ?').bind(id).run();
+  return sendJson(origin, { ok: true });
+}
+async function removeEat(id, request, env, origin) {
+  let m;
+  try { m = await request.json(); } catch { return reply(origin, 'bad request', 400); }
+  if (!okDevice(m.device)) return reply(origin, 'bad request', 400);
+  const db = await eatsDb(env);
+  await db.prepare('DELETE FROM eat_stars WHERE eat = ? AND device = ?').bind(id, m.device).run();
+  const left = await db.prepare('SELECT COUNT(*) AS n FROM eat_stars WHERE eat = ?').bind(id).first();
+  if (!left.n) {
+    await db.prepare('DELETE FROM eats WHERE id = ?').bind(id).run();
+    await db.prepare('DELETE FROM eat_reports WHERE eat = ?').bind(id).run();
+  }
+  return sendJson(origin, { ok: true, gone: !left.n });
+}
+
 async function loadShare(id, env, origin) {
   if (!env.SHARES) return reply(origin, 'SHARES KV binding is not set', 501);
   if (!/^[A-Za-z0-9]{6,20}$/.test(id)) return reply(origin, 'bad id', 400);
@@ -152,6 +321,18 @@ export default {
     if (request.method === 'GET' && RELAY_PATHS.has(url.pathname)) return relay(url, env, origin);
     if (request.method === 'POST' && url.pathname === '/share') return saveShare(request, env, origin);
     if (request.method === 'POST' && url.pathname === '/translate') return translate(request, env, origin);
+    if (request.method === 'POST' && url.pathname === '/live') return createLive(request, env, origin);
+    const live = /^\/live\/([A-Za-z0-9]{6,20})(\/ws)?$/.exec(url.pathname);
+    if (request.method === 'GET' && live) return openLive(live[1], request, env, origin);
+    if (url.pathname === '/eats' || url.pathname.startsWith('/eats/')) {
+      if (!env.DB) return reply(origin, 'DB (D1) binding is not set', 501);
+      try {
+        if (request.method === 'GET' && url.pathname === '/eats') return await listEats(url, env, origin);
+        if (request.method === 'POST' && url.pathname === '/eats') return await addEat(request, env, origin);
+        const e = /^\/eats\/([A-Za-z0-9]{6,20})\/(report|remove)$/.exec(url.pathname);
+        if (request.method === 'POST' && e) return await (e[2] === 'report' ? reportEat : removeEat)(e[1], request, env, origin);
+      } catch (err) { console.log('eats', err.message); return reply(origin, 'eats failed', 500); }
+    }
     const m = /^\/share\/([^/]+)$/.exec(url.pathname);
     if (request.method === 'GET' && m) return loadShare(m[1], env, origin);
     return reply(origin, 'not found', 404);

@@ -1,0 +1,26 @@
+# jrm-navitime: deploy with `npx wrangler deploy` from this folder (after `npx wrangler login`).
+# Secrets (RAPIDAPI_KEY, GEMINI_API_KEY) are set in the dashboard or with `wrangler secret put` and are
+# kept across deploys. The ids below are filled in from the account at deploy time.
+name = "jrm-navitime"
+main = "navitime-proxy.js"
+compatibility_date = "2026-11-01"
+
+# shared itineraries and translations
+[[kv_namespaces]]
+binding = "SHARES"
+id = "00000000000000000000000000000000"
+
+# 함께 편집: one Durable Object (SQLite storage, on the free plan) per live itinerary
+[[durable_objects.bindings]]
+name = "LIVE"
+class_name = "LiveRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LiveRoom"]
+
+# 맛집 공유
+[[d1_databases]]
+binding = "DB"
+database_name = "jrm-eats"
+database_id = "00000000-0000-0000-0000-000000000000"

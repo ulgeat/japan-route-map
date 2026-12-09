@@ -211,6 +211,8 @@
   // the RapidAPI key server-side. A visitor's own keys win; the shared Google key is never written to
   // the visitor's storage, so changing config.js reaches everyone.
   const CFG = window.JRM_CONFIG || {};
+  // (?worker=http://127.0.0.1:8787: a worker run on this computer with `wrangler dev`, to try it; localhost only)
+  if (/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(params.get('worker') || '')) CFG.naviProxy = params.get('worker');
   if (!S.googleKey && CFG.googleKey) S.googleKey = CFG.googleKey;
   const naviViaRelay = () => !S.rapidKey && !!CFG.naviProxy;
   let state = null;
@@ -225,7 +227,7 @@
   // A shared link (#s=… / #share=…) opens in its own space: its days are kept under their own key, so
   // the visitor's itinerary is untouched and every link is a separate plan (edits stay on this device).
   let stateKey = LS_STATE, SHARED_WS = false;
-  const saveState = () => { if (!VIEW) store(stateKey, state); };
+  const saveState = () => { if (!VIEW) { store(stateKey, state); liveChanged(); } };
   const saveSettings = () => store(LS_SETTINGS, { ...S, googleKey: S.googleKey === CFG.googleKey ? '' : S.googleKey });
 
   function newDay(n, date) {
@@ -6675,6 +6677,134 @@
     } catch { return '웹사이트'; }
   }
 
+  // ── 맛집 공유: restaurants people using the site put in, with stars (worker /eats, a D1 database) ──
+  // "맛집" on the map shows the ones in view; a food place's card shows how it was rated and takes stars
+  // (one rating per device, its own random id; no accounts). 3 reports hide one.
+  const eats = { on: false, list: [], req: 0, timer: 0, looked: new Set(), busy: false };
+  const DEVICE = (() => {
+    let d = load('jrm:device', null);
+    if (!/^[A-Za-z0-9_-]{8,40}$/.test(d || '')) {
+      d = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      store('jrm:device', d);
+    }
+    return d;
+  })();
+  const eatsBase = () => CFG.naviProxy.replace(/\/+$/, '');
+  const eatsFetch = async (path, body) => {
+    const res = await fetch(`${eatsBase()}${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, device: DEVICE }) } : undefined);
+    if (!res.ok) throw new Error(`맛집 ${res.status}`);
+    return res.json();
+  };
+  const eatBox = (s, w, n, e) => new URLSearchParams({ min: `${s},${w}`, max: `${n},${e}`, me: DEVICE });
+  function mergeEats(list, replace) {
+    const byId = new Map((replace ? [] : eats.list).map((x) => [x.id, x]));
+    for (const x of list) byId.set(x.id, x);
+    eats.list = [...byId.values()];
+  }
+  const eatOf = (p, d) => eats.list.find((x) => x.id === p.eat || (x.gid && x.gid === (p.placeId || d?.id))
+    || (x.name === (d?.displayName?.text || p.name) && haversine(x, p) < 60));
+  const isFoodPlace = (p, d) => !!p.eat || ['food', 'cafe'].includes(tagOf(p)?.id)
+    || /(^|\s)(restaurant|food|cafe|coffee_shop|bakery|meal_takeaway|ramen_restaurant|sushi_restaurant|bar)(\s|$)/.test([d?.primaryType, ...(d?.types || [])].join(' '));
+  function drawEats() {
+    const map = mapView instanceof MapLibreView ? mapView.map : null;
+    // (not isStyleLoaded(): false while any tile is still coming, and the layer was never added)
+    if (!map?.style?._loaded) { if (map) map.once('load', drawEats); return; }
+    if (!map.getSource('jrm-eats')) {
+      map.addSource('jrm-eats', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({ id: 'jrm-eats-dot', type: 'circle', source: 'jrm-eats', paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 4.5, 16, 8.5], 'circle-color': '#f76707',
+        'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+      map.addLayer({ id: 'jrm-eats-label', type: 'symbol', source: 'jrm-eats', minzoom: 14.5, layout: {
+        'text-field': ['concat', ['get', 'name'], '\n', ['get', 'score']], 'text-font': ['Noto Sans Regular'], 'text-size': 12,
+        'text-anchor': 'top', 'text-offset': [0, 0.9], 'text-max-width': 9, 'text-optional': true },
+        paint: { 'text-color': '#c2410c', 'text-halo-color': '#fff', 'text-halo-width': 1.6 } });
+      map.on('click', 'jrm-eats-dot', (e) => {
+        const it = eats.list.find((x) => x.id === e.features?.[0]?.properties.id);
+        if (it) showPlace({ name: it.name, lat: it.lat, lng: it.lng, placeId: it.gid || '', eat: it.id });
+      });
+      map.on('mouseenter', 'jrm-eats-dot', () => { map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', 'jrm-eats-dot', () => { map.getCanvas().style.cursor = ''; });
+    }
+    map.getSource('jrm-eats').setData({ type: 'FeatureCollection', features: eats.on ? eats.list.map((x) => ({
+      type: 'Feature', geometry: { type: 'Point', coordinates: [x.lng, x.lat] },
+      properties: { id: x.id, name: x.name, score: x.n ? `★${x.avg} · ${x.n}명` : '' } })) : [] });
+  }
+  function eatsChip(text) {
+    const chip = $('#eatsToggle');
+    if (!chip) return;
+    chip.setAttribute('aria-pressed', String(eats.on));
+    chip.querySelector('.chip-n').textContent = eats.on && text != null ? text : '';
+  }
+  // the ones in view (zoom 11+, at most a 1° box)
+  async function fetchEats() {
+    const map = mapView instanceof MapLibreView ? mapView.map : null;
+    if (!eats.on || !map) return;
+    const b = map.getBounds();
+    if (map.getZoom() < 11 || b.getNorth() - b.getSouth() > 1 || b.getEast() - b.getWest() > 1) {
+      eats.list = []; drawEats(); eatsChip('확대'); return;
+    }
+    const req = ++eats.req;
+    try {
+      const j = await eatsFetch(`/eats?${eatBox(b.getSouth(), b.getWest(), b.getNorth(), b.getEast())}`);
+      if (req !== eats.req) return;
+      mergeEats(j.eats, true);
+      drawEats();
+      eatsChip(String(j.eats.length));
+    } catch (e) { console.warn(e); eatsChip('!'); }
+  }
+  const eatsMoved = () => { clearTimeout(eats.timer); eats.timer = setTimeout(fetchEats, 350); };
+  function toggleEats(on = !eats.on) {
+    const map = mapView instanceof MapLibreView ? mapView.map : null;
+    eats.on = on;
+    try { localStorage.setItem('jrm:eats', on ? '1' : ''); } catch { /* storage blocked */ }
+    if (map) { map.off('moveend', eatsMoved); if (on) map.on('moveend', eatsMoved); }
+    eatsChip(on ? '…' : '');
+    if (on) fetchEats(); else drawEats();
+  }
+  // a food place's card: what is known about it there, looked up once
+  async function lookUpEat(p) {
+    const key = `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`;
+    if (eats.looked.has(key)) return;
+    eats.looked.add(key);
+    try {
+      const j = await eatsFetch(`/eats?${eatBox(p.lat - 0.002, p.lng - 0.002, p.lat + 0.002, p.lng + 0.002)}`);
+      mergeEats(j.eats, false);
+      if (placeShown?.p === p) renderPlaceCard();
+    } catch { eats.looked.delete(key); }
+  }
+  async function eatAction(run) {
+    if (eats.busy) return;
+    eats.busy = true;
+    try { await run(); } catch (e) { alert(`맛집 공유에 실패했습니다: ${e.message}`); }
+    eats.busy = false;
+    const p = placeShown?.p;
+    if (p) { eats.looked.delete(`${p.lat.toFixed(4)},${p.lng.toFixed(4)}`); await lookUpEat(p); }
+    if (eats.on) fetchEats();
+  }
+  function eatSection(p, d) {
+    if (VIEW || !CFG.naviProxy || !isFoodPlace(p, d)) return null;
+    lookUpEat(p);
+    const it = eatOf(p, d), mine = it?.myStars || 0;
+    const rate = (n) => eatAction(async () => {
+      await eatsFetch('/eats', { name: d?.displayName?.text || p.name, lat: p.lat, lng: p.lng, gid: p.placeId || d?.id || '', stars: n });
+    });
+    return h('div', { class: 'pc-eat' },
+      h('div', { class: 'eat-head' },
+        h('span', { class: 'eat-badge' }, tagIcon(TAGS.find((t) => t.id === 'food')), '공유 맛집'),
+        it?.n ? h('span', { class: 'eat-score' }, `★ ${it.avg}`, h('span', null, ` · ${it.n}명`)) : h('span', { class: 'eat-none' }, '아직 공유한 사람 없음')),
+      h('div', { class: 'eat-rate' },
+        h('span', { class: 'eat-label' }, mine ? '내 별점' : '별점 주고 공유'),
+        h('span', { class: 'eat-stars', role: 'radiogroup', 'aria-label': '별점' }, ...[1, 2, 3, 4, 5].map((n) => h('button', {
+          type: 'button', class: `eat-star${n <= mine ? ' on' : ''}`, role: 'radio', 'aria-checked': String(n === mine), title: `${n}점`,
+          onclick: () => rate(n),
+        }, '★'))),
+        mine ? h('button', { type: 'button', class: 'linklike eat-undo', onclick: () => eatAction(() => eatsFetch(`/eats/${it.id}/remove`, {})) }, '취소') : null,
+        it && !mine ? h('button', {
+          type: 'button', class: 'linklike eat-report', title: '잘못된 정보·장난 신고 (여러 명이 신고하면 숨겨집니다)',
+          onclick: () => { if (confirm(`"${it.name}"을(를) 신고할까요? 이 기기에서는 바로 안 보이게 됩니다.`)) eatAction(() => eatsFetch(`/eats/${it.id}/report`, {})); },
+        }, '신고') : null));
+  }
+
   function renderPlaceCard() {
     const card = $('#placeCard');
     if (stationLineShown) { stationLineCard(card); return; }
@@ -6703,6 +6833,7 @@
         d?.nationalPhoneNumber && h('li', null, h('span', { class: 'pc-k' }, '전화'), h('a', { href: `tel:${d.nationalPhoneNumber}` }, d.nationalPhoneNumber)),
         d?.websiteUri && h('li', null, h('span', { class: 'pc-k' }, '웹'), h('a', { href: d.websiteUri, target: '_blank', rel: 'noopener', class: 'pc-web', title: d.websiteUri }, siteLabel(d.websiteUri), icon('ext')))),
       stationFor(p, d) && stationSection(stationFor(p, d)),
+      eatSection(p, d),
       h('div', { class: 'pc-links' },
         h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext')),
         h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(d?.displayName?.text || p.name)}`, target: '_blank', rel: 'noopener' }, icon('search'), 'Google 검색')),
@@ -7158,6 +7289,16 @@
     return (await res.json()).id;
   }
 
+  async function storeLive(days) {
+    if (!CFG.naviProxy) return null;
+    const res = await fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/live`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ days, routes: routesFor(days) }),
+    });
+    if (!res.ok) throw new Error(`live ${res.status}`);
+    return (await res.json()).id;
+  }
+
   // View-only payload: each leg's mode fixed and only its chosen route, plus the Korean names learned
   // for them, so the viewer needs no API at all.
   // The route is the one on screen (bus setting, pick and departure applied), keyed by its departure,
@@ -7488,17 +7629,24 @@
     const days = onlyActive ? [activeDay()] : state.days;
     if ($('#shareViewOnly').checked) { await makeViewLink(days); return; }
     $('#shareMsg').textContent = '링크 만드는 중…';
-    let id = null;
-    try { id = await storeShare(clone(days)); } catch (e) { console.warn('share store unavailable, using a self-contained link', e); }
+    // a live one (함께 편집: everyone with it edits the same itinerary) when the worker has rooms, else a copy
+    let liveId = null, id = null;
+    try { liveId = await storeLive(clone(days)); } catch (e) { console.warn('live sharing unavailable, sharing a copy', e); }
+    if (!liveId) try { id = await storeShare(clone(days)); } catch (e) { console.warn('share store unavailable, using a self-contained link', e); }
     // route picks and notes are part of the plan, so they travel with it
     const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-    const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
-    const link = id ? `${base}#s=${id}` : `${base}#share=${await packShare(clone(days))}`;
+    const base = (local && !liveId) || MOCK ? PUBLIC_URL : location.origin + location.pathname + (local ? location.search : '');
+    const link = liveId ? `${base}#live=${liveId}` : id ? `${base}#s=${id}` : `${base}#share=${await packShare(clone(days))}`;
     const msg = $('#shareMsg'), out = $('#shareOut');
     out.value = link; out.hidden = false; out.select();
-    const what = id ? '일정과 조회한 경로' : '일정';
-    try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 ${what} 링크를 복사했습니다. 메신저 등에 붙여 넣어 보내세요.`; }
+    const what = liveId ? '함께 편집' : id ? '일정과 조회한 경로' : '일정';
+    try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 ${what} 링크를 복사했습니다.`; }
     catch { msg.textContent = '아래 링크를 직접 복사하세요.'; }
+    if (liveId) {
+      msg.append(' 링크를 연 사람끼리 고친 내용이 바로 보입니다. ', h('button', {
+        type: 'button', class: 'linklike', onclick: () => { location.href = link; location.reload(); },
+      }, '이 기기에서도 함께 편집으로 열기'));
+    }
   }
 
   async function makeViewLink(days) {
@@ -7596,6 +7744,112 @@
     $('#wsBanner').hidden = false;
     return true;
   }
+  // ── 함께 편집 (#live=<id>) ──
+  // The itinerary lives in a room on the worker (a Durable Object); every device with the link is connected
+  // to it and sees the others' edits at once. Whole days go back and forth: the days changed since they were
+  // last sent or received go out 0.3 s after an edit, and a day another device sent replaces ours, unless we
+  // changed that day and have not sent it yet (then ours goes out and is the one kept). Which day is open
+  // stays each device's own. Offline, edits wait and go out when it connects again.
+  let live = null; // { id, me, ws, sent: Map(day id → json as last sent / received), order, timer, retry, peers }
+  const liveBase = () => CFG.naviProxy.replace(/\/+$/, '');
+  const dayJson = (d) => JSON.stringify(d);
+  function liveChanged() {
+    if (!live) return;
+    clearTimeout(live.timer);
+    live.timer = setTimeout(liveSend, 300);
+  }
+  function liveSend() {
+    if (!live || live.ws?.readyState !== WebSocket.OPEN) return;
+    const changed = state.days.filter((d) => live.sent.get(d.id) !== dayJson(d));
+    const order = state.days.map((d) => d.id);
+    if (!changed.length && order.join() === live.order) return;
+    live.ws.send(JSON.stringify({ t: 'days', from: live.me, order, days: changed }));
+    for (const d of changed) live.sent.set(d.id, dayJson(d));
+    for (const id of [...live.sent.keys()]) if (!order.includes(id)) live.sent.delete(id);
+    live.order = order.join();
+  }
+  // days from the room (all of them, or the ones another device changed) and the room's day order
+  function liveApply(days, order) {
+    const local = new Map(state.days.map((d) => [d.id, d]));
+    const ours = (id) => local.has(id) && live.sent.get(id) !== dayJson(local.get(id)); // changed here, not sent
+    for (const d of days) {
+      if (ours(d.id)) continue;
+      local.set(d.id, d);
+      live.sent.set(d.id, dayJson(d));
+    }
+    const theirs = new Set(order), next = order.filter((id) => local.has(id)).map((id) => local.get(id));
+    for (const d of state.days) {
+      if (theirs.has(d.id)) continue;
+      // not in the room: made here and not sent yet (keep), or removed there (drop, unless changed here)
+      if (!live.sent.has(d.id) || ours(d.id)) next.push(d);
+      else live.sent.delete(d.id);
+    }
+    live.order = order.join();
+    if (!next.length) return;
+    state.days = next;
+    if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
+    store(stateKey, state);
+    render();
+  }
+  function liveStatus() {
+    const box = $('#wsText');
+    if (!live || !box) return;
+    const on = live.ws?.readyState === WebSocket.OPEN;
+    box.replaceChildren(h('b', null, '함께 편집'), ' · ',
+      h('span', { class: `live-dot${on ? ' on' : ''}` }), on ? (live.peers > 1 ? `${live.peers}명 보는 중` : '실시간 연결됨') : '다시 연결하는 중…');
+  }
+  function liveConnect() {
+    if (!live) return;
+    const ws = new WebSocket(`${liveBase().replace(/^http/, 'ws')}/live/${live.id}/ws`);
+    live.ws = ws;
+    ws.onopen = () => { live.retry = 0; liveStatus(); };
+    ws.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.t === 'state' && Array.isArray(m.days)) { liveApply(m.days, m.days.map((d) => d.id)); liveSend(); liveStatus(); }
+      else if (m.t === 'days' && m.from !== live.me && Array.isArray(m.days)) liveApply(m.days, m.order || []);
+      else if (m.t === 'peers') { live.peers = m.n; liveStatus(); }
+    };
+    ws.onclose = () => {
+      if (live.ws !== ws) return;
+      live.ws = null;
+      liveStatus();
+      setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** live.retry++));
+    };
+  }
+  async function openLiveSpace() {
+    const l = /^#live=([A-Za-z0-9]{6,20})$/.exec(location.hash);
+    if (!l || !CFG.naviProxy) return false;
+    const key = `${LS_STATE}:ws:l-${l[1]}`, kept = load(key, null);
+    let data = null, gone = false;
+    try {
+      const res = await fetch(`${liveBase()}/live/${l[1]}`);
+      if (res.ok) data = await res.json(); else gone = res.status === 404;
+    } catch { /* offline: as kept on this device */ }
+    if (gone || (!data?.days?.length && !validState(kept))) {
+      alert('함께 편집 링크를 열 수 없습니다. 링크가 잘못됐거나 지워졌을 수 있습니다.');
+      history.replaceState(null, '', location.pathname + location.search);
+      return false;
+    }
+    const days = data?.days?.length ? data.days : kept.days;
+    stateKey = key;
+    SHARED_WS = true;
+    state = { version: 1, activeDayId: days.some((d) => d.id === kept?.activeDayId) ? kept.activeDayId : days[0].id, days };
+    store(key, state);
+    for (const [rk, packed] of Object.entries(data?.routes || {})) {
+      if (legacyTransit(rk) || oldTransitGeometry(packed)) continue;
+      const ck = sharedKey(rk);
+      if (cache[ck]) continue;
+      try { cachePut(ck, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }
+    }
+    live = { id: l[1], me: uid('c'), sent: new Map(days.map((d) => [d.id, dayJson(d)])), order: days.map((d) => d.id).join(), retry: 0, peers: 1 };
+    document.body.classList.add('shared-space', 'live-space');
+    $('#wsBanner').hidden = false;
+    liveStatus();
+    liveConnect();
+    return true;
+  }
+
   // "내 일정에 복사": the shared days added to the visitor's own itinerary (fresh ids), then go there
   function copySharedToMine() {
     const mine = load(LS_STATE, null);
@@ -7675,6 +7929,12 @@
     blockPageZoom();
     $('#verBadge').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     $('#verBadgeM').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
+    const chip = $('#eatsToggle');
+    if (chip) {
+      chip.prepend(tagIcon(TAGS.find((t) => t.id === 'food')));
+      chip.hidden = !CFG.naviProxy;
+      chip.addEventListener('click', () => toggleEats());
+    }
     checkForUpdate();
     setInterval(checkForUpdate, 5 * 60e3);
     // phones pause timers in background tabs: check again whenever the page comes back
@@ -7683,7 +7943,7 @@
     bindUI();
     // a shared / view / transfer link pasted into a tab that already runs the app only changes the
     // hash, which starts nothing: start over so the link is opened
-    window.addEventListener('hashchange', () => { if (/^#(s|share|v|view|import)=/.test(location.hash)) location.reload(); });
+    window.addEventListener('hashchange', () => { if (/^#(s|share|v|view|import|live)=/.test(location.hash)) location.reload(); });
     state = load(LS_STATE, null);
     if (!validState(state)) {
       try { state = MOCK ? await mockSeed() : null; } catch (e) { console.warn(e); state = null; }
@@ -7692,7 +7952,7 @@
     }
     if (!(await openViewLink())) {
       importFromLink();
-      await openSharedSpace();
+      if (!(await openLiveSpace())) await openSharedSpace();
     }
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
     mapView = new SvgMapView($('#map'));

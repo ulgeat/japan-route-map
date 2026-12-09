@@ -1227,3 +1227,28 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .itinerary > .in-alt.alt-leave { animation: alt-band-out .32s ease-in forwards; }
 .itinerary > .alt-head.alt-leave { animation: alt-band-out .32s ease-in forwards, alt-head-out .32s ease-in forwards; overflow: hidden; }
 .alt-tab.tab-leave { animation: alt-tab-out .24s ease-in forwards; pointer-events: none; }
+
+/* 함께 편집: the connection dot in the banner */
+.live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
+.live-dot.on { background: #22a06b; box-shadow: 0 0 0 3px color-mix(in srgb, #22a06b 25%, transparent); }
+
+/* 맛집 공유: the map chip and the place card's section */
+.map-chips { display: flex; gap: 6px; }
+.map-chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2);
+  font: 650 12.5px/1 var(--font); padding: 7px 11px 7px 8px; border-radius: 999px; box-shadow: var(--shadow); cursor: pointer; }
+.map-chip svg { width: 15px; height: 15px; fill: currentColor; }
+.map-chip[aria-pressed="true"] { background: #f76707; border-color: #f76707; color: #fff; }
+.map-chip .chip-n:not(:empty) { margin-left: 2px; padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, .25); font-size: 11.5px; }
+.pc-eat { margin: 10px 0 4px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, #f76707 7%, var(--surface)); border: 1px solid color-mix(in srgb, #f76707 22%, transparent); }
+.eat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.eat-badge { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; color: #c2410c; }
+.eat-badge svg { width: 15px; height: 15px; fill: currentColor; }
+.eat-score { font-weight: 700; color: #c2410c; }
+.eat-score span, .eat-none { font-weight: 500; color: var(--muted); }
+.eat-rate { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-2); }
+.eat-stars { display: inline-flex; }
+.eat-star { border: 0; background: none; padding: 0 2px; font-size: 21px; line-height: 1; color: color-mix(in srgb, var(--muted) 45%, transparent); cursor: pointer; }
+.eat-stars:hover .eat-star { color: #f59f00; }
+.eat-stars .eat-star:hover ~ .eat-star { color: color-mix(in srgb, var(--muted) 45%, transparent); }
+.eat-star.on { color: #f59f00; }
+.eat-report, .eat-undo { margin-left: auto; font-size: 12px; color: var(--muted); }

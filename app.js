@@ -1851,6 +1851,7 @@
     sotetsu: [[7,188],[11,209],[15,241],[19,272],[23,293],[26,324]],
     tx: [[3,180],[5,230],[7,271],[9,320],[11,362],[13,412],[15,454],[18,513],[21,574],[24,626],[27,688],[30,741],[33,800],[36,853],[39,913],[42,966],[45,1018],[48,1070],[51,1123],[54,1175],[57,1227],[59,1280]],
     rinkai: [[3,210],[6,272],[9,335],[13,398]],
+    yurikamome: [[2,189],[5,251],[8,325],[15,388]],
     monorail: [[1.5,177],[4.5,229],[7.5,317],[10.5,388],[13.5,458],[17.8,519]],
     yokohama: [[3,210],[7,242],[11,272],[15,304],[19,335],[23,367],[27,398],[31,430],[35,462],[39,492],[43,524],[45,555]],
     hankyu: [[4,170],[9,200],[14,240],[19,280],[26,290],[33,330],[42,390],[51,410],[60,480],[70,540],[76,640]],
@@ -1867,7 +1868,7 @@
   // (feeds that name an operator in English: to the ids above)
   const FARE_ALIASES = [[/keio/i, 'keio'], [/odakyu/i, 'odakyu'], [/tokyu/i, 'tokyu'], [/seibu/i, 'seibu'], [/tobu/i, 'tobu'],
     [/keisei/i, 'keisei'], [/keikyu|keihin kyuko/i, 'keikyu'], [/sotetsu|sagami railway/i, 'sotetsu'], [/tsukuba|metropolitan intercity/i, 'tx'],
-    [/rinkai/i, 'rinkai'], [/monorail/i, 'monorail'], [/yokohama.*(subway|municipal|transportation)/i, 'yokohama'], [/hankyu/i, 'hankyu'],
+    [/rinkai/i, 'rinkai'], [/yurikamome/i, 'yurikamome'], [/monorail/i, 'monorail'], [/yokohama.*(subway|municipal|transportation)/i, 'yokohama'], [/hankyu/i, 'hankyu'],
     [/hanshin/i, 'hanshin'], [/keihan/i, 'keihan'], [/kintetsu|kinki nippon/i, 'kintetsu'], [/nankai/i, 'nankai'], [/meitetsu|nagoya railroad/i, 'meitetsu'],
     [/kyoto.*(subway|municipal)/i, 'kyoto'], [/nagoya.*(subway|municipal)/i, 'nagoya'], [/fukuoka.*(subway|municipal)/i, 'fukuoka'], [/kita.?osaka/i, 'kitakyu']];
   const tableFare = (table, km) => (table.find(([k]) => km <= k) || table.at(-1))[1];
@@ -3854,7 +3855,8 @@
         stat('이동', pending ? '…' : fmtDuration(moveMin)),
         h('div', { class: 'stat', title: [fareApprox ? '운임표로 계산한 추정이 들어간 금액(IC 기준)' : '', fare && fareUnknown ? `운임을 모르는 구간 ${fareUnknown}개는 빠진 금액` : ''].filter(Boolean).join(' · ') || null },
           h('div', { class: 'stat-label' }, fareApprox ? '운임(추정)' : fare && fareUnknown ? '확인된 운임' : '운임'),
-          h('div', { class: 'stat-value' }, fare ? `${fareApprox ? '약 ' : ''}${fare.toLocaleString('ko-KR')}` : '–', fare ? h('small', null, fareUnknown ? `엔 +${fareUnknown}구간 미확인` : '엔') : null)),
+          h('div', { class: 'stat-value' }, fare ? `${fareApprox ? '약 ' : ''}${fare.toLocaleString('ko-KR')}` : '–', fare ? h('small', null, fareUnknown ? '엔+' : '엔') : null),
+          fare && fareUnknown ? h('span', { class: 'stat-note' }, `${fareUnknown}구간 모름`) : null),
         stat('일정 끝', pending ? '…' : last?.arr != null ? timeEl(last.arr, day, '') : '?'),
         failed > 0 && stat('경로 없음', `${failed}`, '구간')),
     ].filter(Boolean));

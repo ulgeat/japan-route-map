@@ -217,6 +217,8 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 .stat-label { font-size: 11px; color: var(--muted); }
 .stat-value { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
 .stat-value small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 1px; }
+.stat-value { overflow: hidden; text-overflow: ellipsis; }
+.stat-note { display: block; font-size: 11px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ── itinerary timeline ────────────────── */
 .itinerary { list-style: none; margin: 0; padding: 0; }
@@ -1238,7 +1240,13 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
    phones: under the search bar at the right end */
 .map-chips { position: absolute; top: 16px; right: 12px; z-index: 5; }
 .layout.collapsed .map-days { right: 112px; max-width: min(560px, calc(100% - 570px)); }
-@media (max-width: 720px) { .map-chips { top: calc(env(safe-area-inset-top) + 70px); } }
+/* phone: at the right end of the day chips' row, which stops short of it (it scrolls sideways under the rest) */
+@media (max-width: 720px) {
+  .map-chips { top: calc(env(safe-area-inset-top) + 68px); right: 12px; z-index: 6; }
+  .map-chip { height: 34px; }
+  .map-days, .layout.collapsed .map-days { right: 92px; padding-right: 4px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent); }
+}
 .map-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font: 650 13px/1 var(--font); padding: 0 14px 0 12px; border-radius: 999px;
   box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }

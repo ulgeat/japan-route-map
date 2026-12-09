@@ -3856,7 +3856,7 @@
         h('div', { class: 'stat', title: [fareApprox ? '운임표로 계산한 추정이 들어간 금액(IC 기준)' : '', fare && fareUnknown ? `운임을 모르는 구간 ${fareUnknown}개는 빠진 금액` : ''].filter(Boolean).join(' · ') || null },
           h('div', { class: 'stat-label' }, fareApprox ? '운임(추정)' : fare && fareUnknown ? '확인된 운임' : '운임'),
           h('div', { class: 'stat-value' }, fare ? `${fareApprox ? '약 ' : ''}${fare.toLocaleString('ko-KR')}` : '–', fare ? h('small', null, fareUnknown ? '엔+' : '엔') : null),
-          fare && fareUnknown ? h('span', { class: 'stat-note' }, `${fareUnknown}구간 모름`) : null),
+          ),
         stat('일정 끝', pending ? '…' : last?.arr != null ? timeEl(last.arr, day, '') : '?'),
         failed > 0 && stat('경로 없음', `${failed}`, '구간')),
     ].filter(Boolean));

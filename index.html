@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#141518" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8102e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=264">
+  <link rel="stylesheet" href="style.css?v=265">
   <script src="config.js?v=181" defer></script>
   <script src="names.js?v=238" defer></script>
   <script src="odpt.js?v=181" defer></script>
@@ -17,7 +17,7 @@
   <script src="operators.js?v=181" defer></script>
   <script src="station-tiles.js?v=182" defer></script>
   <script src="station-detail.js?v=254" defer></script>
-  <script src="app.js?v=278" defer></script>
+  <script src="app.js?v=279" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -106,6 +106,11 @@
       </div>
       <p class="transfer-msg" id="shareMsg" role="status"></p>
       <input id="shareOut" readonly hidden spellcheck="false" aria-label="공유 링크">
+      <div class="share-live" id="shareLive" hidden>
+        <h3>함께 편집</h3>
+        <p>링크를 연 사람(내 다른 기기 포함)끼리 같은 일정을 고치고, 고친 내용이 바로 서로에게 보입니다.</p>
+        <div class="field-row"><button type="button" class="btn primary" id="shareLiveBtn">함께 편집 링크 만들기</button></div>
+      </div>
       <div class="share-pic">
         <h3>사진으로 공유</h3>
         <label class="check"><input type="checkbox" id="picNotes" checked> <span>메모 넣기</span></label>

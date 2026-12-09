@@ -7181,6 +7181,8 @@
       catch { $('#picMsg').textContent = '복사하지 못했습니다. 저장을 써 주세요.'; }
     });
     $('#shareDay').addEventListener('click', () => makeShareLink(true));
+    $('#shareLive').hidden = !CFG.naviProxy;
+    $('#shareLiveBtn').addEventListener('click', () => makeShareLink(false, true));
     $('#shareAll').addEventListener('click', () => makeShareLink(false));
     // a vertical wheel over the day tabs scrolls them sideways (mice have no horizontal wheel)
     for (const sel of ['#tabs', '#mapDays']) {
@@ -7625,13 +7627,14 @@
     return canvas;
   }
 
-  async function makeShareLink(onlyActive) {
+  async function makeShareLink(onlyActive, together = false) {
     const days = onlyActive ? [activeDay()] : state.days;
-    if ($('#shareViewOnly').checked) { await makeViewLink(days); return; }
+    if (!together && $('#shareViewOnly').checked) { await makeViewLink(days); return; }
     $('#shareMsg').textContent = '링크 만드는 중…';
     // a live one (함께 편집: everyone with it edits the same itinerary) when the worker has rooms, else a copy
     let liveId = null, id = null;
-    try { liveId = await storeLive(clone(days)); } catch (e) { console.warn('live sharing unavailable, sharing a copy', e); }
+    if (together) try { liveId = await storeLive(clone(days)); } catch (e) { console.warn('live sharing unavailable, sharing a copy', e); }
+    if (together && !liveId) { $('#shareMsg').textContent = '함께 편집 링크를 만들지 못했습니다. 잠시 뒤 다시 해 보세요.'; return; }
     if (!liveId) try { id = await storeShare(clone(days)); } catch (e) { console.warn('share store unavailable, using a self-contained link', e); }
     // route picks and notes are part of the plan, so they travel with it
     const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);

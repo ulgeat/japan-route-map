@@ -1,6 +1,6 @@
 # jrm-navitime: deploy with `npx wrangler deploy` from this folder (after `npx wrangler login`).
 # Secrets (RAPIDAPI_KEY, GEMINI_API_KEY) are set in the dashboard or with `wrangler secret put` and are
-# kept across deploys; deploy with --keep-vars so variables set in the dashboard stay too.
+# kept across deploys (both are secrets now, so a plain `wrangler deploy` is fine).
 name = "jrm-navitime"
 main = "navitime-proxy.js"
 compatibility_date = "2026-12-01"

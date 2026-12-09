@@ -6680,7 +6680,7 @@
   // ── 맛집 공유: restaurants people using the site put in, with stars (worker /eats, a D1 database) ──
   // "맛집" on the map shows the ones in view; a food place's card shows how it was rated and takes stars
   // (one rating per device, its own random id; no accounts). 3 reports hide one.
-  const eats = { on: false, list: [], req: 0, timer: 0, looked: new Set(), busy: false };
+  const eats = { on: false, list: [], req: 0, timer: 0, looked: new Set(), busy: false, ready: false, opened: null };
   const DEVICE = (() => {
     let d = load('jrm:device', null);
     if (!/^[A-Za-z0-9_-]{8,40}$/.test(d || '')) {
@@ -6704,7 +6704,8 @@
   const eatOf = (p, d) => eats.list.find((x) => x.id === p.eat || (x.gid && x.gid === (p.placeId || d?.id))
     || (x.name === (d?.displayName?.text || p.name) && haversine(x, p) < 60));
   const isFoodPlace = (p, d) => !!p.eat || ['food', 'cafe'].includes(tagOf(p)?.id)
-    || /(^|\s)(restaurant|food|cafe|coffee_shop|bakery|meal_takeaway|ramen_restaurant|sushi_restaurant|bar)(\s|$)/.test([d?.primaryType, ...(d?.types || [])].join(' '));
+    // (Google: japanese_restaurant, ramen_restaurant, coffee_shop, bakery, food_court, bar …)
+    || /restaurant|food|cafe|coffee|bakery|meal_|(^|_|\s)bar(\s|$)|izakaya|diner/.test([d?.primaryType, ...(d?.types || [])].join(' '));
   function drawEats() {
     const map = mapView instanceof MapLibreView ? mapView.map : null;
     // (not isStyleLoaded(): false while any tile is still coming, and the layer was never added)
@@ -6780,10 +6781,16 @@
     if (p) { eats.looked.delete(`${p.lat.toFixed(4)},${p.lng.toFixed(4)}`); await lookUpEat(p); }
     if (eats.on) fetchEats();
   }
+  // every place card: food places (or ones someone shared) show the stars at once; any other place a
+  // "맛집으로 공유" button that opens them (Google's type is not always known or right)
   function eatSection(p, d) {
-    if (VIEW || !CFG.naviProxy || !isFoodPlace(p, d)) return null;
+    if (VIEW || !eats.ready) return null;
     lookUpEat(p);
     const it = eatOf(p, d), mine = it?.myStars || 0;
+    if (!it && !isFoodPlace(p, d) && eats.opened !== p) {
+      return h('button', { type: 'button', class: 'eat-add', onclick: () => { eats.opened = p; renderPlaceCard(); } },
+        tagIcon(TAGS.find((t) => t.id === 'food')), '맛집으로 공유');
+    }
     const rate = (n) => eatAction(async () => {
       await eatsFetch('/eats', { name: d?.displayName?.text || p.name, lat: p.lat, lng: p.lng, gid: p.placeId || d?.id || '', stars: n });
     });
@@ -6792,7 +6799,7 @@
         h('span', { class: 'eat-badge' }, tagIcon(TAGS.find((t) => t.id === 'food')), '공유 맛집'),
         it?.n ? h('span', { class: 'eat-score' }, `★ ${it.avg}`, h('span', null, ` · ${it.n}명`)) : h('span', { class: 'eat-none' }, '아직 공유한 사람 없음')),
       h('div', { class: 'eat-rate' },
-        h('span', { class: 'eat-label' }, mine ? '내 별점' : '별점 주고 공유'),
+        h('span', { class: 'eat-label' }, mine ? '내 별점' : '별점을 눌러 공유'),
         h('span', { class: 'eat-stars', role: 'radiogroup', 'aria-label': '별점' }, ...[1, 2, 3, 4, 5].map((n) => h('button', {
           type: 'button', class: `eat-star${n <= mine ? ' on' : ''}`, role: 'radio', 'aria-checked': String(n === mine), title: `${n}점`,
           onclick: () => rate(n),
@@ -7194,6 +7201,8 @@
     if (CFG.naviProxy) {
       fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/eats?min=0,0&max=0,0&me=${DEVICE}`).then((res) => {
         if (!res.ok) return;
+        eats.ready = true;
+        if (placeShown) renderPlaceCard();
         $('#eatsToggle').hidden = false;
         $('#shareModeLive').hidden = false;
         document.querySelector('input[name="shareMode"][value="live"]').checked = true;

@@ -6734,11 +6734,13 @@
       type: 'Feature', geometry: { type: 'Point', coordinates: [x.lng, x.lat] },
       properties: { id: x.id, name: x.name, n: x.n || 0, score: x.n > 1 ? `${x.n}명 공유` : '' } })) : [] });
   }
+  // (two buttons: the chip at the map's corner on computers, an icon inside the search bar on phones)
   function eatsChip(text) {
-    const chip = $('#eatsToggle');
-    if (!chip) return;
-    chip.setAttribute('aria-pressed', String(eats.on));
-    chip.querySelector('.chip-n').textContent = eats.on && text != null ? text : '';
+    for (const b of document.querySelectorAll('.eats-toggle')) {
+      b.setAttribute('aria-pressed', String(eats.on));
+      const n = b.querySelector('.chip-n');
+      if (n) n.textContent = eats.on && text != null ? text : '';
+    }
   }
   // the ones in view; zoomed out, the worker sends only the best rated few
   async function fetchEats() {
@@ -7200,7 +7202,7 @@
         if (!res.ok) return;
         eats.ready = true;
         if (placeShown) renderPlaceCard();
-        $('#eatsToggle').hidden = false;
+        for (const b of document.querySelectorAll('.eats-toggle')) b.hidden = false;
         $('#shareModeLive').hidden = false;
         document.querySelector('input[name="shareMode"][value="live"]').checked = true;
         shareNote();
@@ -7818,10 +7820,29 @@
     store(stateKey, state);
     render();
   }
+  // the banner shows for a moment when the link opens, stays while the connection is down, and goes again a
+  // moment after it is back
+  let liveBannerTimer = 0, liveWasOn = null;
+  function liveBanner(show, ms) {
+    const bar = $('#wsBanner');
+    clearTimeout(liveBannerTimer);
+    if (show) { bar.hidden = false; bar.classList.remove('fading'); }
+    if (ms != null) {
+      liveBannerTimer = setTimeout(() => {
+        bar.classList.add('fading');
+        liveBannerTimer = setTimeout(() => { bar.hidden = true; bar.classList.remove('fading'); }, 300);
+      }, ms);
+    }
+  }
   function liveStatus() {
     const box = $('#wsText');
     if (!live || !box) return;
     const on = live.ws?.readyState === WebSocket.OPEN;
+    if (on !== liveWasOn) {
+      if (on) liveBanner(liveWasOn === false, liveWasOn === null ? 4000 : 2500);
+      else if (liveWasOn !== null) liveBanner(true);
+      liveWasOn = on;
+    }
     box.replaceChildren(h('b', null, '함께 편집'), ' · ',
       h('span', { class: `live-dot${on ? ' on' : ''}` }), on ? (live.peers > 1 ? `${live.peers}명 보는 중` : '실시간 연결됨') : '다시 연결하는 중…');
   }
@@ -7872,6 +7893,7 @@
     live = { id: l[1], me: uid('c'), sent: new Map(days.map((d) => [d.id, dayJson(d)])), order: days.map((d) => d.id).join(), retry: 0, peers: 1 };
     document.body.classList.add('shared-space', 'live-space');
     $('#wsBanner').hidden = false;
+    $('#wsCopy').hidden = true; // (a live itinerary is everyone's already; copying it is for 복사본 links)
     liveStatus();
     liveConnect();
     return true;
@@ -7956,10 +7978,14 @@
     blockPageZoom();
     $('#verBadge').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     $('#verBadgeM').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
-    const chip = $('#eatsToggle');
-    if (chip) {
-      chip.prepend(tagIcon(TAGS.find((t) => t.id === 'food')));
-      chip.addEventListener('click', () => toggleEats());
+    // phone: the day chips sit right under the search bar wherever it is (a banner above it pushes it down)
+    const search = $('#mapSearch'), form = $('#searchForm'), wrap = $('.mapwrap');
+    const placeDays = () => { if (form.offsetParent) wrap.style.setProperty('--days-top', `${search.offsetTop + form.offsetTop + form.offsetHeight + 8}px`); };
+    new ResizeObserver(placeDays).observe(search);
+    placeDays();
+    for (const b of document.querySelectorAll('.eats-toggle')) {
+      b.prepend(tagIcon(TAGS.find((t) => t.id === 'food')));
+      b.addEventListener('click', () => toggleEats());
     }
     checkForUpdate();
     setInterval(checkForUpdate, 5 * 60e3);

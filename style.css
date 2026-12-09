@@ -845,7 +845,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 
   /* day chips under the search bar */
   .map-days, .layout.collapsed .map-days {
-    display: flex; position: absolute; top: calc(env(safe-area-inset-top) + 68px); left: 0; right: 0; z-index: 5;
+    display: flex; position: absolute; top: var(--days-top, calc(env(safe-area-inset-top) + 68px)); left: 0; right: 0; z-index: 5;
     max-width: none; padding: 0 12px 6px; gap: 6px; background: transparent; box-shadow: none; border-radius: 0;
     overflow-x: auto; flex-wrap: nowrap; justify-content: flex-start; scrollbar-width: none;
   }
@@ -1240,14 +1240,15 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
    phones: under the search bar at the right end */
 .map-chips { position: absolute; top: 16px; right: 12px; z-index: 5; }
 .layout.collapsed .map-days { right: 112px; max-width: min(560px, calc(100% - 570px)); }
-/* phone: an icon button at the right end inside the search bar (the day chips keep the whole row) */
+/* phone: the icon inside the search bar (a part of it, so it moves with it under a banner) instead of the chip */
+.eats-in-search, .eats-in-search[hidden] { display: none; }
 @media (max-width: 720px) {
-  .map-chips { top: calc(env(safe-area-inset-top) + 18px); right: 20px; z-index: 8; }
-  .map-search ~ .map-chips .map-chip, .map-chip { width: 34px; height: 34px; padding: 0; gap: 0; box-shadow: none; border-color: transparent; background: var(--surface-2); }
-  .map-chip .chip-label { display: none; }
-  .map-chip svg { width: 18px; height: 18px; }
-  .map-chip .chip-n { display: none; }
-  .map-search .search input { padding-right: 48px; }
+  .map-chips { display: none; }
+  .eats-in-search:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 38px; height: 38px; margin-left: 2px; border: 0; border-radius: 50%; background: var(--surface-2); cursor: pointer; }
+  .eats-in-search svg { width: 19px; height: 19px; fill: #f76707; }
+  .eats-in-search[aria-pressed="true"] { background: #f76707; }
+  .eats-in-search[aria-pressed="true"] svg { fill: #fff; }
 }
 .map-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font: 650 13px/1 var(--font); padding: 0 14px 0 12px; border-radius: 999px;
@@ -1288,3 +1289,5 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .eat-count { font-size: 12.5px; font-weight: 600; color: #c2410c; }
 .pc-eat .eat-rate { margin-top: 8px; }
 .eat-also { height: 30px; padding: 0 12px; font-size: 12.5px; border-color: color-mix(in srgb, #f76707 40%, transparent); color: #c2410c; background: var(--surface); }
+.ws-banner { transition: opacity .3s; }
+.ws-banner.fading { opacity: 0; }

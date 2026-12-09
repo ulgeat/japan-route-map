@@ -248,13 +248,15 @@ const EATS_SCHEMA = [
 ];
 let eatsReady = null;
 const eatsDb = (env) => (eatsReady ||= env.DB.batch(EATS_SCHEMA.map((q) => env.DB.prepare(q))).then(() => env.DB));
-const EATS_HIDE_AT = 3, EATS_MAX = 300;
+const EATS_HIDE_AT = 3, EATS_MAX = 300, EATS_WIDE = 40;
 const okDevice = (d) => typeof d === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(d);
 const sendJson = (origin, obj, status = 200) => reply(origin, JSON.stringify(obj), status, { 'content-type': 'application/json' });
 
 async function listEats(url, env, origin) {
   const [a, b] = ['min', 'max'].map((k) => (url.searchParams.get(k) || '').split(',').map(Number));
-  if (a.length !== 2 || b.length !== 2 || ![...a, ...b].every(Number.isFinite) || b[0] - a[0] > 1 || b[1] - a[1] > 1) return reply(origin, 'bad box', 400);
+  if (a.length !== 2 || b.length !== 2 || ![...a, ...b].every(Number.isFinite) || b[0] < a[0] || b[1] < a[1]) return reply(origin, 'bad box', 400);
+  // a wide view (zoomed out): only the best rated few, so the map stays readable
+  const wide = b[0] - a[0] > 0.25 || b[1] - a[1] > 0.25, limit = wide ? EATS_WIDE : EATS_MAX;
   const me = url.searchParams.get('me') || '';
   const db = await eatsDb(env);
   const { results } = await db.prepare(`SELECT e.id, e.name, e.lat, e.lng, e.gid, e.owner = ?5 AS mine,
@@ -262,7 +264,7 @@ async function listEats(url, env, origin) {
     FROM eats e LEFT JOIN eat_stars s ON s.eat = e.id
     WHERE e.lat BETWEEN ?1 AND ?3 AND e.lng BETWEEN ?2 AND ?4 AND e.reports < ${EATS_HIDE_AT}
       AND e.id NOT IN (SELECT eat FROM eat_reports WHERE device = ?5)
-    GROUP BY e.id ORDER BY n DESC, avg DESC LIMIT ${EATS_MAX}`).bind(a[0], a[1], b[0], b[1], me).all();
+    GROUP BY e.id ORDER BY n DESC, avg DESC LIMIT ${limit}`).bind(a[0], a[1], b[0], b[1], me).all();
   return sendJson(origin, { eats: results.map((r) => ({ ...r, mine: !!r.mine, avg: r.avg == null ? null : Math.round(r.avg * 10) / 10 })) });
 }
 async function addEat(request, env, origin) {

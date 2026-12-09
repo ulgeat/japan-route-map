@@ -6714,9 +6714,11 @@
       map.addLayer({ id: 'jrm-eats-dot', type: 'circle', source: 'jrm-eats', paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 4.5, 16, 8.5], 'circle-color': '#f76707',
         'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-      map.addLayer({ id: 'jrm-eats-label', type: 'symbol', source: 'jrm-eats', minzoom: 14.5, layout: {
+      // (names from zoom 11; where they crowd, the most rated keep theirs)
+      map.addLayer({ id: 'jrm-eats-label', type: 'symbol', source: 'jrm-eats', minzoom: 11, layout: {
+        'symbol-sort-key': ['-', 0, ['get', 'n']],
         'text-field': ['concat', ['get', 'name'], '\n', ['get', 'score']], 'text-font': ['Noto Sans Regular'], 'text-size': 12,
-        'text-anchor': 'top', 'text-offset': [0, 0.9], 'text-max-width': 9, 'text-optional': true },
+        'text-anchor': 'top', 'text-offset': [0, 0.9], 'text-max-width': 9 },
         paint: { 'text-color': '#c2410c', 'text-halo-color': '#fff', 'text-halo-width': 1.6 } });
       map.on('click', 'jrm-eats-dot', (e) => {
         const it = eats.list.find((x) => x.id === e.features?.[0]?.properties.id);
@@ -6727,7 +6729,7 @@
     }
     map.getSource('jrm-eats').setData({ type: 'FeatureCollection', features: eats.on ? eats.list.map((x) => ({
       type: 'Feature', geometry: { type: 'Point', coordinates: [x.lng, x.lat] },
-      properties: { id: x.id, name: x.name, score: x.n ? `★${x.avg} · ${x.n}명` : '' } })) : [] });
+      properties: { id: x.id, name: x.name, n: x.n || 0, score: x.n ? `★${x.avg} · ${x.n}명` : '' } })) : [] });
   }
   function eatsChip(text) {
     const chip = $('#eatsToggle');
@@ -6735,14 +6737,11 @@
     chip.setAttribute('aria-pressed', String(eats.on));
     chip.querySelector('.chip-n').textContent = eats.on && text != null ? text : '';
   }
-  // the ones in view (zoom 11+, at most a 1° box)
+  // the ones in view; zoomed out, the worker sends only the best rated few
   async function fetchEats() {
     const map = mapView instanceof MapLibreView ? mapView.map : null;
     if (!eats.on || !map) return;
     const b = map.getBounds();
-    if (map.getZoom() < 11 || b.getNorth() - b.getSouth() > 1 || b.getEast() - b.getWest() > 1) {
-      eats.list = []; drawEats(); eatsChip('확대'); return;
-    }
     const req = ++eats.req;
     try {
       const j = await eatsFetch(`/eats?${eatBox(b.getSouth(), b.getWest(), b.getNorth(), b.getEast())}`);

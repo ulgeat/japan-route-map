@@ -1240,11 +1240,14 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
    phones: under the search bar at the right end */
 .map-chips { position: absolute; top: 16px; right: 12px; z-index: 5; }
 .layout.collapsed .map-days { right: 112px; max-width: min(560px, calc(100% - 570px)); }
-/* phone: at the right end of the day chips' row, which stops short of it (it scrolls sideways under the rest) */
+/* phone: an icon button at the right end inside the search bar (the day chips keep the whole row) */
 @media (max-width: 720px) {
-  .map-chips { top: calc(env(safe-area-inset-top) + 68px); right: 12px; z-index: 6; }
-  .map-chip { height: 34px; }
-  .map-days, .layout.collapsed .map-days { right: 92px; padding-right: 4px; }
+  .map-chips { top: calc(env(safe-area-inset-top) + 18px); right: 20px; z-index: 8; }
+  .map-search ~ .map-chips .map-chip, .map-chip { width: 34px; height: 34px; padding: 0; gap: 0; box-shadow: none; border-color: transparent; background: var(--surface-2); }
+  .map-chip .chip-label { display: none; }
+  .map-chip svg { width: 18px; height: 18px; }
+  .map-chip .chip-n { display: none; }
+  .map-search .search input { padding-right: 48px; }
 }
 .map-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font: 650 13px/1 var(--font); padding: 0 14px 0 12px; border-radius: 999px;

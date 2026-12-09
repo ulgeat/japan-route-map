@@ -3908,7 +3908,7 @@
   function altHead(day, id) {
     const alt = day.alts[id], r = altRange(day, id);
     const size = (o, k) => (k === alt.pick ? (r ? r[1] - r[0] + 1 : 0) : o.stops.length);
-    const redo = () => { refitItinerary(); saveState(); render(); };
+    const redo = () => { keepMapView(); saveState(); render(); };
     // option k's menu: keep it (the others go) or remove it
     const menu = (opener, k) => {
       const n = k + 1, count = size(alt.options[k], k);
@@ -4015,7 +4015,7 @@
             // this stop becomes 1안 of a new part, with an empty 2안 to fill
             !VIEW && !s.alt && h('button', {
               type: 'button', class: 'alt-make', title: `${s.name} 대신 갈 곳(2안) 만들기`,
-              onclick: () => { createAlt(day, i, i); refitItinerary(); saveState(); render(); },
+              onclick: () => { createAlt(day, i, i); keepMapView(); saveState(); render(); },
             }, icon('fork'), '대안 추가'),
             h('button', { type: 'button', class: 'icon-btn', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: move(-1) }, icon('up')),
             h('button', { type: 'button', class: 'icon-btn', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: move(1) }, icon('down')),
@@ -5055,15 +5055,9 @@
     return parts;
   }
 
-  let mapFitRevision = 0, refitDayId = null;
-  // a leg's mode or route changed: the map stays where it is (only its line changes), unlike refitItinerary
+  // an edit (a place added, a leg's mode or route, 1안·2안): the map stays where it is; only switching days
+  // fits it to the day (fitKey)
   function keepMapView() {
-    highlightRide = null;
-    preview = null;
-  }
-  function refitItinerary() {
-    refitDayId = activeDay().id;
-    mapFitRevision++;
     highlightRide = null;
     preview = null;
   }
@@ -5075,10 +5069,6 @@
   function renderMap(day, sched) {
     lastDrawn = { day, sched };
     if (!mapView) return;
-    if (refitDayId === day.id && !sched.legs.some((leg) => leg.status === 'pending' || leg.status === 'loading')) {
-      refitDayId = null;
-      mapFitRevision++;
-    }
     const paths = [];
     for (const leg of sched.legs) {
       const shown = preview?.key === leg.key ? leg.options[preview.idx] : leg.route;
@@ -5096,7 +5086,7 @@
       stops: day.stops,
       paths: oneWalkPerStreet(paths),
       highlight: highlightRide,
-      fitKey: `${day.id}:${mapFitRevision}`,
+      fitKey: day.id,
       onStop: (i) => {
         const rows = document.querySelectorAll('#itinerary .stop-row');
         revealInPanel(rows[i], true);
@@ -5218,7 +5208,7 @@
       saveSettings();
       applyPanel();
     }
-    refitItinerary();
+    keepMapView(); // (the place was just shown on the map; the view stays where it is)
     saveState(); render();
     requestAnimationFrame(() => {
       const row = document.querySelector(`#itinerary [data-stop-id="${CSS.escape(stop.id)}"]`);

@@ -7181,8 +7181,16 @@
       catch { $('#picMsg').textContent = '복사하지 못했습니다. 저장을 써 주세요.'; }
     });
     $('#shareDay').addEventListener('click', () => makeShareLink(true));
-    $('#shareLive').hidden = !CFG.naviProxy;
-    $('#shareLiveBtn').addEventListener('click', () => makeShareLink(false, true));
+    // 공유 방식: what the two buttons make, said under the choice
+    const SHARE_NOTES = {
+      view: '받은 사람은 보기만 합니다. 고칠 수 없고, 열 때 경로 조회를 하지 않습니다.',
+      live: '링크를 연 사람(내 다른 기기 포함)끼리 같은 일정을 고치고, 고친 내용이 바로 서로에게 보입니다.',
+      copy: '받은 사람이 자기 일정에 날짜 탭으로 추가해 따로 고칩니다. 서로의 수정은 보이지 않습니다.',
+    };
+    $('#shareModeLive').hidden = !CFG.naviProxy;
+    const shareNote = () => { $('#shareNote').textContent = SHARE_NOTES[document.querySelector('input[name="shareMode"]:checked').value]; };
+    for (const r of document.querySelectorAll('input[name="shareMode"]')) r.addEventListener('change', shareNote);
+    shareNote();
     $('#shareAll').addEventListener('click', () => makeShareLink(false));
     // a vertical wheel over the day tabs scrolls them sideways (mice have no horizontal wheel)
     for (const sel of ['#tabs', '#mapDays']) {
@@ -7627,9 +7635,10 @@
     return canvas;
   }
 
-  async function makeShareLink(onlyActive, together = false) {
+  async function makeShareLink(onlyActive) {
     const days = onlyActive ? [activeDay()] : state.days;
-    if (!together && $('#shareViewOnly').checked) { await makeViewLink(days); return; }
+    const mode = document.querySelector('input[name="shareMode"]:checked').value, together = mode === 'live';
+    if (mode === 'view') { await makeViewLink(days); return; }
     $('#shareMsg').textContent = '링크 만드는 중…';
     // a live one (함께 편집: everyone with it edits the same itinerary) when the worker has rooms, else a copy
     let liveId = null, id = null;

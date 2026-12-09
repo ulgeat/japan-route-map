@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#141518" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c8102e'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=265">
+  <link rel="stylesheet" href="style.css?v=266">
   <script src="config.js?v=181" defer></script>
   <script src="names.js?v=238" defer></script>
   <script src="odpt.js?v=181" defer></script>
@@ -17,7 +17,7 @@
   <script src="operators.js?v=181" defer></script>
   <script src="station-tiles.js?v=182" defer></script>
   <script src="station-detail.js?v=254" defer></script>
-  <script src="app.js?v=279" defer></script>
+  <script src="app.js?v=280" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -56,6 +56,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
       </button>
       <div id="mapNote" class="map-note" hidden></div>
+      <div class="map-chips"><button type="button" class="map-chip" id="eatsToggle" aria-pressed="false" title="다른 사람들이 공유한 맛집 보기" hidden>맛집<span class="chip-n"></span></button></div>
       <nav class="map-days" id="mapDays" aria-label="날짜 (일정 패널을 접었을 때)"></nav>
       <div class="map-search" id="mapSearch">
         <div class="view-banner" id="viewBanner" hidden><span><b>보기 전용</b> · 공유받은 일정</span><a href="./">내 일정으로</a></div>
@@ -71,7 +72,6 @@
           </div>
           <button type="submit" class="btn primary">검색</button>
         </form>
-        <div class="map-chips"><button type="button" class="map-chip" id="eatsToggle" aria-pressed="false" title="다른 사람들이 공유한 맛집 보기" hidden>맛집<span class="chip-n"></span></button></div>
         <div class="mobile-menu" id="mobileMenu" hidden>
           <div class="mm-brand">일본 여행 경로 지도 <span class="app-ver" id="verBadgeM"></span></div>
           <button type="button" data-act="btnShare">공유</button>
@@ -99,18 +99,18 @@
         <h2>일정 공유</h2>
         <p>링크에는 일정과 찾아 둔 경로만 담기고 키나 설정은 들어가지 않습니다.</p>
       </div>
-      <label class="check share-view"><input type="checkbox" id="shareViewOnly" checked> <span>보기 전용 <em>받은 사람은 보기만 할 수 있습니다. 자기 일정에 추가하거나 고칠 수 없고, 열 때 경로 조회를 하지 않습니다. 끄면 받은 사람이 자기 일정에 날짜 탭으로 추가할 수 있습니다.</em></span></label>
+      <div class="share-modes" role="radiogroup" aria-label="공유 방식">
+        <label><input type="radio" name="shareMode" value="view" checked><span>보기만</span></label>
+        <label id="shareModeLive"><input type="radio" name="shareMode" value="live"><span>함께 편집</span></label>
+        <label><input type="radio" name="shareMode" value="copy"><span>복사본</span></label>
+      </div>
+      <p class="share-note" id="shareNote"></p>
       <div class="field-row">
         <button type="button" class="btn" id="shareDay">이 날짜만 링크 만들기</button>
         <button type="button" class="btn primary" id="shareAll">전체 일정 링크 만들기</button>
       </div>
       <p class="transfer-msg" id="shareMsg" role="status"></p>
       <input id="shareOut" readonly hidden spellcheck="false" aria-label="공유 링크">
-      <div class="share-live" id="shareLive" hidden>
-        <h3>함께 편집</h3>
-        <p>링크를 연 사람(내 다른 기기 포함)끼리 같은 일정을 고치고, 고친 내용이 바로 서로에게 보입니다.</p>
-        <div class="field-row"><button type="button" class="btn primary" id="shareLiveBtn">함께 편집 링크 만들기</button></div>
-      </div>
       <div class="share-pic">
         <h3>사진으로 공유</h3>
         <label class="check"><input type="checkbox" id="picNotes" checked> <span>메모 넣기</span></label>

@@ -1192,8 +1192,8 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 @media (prefers-color-scheme: dark) { .alt-tab.on { color: #15162a; } }
 
 /* 사진으로 공유 */
-.share-live, .share-pic { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
-.share-live h3, .share-pic h3 { margin: 0; font-size: 15px; letter-spacing: -0.02em; }
+.share-pic { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.share-pic h3 { margin: 0; font-size: 15px; letter-spacing: -0.02em; }
 .pic-out { display: flex; flex-direction: column; gap: 10px; }
 .pic-out [hidden] { display: none !important; }
 .pic-frame { border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
@@ -1234,11 +1234,11 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 
 /* 맛집 공유: the map chip and the place card's section */
 .map-chips { display: flex; gap: 6px; }
-/* computer: right of the search bar, centred on it; phone: under it at the right end */
-@media (min-width: 721px) {
-  .map-search .map-chips { position: absolute; top: 0; left: calc(100% + 8px); height: 44px; align-items: center; }
-}
-@media (max-width: 720px) { .map-search .map-chips { justify-content: flex-end; } }
+/* the map's top-right corner, under 설정 (the day switcher of a folded panel moves left of it);
+   phones: under the search bar at the right end */
+.map-chips { position: absolute; top: 16px; right: 12px; z-index: 5; }
+.layout.collapsed .map-days { right: 112px; max-width: min(560px, calc(100% - 570px)); }
+@media (max-width: 720px) { .map-chips { top: calc(env(safe-area-inset-top) + 70px); } }
 .map-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font: 650 13px/1 var(--font); padding: 0 14px 0 12px; border-radius: 999px;
   box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
@@ -1262,6 +1262,12 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 .eat-stars .eat-star:hover ~ .eat-star { color: color-mix(in srgb, var(--muted) 45%, transparent); }
 .eat-star.on { color: #f59f00; }
 .eat-report, .eat-undo { margin-left: auto; font-size: 12px; color: var(--muted); }
-.share-live { display: flex; flex-direction: column; gap: 8px; }
-.share-live[hidden] { display: none; }
-.share-live p { margin: 0; font-size: 12.5px; color: var(--text-2); }
+/* 공유 방식: a segmented choice */
+.share-modes { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-2); }
+.share-modes label { flex: 1; }
+.share-modes label[hidden] { display: none; }
+.share-modes input { position: absolute; opacity: 0; pointer-events: none; }
+.share-modes span { display: block; text-align: center; padding: 8px 6px; border-radius: 8px; font: 600 13px/1.2 var(--font); color: var(--text-2); cursor: pointer; }
+.share-modes input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.share-modes input:focus-visible + span { outline: 2px solid var(--accent); }
+.share-note { margin: 8px 0 12px; font-size: 12.5px; color: var(--text-2); min-height: 2.6em; }

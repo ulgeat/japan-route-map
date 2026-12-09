@@ -6682,7 +6682,7 @@
   // ── 맛집 공유: restaurants people using the site put in, with stars (worker /eats, a D1 database) ──
   // "맛집" on the map shows the ones in view; a food place's card shows how it was rated and takes stars
   // (one rating per device, its own random id; no accounts). 3 reports hide one.
-  const eats = { on: false, list: [], req: 0, timer: 0, looked: new Set(), busy: false, ready: false, opened: null };
+  const eats = { on: false, list: [], req: 0, timer: 0, looked: new Set(), busy: false, ready: false };
   const DEVICE = (() => {
     let d = load('jrm:device', null);
     if (!/^[A-Za-z0-9_-]{8,40}$/.test(d || '')) {
@@ -6732,7 +6732,7 @@
     }
     map.getSource('jrm-eats').setData({ type: 'FeatureCollection', features: eats.on ? eats.list.map((x) => ({
       type: 'Feature', geometry: { type: 'Point', coordinates: [x.lng, x.lat] },
-      properties: { id: x.id, name: x.name, n: x.n || 0, score: x.n ? `★${x.avg} · ${x.n}명` : '' } })) : [] });
+      properties: { id: x.id, name: x.name, n: x.n || 0, score: x.n > 1 ? `${x.n}명 공유` : '' } })) : [] });
   }
   function eatsChip(text) {
     const chip = $('#eatsToggle');
@@ -6770,6 +6770,8 @@
     eats.looked.add(key);
     try {
       const j = await eatsFetch(`/eats?${eatBox(p.lat - 0.002, p.lng - 0.002, p.lat + 0.002, p.lng + 0.002)}`);
+      // (that box as it is now: one taken back there is gone from the list too)
+      eats.list = eats.list.filter((x) => Math.abs(x.lat - p.lat) > 0.002 || Math.abs(x.lng - p.lng) > 0.002);
       mergeEats(j.eats, false);
       if (placeShown?.p === p) renderPlaceCard();
     } catch { eats.looked.delete(key); }
@@ -6783,34 +6785,27 @@
     if (p) { eats.looked.delete(`${p.lat.toFixed(4)},${p.lng.toFixed(4)}`); await lookUpEat(p); }
     if (eats.on) fetchEats();
   }
-  // every place card: food places (or ones someone shared) show the stars at once; any other place a
-  // "맛집으로 공유" button that opens them (Google's type is not always known or right)
+  // every place card: "맛집으로 공유" (one share per device; the worker still keeps it as a 5-star rating),
+  // or, once shared, how many shared it and 공유 취소 / 신고
   function eatSection(p, d) {
     if (VIEW || !eats.ready) return null;
     lookUpEat(p);
-    const it = eatOf(p, d), mine = it?.myStars || 0;
-    if (!it && !isFoodPlace(p, d) && eats.opened !== p) {
-      return h('button', { type: 'button', class: 'eat-add', onclick: () => { eats.opened = p; renderPlaceCard(); } },
-        tagIcon(TAGS.find((t) => t.id === 'food')), '맛집으로 공유');
-    }
-    const rate = (n) => eatAction(async () => {
-      await eatsFetch('/eats', { name: d?.displayName?.text || p.name, lat: p.lat, lng: p.lng, gid: p.placeId || d?.id || '', stars: n });
-    });
+    const it = eatOf(p, d), mine = !!it?.myStars, n = it?.n || 0;
+    const food = tagIcon(TAGS.find((t) => t.id === 'food'));
+    const share = () => eatAction(() => eatsFetch('/eats', { name: d?.displayName?.text || p.name, lat: p.lat, lng: p.lng, gid: p.placeId || d?.id || '', stars: 5 }));
+    if (!n) return h('button', { type: 'button', class: 'eat-add', onclick: share }, food, '맛집으로 공유');
     return h('div', { class: 'pc-eat' },
       h('div', { class: 'eat-head' },
-        h('span', { class: 'eat-badge' }, tagIcon(TAGS.find((t) => t.id === 'food')), '공유 맛집'),
-        it?.n ? h('span', { class: 'eat-score' }, `★ ${it.avg}`, h('span', null, ` · ${it.n}명`)) : h('span', { class: 'eat-none' }, '아직 공유한 사람 없음')),
+        h('span', { class: 'eat-badge' }, food, '공유 맛집'),
+        h('span', { class: 'eat-count' }, mine ? (n > 1 ? `나 외 ${n - 1}명이 공유` : '내가 공유함') : `${n}명이 공유`)),
       h('div', { class: 'eat-rate' },
-        h('span', { class: 'eat-label' }, mine ? '내 별점' : '별점을 눌러 공유'),
-        h('span', { class: 'eat-stars', role: 'radiogroup', 'aria-label': '별점' }, ...[1, 2, 3, 4, 5].map((n) => h('button', {
-          type: 'button', class: `eat-star${n <= mine ? ' on' : ''}`, role: 'radio', 'aria-checked': String(n === mine), title: `${n}점`,
-          onclick: () => rate(n),
-        }, '★'))),
-        mine ? h('button', { type: 'button', class: 'linklike eat-undo', onclick: () => eatAction(() => eatsFetch(`/eats/${it.id}/remove`, {})) }, '취소') : null,
-        it && !mine ? h('button', {
-          type: 'button', class: 'linklike eat-report', title: '잘못된 정보·장난 신고 (여러 명이 신고하면 숨겨집니다)',
+        mine
+          ? h('button', { type: 'button', class: 'linklike eat-undo', onclick: () => eatAction(() => eatsFetch(`/eats/${it.id}/remove`, {})) }, '공유 취소')
+          : h('button', { type: 'button', class: 'btn eat-also', onclick: share }, '나도 공유'),
+        !mine && h('button', {
+          type: 'button', class: 'linklike eat-report', title: '맛집이 아니거나 장난이면 신고 (여러 명이 신고하면 숨겨집니다)',
           onclick: () => { if (confirm(`"${it.name}"을(를) 신고할까요? 이 기기에서는 바로 안 보이게 됩니다.`)) eatAction(() => eatsFetch(`/eats/${it.id}/report`, {})); },
-        }, '신고') : null));
+        }, '신고')));
   }
 
   function renderPlaceCard() {

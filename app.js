@@ -7183,13 +7183,23 @@
     // 공유 방식: what the two buttons make, said under the choice
     const SHARE_NOTES = {
       view: '받은 사람은 보기만 합니다. 고칠 수 없고, 열 때 경로 조회를 하지 않습니다.',
-      live: '링크를 연 사람(내 다른 기기 포함)끼리 같은 일정을 고치고, 고친 내용이 바로 서로에게 보입니다.',
+      live: '링크를 연 사람끼리(내 다른 기기도) 같은 일정을 고치고, 바로 서로에게 보입니다.',
       copy: '받은 사람이 자기 일정에 날짜 탭으로 추가해 따로 고칩니다. 서로의 수정은 보이지 않습니다.',
     };
-    $('#shareModeLive').hidden = !CFG.naviProxy;
     const shareNote = () => { $('#shareNote').textContent = SHARE_NOTES[document.querySelector('input[name="shareMode"]:checked').value]; };
     for (const r of document.querySelectorAll('input[name="shareMode"]')) r.addEventListener('change', shareNote);
     shareNote();
+    // 함께 편집 and 맛집 need the worker's newer parts (a Durable Object, a D1 database): shown once it
+    // answers for them, and 함께 편집 is then the default way to share
+    if (CFG.naviProxy) {
+      fetch(`${CFG.naviProxy.replace(/\/+$/, '')}/eats?min=0,0&max=0,0&me=${DEVICE}`).then((res) => {
+        if (!res.ok) return;
+        $('#eatsToggle').hidden = false;
+        $('#shareModeLive').hidden = false;
+        document.querySelector('input[name="shareMode"][value="live"]').checked = true;
+        shareNote();
+      }).catch(() => {});
+    }
     $('#shareAll').addEventListener('click', () => makeShareLink(false));
     // a vertical wheel over the day tabs scrolls them sideways (mice have no horizontal wheel)
     for (const sel of ['#tabs', '#mapDays']) {
@@ -7943,7 +7953,6 @@
     const chip = $('#eatsToggle');
     if (chip) {
       chip.prepend(tagIcon(TAGS.find((t) => t.id === 'food')));
-      chip.hidden = !CFG.naviProxy;
       chip.addEventListener('click', () => toggleEats());
     }
     checkForUpdate();

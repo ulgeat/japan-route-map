@@ -2191,6 +2191,11 @@
   const N = window.JRMNames;
   const LS_NAMES = 'jrm:names:v2';
   const learned = load(LS_NAMES, {});
+  // when a lookup found nothing ('' in learned): such a name is asked again after a few days, and one
+  // remembered as nothing before this was kept (no date) is asked again now
+  const LS_NAME_MISS = 'jrm:names:miss';
+  const nameMissAt = load(LS_NAME_MISS, {});
+  const NAME_RETRY_MS = 3 * 86400e3;
   // names learned wrong before v138: one piece took a longer title with "·" ("舎人ライナー" → "도쿄도 교통국
   // 닛포리·도네리 라이너"). Dropped so they are looked up again.
   for (const [ja, ko] of Object.entries(learned)) if (ko && /·/.test(ko) && !/[・·/]/.test(ja)) delete learned[ja];
@@ -2205,6 +2210,7 @@
   function wantName(ja, kind, coord) {
     if (!ja || !N.hasJapanese(ja) || koName(ja) != null) return;
     const k = normJa(ja);
+    if (learned[k] === '' && !(Date.now() - (nameMissAt[k] || 0) < NAME_RETRY_MS)) delete learned[k];
     if (k in learned || nameQueue.has(k) || nameFailed.has(k)) return;
     nameQueue.set(k, { kind, coord });
     clearTimeout(nameTimer);
@@ -2348,8 +2354,10 @@
         try { ko = await placesStationKo(ja, coord); } catch (e) { console.warn('Places name lookup failed', e); }
       }
       if (ko || !failed) learned[ja] = ko || ''; else nameFailed.add(ja);
+      if (ko) delete nameMissAt[ja]; else if (!failed) nameMissAt[ja] = Date.now();
     }
     store(LS_NAMES, learned);
+    store(LS_NAME_MISS, nameMissAt);
     scheduleRender();
     if (placeShown || lineShown || stationLineShown) renderPlaceCard();
     syncMapNames();

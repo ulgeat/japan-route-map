@@ -4847,7 +4847,7 @@
         b.routePick = routeSig(o);
         delete b.routeTime;
         openAlts.delete(leg.key);
-        refitItinerary();
+        keepMapView();
         saveState(); render();
       };
       const show = () => { preview = { key: leg.key, idx: i }; redrawMap(); };
@@ -4886,7 +4886,7 @@
     const autoLabel = `자동 · ${MODE_LABEL[effectiveMode(leg.a, { ...b, legMode: 'auto' })]}`;
     const modeSelect = h('select', {
       class: 'mode-select', 'aria-label': '이동 수단', 'data-fk': `mode-${b.id}`,
-      onchange: (e) => { b.legMode = e.target.value; refitItinerary(); saveState(); render(); },
+      onchange: (e) => { b.legMode = e.target.value; keepMapView(); saveState(); render(); },
     }, ['auto', 'transit', 'walk', 'drive'].map((m) => h('option', { value: m, selected: (b.legMode || 'auto') === m }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
 
     const select = VIEW ? h('span', { class: 'mode-label' }, MODE_LABEL[leg.mode]) : modeSelect;
@@ -5056,6 +5056,11 @@
   }
 
   let mapFitRevision = 0, refitDayId = null;
+  // a leg's mode or route changed: the map stays where it is (only its line changes), unlike refitItinerary
+  function keepMapView() {
+    highlightRide = null;
+    preview = null;
+  }
   function refitItinerary() {
     refitDayId = activeDay().id;
     mapFitRevision++;

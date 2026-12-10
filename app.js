@@ -3719,12 +3719,47 @@
   }
 
   let lastTabDay = null;
+  // drag a day's tab (mouse) before or after another to change the days' order
+  let dayDragId = null;
+  function dayDrag(d) {
+    if (VIEW) return {};
+    const side = (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      return e.clientX < r.left + r.width / 2 ? 'before' : 'after';
+    };
+    const clear = () => document.querySelectorAll('.drop-before, .drop-after, .day-dragging').forEach((el) => el.classList.remove('drop-before', 'drop-after', 'day-dragging'));
+    return {
+      draggable: 'true',
+      ondragstart: (e) => { dayDragId = d.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', d.id); e.currentTarget.classList.add('day-dragging'); },
+      ondragover: (e) => {
+        if (!dayDragId || dayDragId === d.id) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        const s = side(e);
+        e.currentTarget.classList.toggle('drop-before', s === 'before');
+        e.currentTarget.classList.toggle('drop-after', s === 'after');
+      },
+      ondragleave: (e) => e.currentTarget.classList.remove('drop-before', 'drop-after'),
+      ondrop: (e) => {
+        e.preventDefault();
+        const from = state.days.findIndex((x) => x.id === dayDragId), moved = state.days[from], s = side(e);
+        clear();
+        dayDragId = null;
+        if (!moved || moved.id === d.id) return;
+        state.days.splice(from, 1);
+        const to = state.days.findIndex((x) => x.id === d.id) + (s === 'after' ? 1 : 0);
+        state.days.splice(to, 0, moved);
+        saveState(); render();
+      },
+      ondragend: () => { dayDragId = null; clear(); },
+    };
+  }
   function renderTabs() {
     const tabs = state.days.map((d) => h('button', {
       type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(d.id === state.activeDayId),
       title: `${d.title} ${d.date || ''}`,
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
-      'data-day-id': d.id,
+      'data-day-id': d.id, ...dayDrag(d),
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
     // When the day changes, bring its tab into view by scrolling only the tab strip sideways.
@@ -3743,7 +3778,7 @@
     $('#mapDays').replaceChildren(...state.days.map((d) => h('button', {
       type: 'button', class: 'map-day', 'aria-pressed': String(d.id === state.activeDayId), title: `${d.title} ${d.date || ''}`,
       onclick: () => { state.activeDayId = d.id; saveState(); render(); },
-      'data-day-id': d.id,
+      'data-day-id': d.id, ...dayDrag(d),
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date)))),
     h('button', { type: 'button', class: 'map-day add', title: '날짜 추가', 'aria-label': '날짜 추가', onclick: addDay }, '+'));
   }

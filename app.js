@@ -3719,39 +3719,54 @@
   }
 
   let lastTabDay = null;
-  // drag a day's tab (mouse) before or after another to change the days' order
-  let dayDragId = null;
+  // drag a day's tab (mouse) to change the days' order: while it is dragged its place (a dashed slot) moves
+  // through the strip and the other tabs slide aside, so where it will land is always shown; dropped, the
+  // strip's order is kept, else it goes back
+  let dayDragEl = null;
+  function slideTabs(strip, move) {
+    const kids = [...strip.children], before = new Map(kids.map((k) => [k, k.getBoundingClientRect()]));
+    move();
+    for (const k of kids) {
+      const a = before.get(k), z = k.getBoundingClientRect(), dx = a.left - z.left, dy = a.top - z.top;
+      if (!dx && !dy) continue;
+      k.style.transition = 'none';
+      k.style.transform = `translate(${dx}px, ${dy}px)`;
+      requestAnimationFrame(() => { k.style.transition = 'transform .18s ease-out'; k.style.transform = ''; });
+    }
+  }
   function dayDrag(d) {
     if (VIEW) return {};
-    const side = (e) => {
-      const r = e.currentTarget.getBoundingClientRect();
-      return e.clientX < r.left + r.width / 2 ? 'before' : 'after';
-    };
-    const clear = () => document.querySelectorAll('.drop-before, .drop-after, .day-dragging').forEach((el) => el.classList.remove('drop-before', 'drop-after', 'day-dragging'));
     return {
       draggable: 'true',
-      ondragstart: (e) => { dayDragId = d.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', d.id); e.currentTarget.classList.add('day-dragging'); },
+      ondragstart: (e) => {
+        dayDragEl = e.currentTarget;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', d.id);
+        requestAnimationFrame(() => dayDragEl?.classList.add('day-dragging')); // (after the drag image is taken)
+      },
       ondragover: (e) => {
-        if (!dayDragId || dayDragId === d.id) return;
+        const el = e.currentTarget, strip = el.parentElement;
+        if (!dayDragEl || dayDragEl.parentElement !== strip) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
-        const s = side(e);
-        e.currentTarget.classList.toggle('drop-before', s === 'before');
-        e.currentTarget.classList.toggle('drop-after', s === 'after');
+        if (el === dayDragEl) return;
+        // (past it: the slot goes the other side of this tab, so the move happens once, not back and forth)
+        const kids = [...strip.children], slotFirst = kids.indexOf(dayDragEl) < kids.indexOf(el);
+        slideTabs(strip, () => strip.insertBefore(dayDragEl, slotFirst ? el.nextSibling : el));
       },
-      ondragleave: (e) => e.currentTarget.classList.remove('drop-before', 'drop-after'),
-      ondrop: (e) => {
-        e.preventDefault();
-        const from = state.days.findIndex((x) => x.id === dayDragId), moved = state.days[from], s = side(e);
-        clear();
-        dayDragId = null;
-        if (!moved || moved.id === d.id) return;
-        state.days.splice(from, 1);
-        const to = state.days.findIndex((x) => x.id === d.id) + (s === 'after' ? 1 : 0);
-        state.days.splice(to, 0, moved);
-        saveState(); render();
-      },
-      ondragend: () => { dayDragId = null; clear(); },
+      ondragend: () => { if (dayDragEl) { dayDragEl = null; render(); } }, // (not dropped in the strip: back)
+    };
+  }
+  // the whole strip takes the drop (between tabs, on the slot): the order shown is kept
+  function dayDropZone(strip) {
+    strip.ondragover = (e) => { if (dayDragEl?.parentElement === strip) e.preventDefault(); };
+    strip.ondrop = (e) => {
+      if (dayDragEl?.parentElement !== strip) return;
+      e.preventDefault();
+      const order = [...strip.children].map((k) => k.dataset.dayId).filter(Boolean);
+      state.days.sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id));
+      dayDragEl = null;
+      saveState(); render();
     };
   }
   function renderTabs() {
@@ -3762,6 +3777,8 @@
       'data-day-id': d.id, ...dayDrag(d),
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
+    dayDropZone($('#tabs'));
+    dayDropZone($('#mapDays'));
     // When the day changes, bring its tab into view by scrolling only the tab strip sideways.
     // (scrollIntoView also scrolled the itinerary panel up to the tabs on every re-render.)
     if (state.activeDayId !== lastTabDay) {

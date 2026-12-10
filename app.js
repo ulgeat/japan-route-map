@@ -20,7 +20,7 @@
   const MIN = 60e3;
   const JST = 9 * 3600e3;
   const COLORS = { walk: '#6b7280', drive: '#2f3a4a', fail: '#a4a8b0', rail: '#5b7db1' };
-  const MODE_LABEL = { auto: '자동', transit: '대중교통', walk: '도보', drive: '자동차' };
+  const MODE_LABEL = { auto: '자동', transit: '대중교통', walk: '도보', drive: '자동차', custom: '직접 입력' };
   const GMAPS_MODE = { transit: 'transit', walk: 'walking', drive: 'driving' };
   const DEFAULT_SETTINGS = {
     googleKey: '', mapId: '', rapidKey: '', rapidHost: NAVI_HOST, naviBase: '',
@@ -2524,6 +2524,7 @@
   const CUSTOM_KINDS = [['bus', '버스'], ['rail', '열차'], ['walk', '도보'], ['car', '택시·자동차'], ['other', '기타']];
   const customKindLabel = (k) => CUSTOM_KINDS.find(([id]) => id === k)?.[1] || '기타';
   const placeKey = (p) => `${(+p.lat).toFixed(5)},${(+p.lng).toFixed(5)}`;
+  const customKey = (a, b) => `${pairKey('custom', a, b)}|${b.id}`;
   const hmMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
   function customRoute(c, a, b) {
     const fixed = hmMin(c.dep) != null && hmMin(c.arr) != null;
@@ -2541,10 +2542,14 @@
   const customOptions = (a, b) => (b.customRoutes || []).filter((c) => c.from === placeKey(a)).map((c) => customRoute(c, a, b));
 
   function resolveLeg(a, b, depMs) {
-    const mode = effectiveMode(a, b);
-    const key = cacheKey(mode, a, b, depMs);
+    const savedCustom = String(b.routePick || '').startsWith('custom:');
+    const customs = b.legMode === 'custom' || savedCustom ? customOptions(a, b) : [];
+    const ci = customs.findIndex((o) => `custom:${o.custom.id}` === b.routePick);
+    // Older schedules saved the custom pick under their previous mode.
+    const mode = ci >= 0 ? 'custom' : effectiveMode(a, b);
+    const key = mode === 'custom' ? customKey(a, b) : cacheKey(mode, a, b, depMs);
     // a view link made before routes were kept per departure carries them under the bare pair
-    const entry = cache[key] || (VIEW ? cache[pairKey(mode, a, b)] : null) || null;
+    const entry = mode === 'custom' ? null : cache[key] || (VIEW ? cache[pairKey(mode, a, b)] : null) || null;
     // Transit entries hold several candidates; b.routePick remembers the one the user chose.
     let options = entry?.options || (entry ? [entry] : []);
     options.forEach(styleRoute);
@@ -2555,13 +2560,13 @@
       busOnly = !plain.length;
       options = plain;
     }
-    // entered rides after the searched ones; only ever picked by hand
-    const customs = customOptions(a, b), autoCount = options.length;
-    const ci = String(b.routePick || '').startsWith('custom:') ? customs.findIndex((o) => `custom:${o.custom.id}` === b.routePick) : -1;
-    const pick = ci >= 0 ? { idx: autoCount + ci, manual: true } : options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
-    const route = ci >= 0 ? customs[ci] : withTime(options[pick.idx] || null, b);
-    options = [...options, ...customs];
-    const status = route ? 'ok' : busOnly ? 'fail' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
+    if (mode === 'custom') options = customs;
+    const pick = mode === 'custom' ? { idx: Math.max(ci, 0), manual: true }
+      : options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
+    const selected = options[pick.idx] || null;
+    const route = mode === 'custom' ? selected : withTime(selected, b);
+    const status = route ? 'ok' : mode === 'custom' ? 'empty' : busOnly ? 'fail'
+      : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
     if (route?.provider === 'custom' && depMs != null) {
       const c = route.custom;
@@ -2584,7 +2589,7 @@
       }
     }
     const error = busOnly ? '버스를 타는 경로만 있습니다. 설정에서 버스 후보를 켜면 볼 수 있습니다.' : failures.get(key) || '';
-    return { a, b, mode, key, route, options, autoCount, pick, status, depMs, arrMs, shiftMs, error };
+    return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error };
   }
 
   function computeSchedule(day) {
@@ -5011,7 +5016,6 @@
   function routeOptions(leg, b) {
     const n = leg.options.length;
     if (n < 2) return null;
-    if (customForm?.key === leg.key && !openAlts.has(leg.key)) openAlts.add(leg.key);
     const open = openAlts.has(leg.key);
     const toggle = h('button', {
       type: 'button', class: 'alts-toggle', 'aria-expanded': String(open),
@@ -5022,9 +5026,8 @@
     h('span', { class: 'alts-mode' }, leg.pick.manual ? '직접 선택함' : S.subwayPref ? '지하철 우선 자동 선택' : '자동 선택'));
     if (!open) return h('div', { class: 'alts' }, toggle);
 
-    const badges = optionBadges(leg.options.slice(0, leg.autoCount));
+    const badges = optionBadges(leg.options);
     const rows = leg.options.map((o, i) => {
-      if (o.provider === 'custom') return customOptRow(leg, b, o, i);
       const rails = o.steps.filter((s) => s.kind === 'rail');
       const walkMin = o.steps.filter((s) => s.kind === 'walk').reduce((t, s) => t + (s.min || 0), 0);
       const shift = leg.depMs != null && o.requestedDep ? leg.depMs - parseIsoJst(o.requestedDep) : null;
@@ -5063,7 +5066,6 @@
     });
     return h('div', { class: 'alts open' }, toggle,
       h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' }, rows),
-      customEntry(leg, b),
       leg.pick.manual && h('button', {
         type: 'button', class: 'linklike',
         onclick: () => { delete b.routePick; openAlts.delete(leg.key); saveState(); render(); },
@@ -5075,13 +5077,14 @@
   const customSum = (c) => [hmMin(c.dep) != null && hmMin(c.arr) != null ? `${c.dep} → ${c.arr}` : `${c.min}분`,
     c.board && c.alight ? `${c.board} → ${c.alight}` : c.board || c.alight || '',
     c.fare !== '' && c.fare != null && isFinite(Number(c.fare)) ? `운임 ${fmtYen(Number(c.fare))}` : ''].filter(Boolean).join(' · ');
-  function pickCustom(leg, b, c) {
+  function pickCustom(b, c) {
+    b.legMode = 'custom';
     b.routePick = `custom:${c.id}`;
     delete b.routeTime;
-    openAlts.delete(leg.key);
+    customForm = null;
     keepMapView(); saveState(); render();
   }
-  function removeCustom(leg, b, c) {
+  function removeCustom(b, c) {
     if (!confirm(`직접 입력한 경로 "${c.name || customKindLabel(c.kind)}"를 지울까요?`)) return;
     b.customRoutes = (b.customRoutes || []).filter((x) => x.id !== c.id);
     if (!b.customRoutes.length) delete b.customRoutes;
@@ -5089,27 +5092,27 @@
     customForm = null;
     saveState(); render();
   }
-  const editCustom = (leg, c) => { customForm = { key: leg.key, id: c?.id || null, draft: c ? { ...c } : null }; openAlts.add(leg.key); render(); };
-  function customOptRow(leg, b, o, i) {
-    const c = o.custom, on = i === leg.pick.idx;
+  const editCustom = (key, c) => { customForm = { key, id: c?.id || null, draft: c ? { ...c } : null }; render(); };
+  function customOptRow(leg, b, o, on) {
+    const c = o.custom;
     return h('li', {
       class: `opt custom${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), tabindex: 0,
-      onclick: (e) => { if (!e.target.closest('button')) pickCustom(leg, b, c); },
-      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCustom(leg, b, c); } },
+      onclick: (e) => { if (!e.target.closest('button')) pickCustom(b, c); },
+      onkeydown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pickCustom(b, c); } },
     },
     h('span', { class: 'radio', 'aria-hidden': 'true' }),
     h('div', { class: 'opt-main' },
-      h('div', { class: 'opt-pills' }, h('span', { class: 'pill custom' }, c.name || customKindLabel(c.kind)), h('span', { class: 'tag custom' }, '직접 입력')),
+      h('div', { class: 'opt-pills' }, h('span', { class: 'pill custom' }, c.name || customKindLabel(c.kind))),
       h('div', { class: 'opt-meta' }, customSum(c)),
       h('div', { class: 'opt-acts' },
-        h('button', { type: 'button', class: 'linklike', onclick: () => editCustom(leg, c) }, '수정'),
-        h('button', { type: 'button', class: 'linklike', onclick: () => removeCustom(leg, b, c) }, '삭제'))),
+        h('button', { type: 'button', class: 'linklike', onclick: () => editCustom(leg.key, c) }, '수정'),
+        h('button', { type: 'button', class: 'linklike', onclick: () => removeCustom(b, c) }, '삭제'))),
     h('div', { class: 'opt-dur' }, String(o.durationMin), h('small', null, '분')));
   }
   // "+ 경로 직접 입력", or its form when open for this leg
   function customEntry(leg, b) {
     if (customForm?.key !== leg.key) {
-      return h('button', { type: 'button', class: 'custom-add', onclick: () => editCustom(leg, null) }, '+ 경로 직접 입력');
+      return h('button', { type: 'button', class: 'custom-add', onclick: () => editCustom(leg.key, null) }, '+ 경로 직접 입력');
     }
     const old = customForm.id ? (b.customRoutes || []).find((x) => x.id === customForm.id) : null;
     // (fields an entered ride left out read as empty, not undefined)
@@ -5140,10 +5143,9 @@
         ...(d.fare.trim() !== '' && { fare: Math.round(Number(d.fare)) }), ...(url && { url }),
       };
       b.customRoutes = [...(b.customRoutes || []).filter((x) => x.id !== c.id), c];
-      customForm = null;
-      pickCustom(leg, b, c);
+      pickCustom(b, c);
     };
-    const input = (k, attrs) => h('input', { value: d[k] || '', oninput: set(k), ...attrs });
+    const input = (k, attrs) => h('input', { 'data-fk': `custom-${b.id}-${k}`, value: d[k] || '', oninput: set(k), ...attrs });
     return h('div', { class: 'custom-form' },
       h('div', { class: 'cf-title' }, old ? '직접 입력한 경로 고치기' : '경로 직접 입력'),
       h('div', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '수단'),
@@ -5166,7 +5168,7 @@
         h('label', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '시간표'), input('url', { type: 'url', class: 'cf-in', placeholder: 'https://…' }))),
       err,
       h('div', { class: 'cf-acts' },
-        old && h('button', { type: 'button', class: 'btn ghost cf-del', onclick: () => removeCustom(leg, b, old) }, '삭제'),
+        old && h('button', { type: 'button', class: 'btn ghost cf-del', onclick: () => removeCustom(b, old) }, '삭제'),
         h('button', { type: 'button', class: 'btn', onclick: () => { customForm = null; render(); } }, '취소'),
         h('button', { type: 'button', class: 'btn primary', onclick: save }, '저장하고 선택')));
   }
@@ -5185,8 +5187,8 @@
             c.board || c.alight ? '' : '정류장 미입력'].filter(Boolean).join(' · ')),
           h('div', { class: 'step-sub custom-acts' },
             c.url && h('a', { href: c.url, target: '_blank', rel: 'noopener' }, '확인한 시간표', icon('ext')),
-            !VIEW && h('button', { type: 'button', class: 'linklike', onclick: () => editCustom(leg, c) }, '수정'),
-            !VIEW && h('button', { type: 'button', class: 'linklike', onclick: () => removeCustom(leg, b, c) }, '삭제')))));
+            !VIEW && h('button', { type: 'button', class: 'linklike', onclick: () => editCustom(leg.key, c) }, '수정'),
+            !VIEW && h('button', { type: 'button', class: 'linklike', onclick: () => removeCustom(b, c) }, '삭제')))));
   }
 
   function redrawMap() {
@@ -5199,13 +5201,24 @@
     const autoLabel = `자동 · ${MODE_LABEL[effectiveMode(leg.a, { ...b, legMode: 'auto' })]}`;
     const modeSelect = h('select', {
       class: 'mode-select', 'aria-label': '이동 수단', 'data-fk': `mode-${b.id}`,
-      onchange: (e) => { b.legMode = e.target.value; if (String(b.routePick || '').startsWith('custom:')) delete b.routePick; keepMapView(); saveState(); render(); },
-    }, ['auto', 'transit', 'walk', 'drive'].map((m) => h('option', { value: m, selected: (b.legMode || 'auto') === m }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
+      onchange: (e) => {
+        b.legMode = e.target.value;
+        if (String(b.routePick || '').startsWith('custom:')) delete b.routePick;
+        customForm = null;
+        keepMapView(); saveState();
+        if (b.legMode === 'custom' && !(b.customRoutes || []).some((c) => c.from === placeKey(leg.a))) editCustom(customKey(leg.a, b), null);
+        else render();
+      },
+    }, Object.keys(MODE_LABEL).map((m) => h('option', {
+      value: m, selected: (leg.mode === 'custom' ? 'custom' : b.legMode || 'auto') === m,
+    }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
 
     const select = VIEW ? h('span', { class: 'mode-label' }, MODE_LABEL[leg.mode]) : modeSelect;
     const directWalk = leg.mode === 'transit' && walkOnly(r);
-    const link = h('a', { href: gmapsLink(leg.a, b, directWalk ? 'walk' : leg.mode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
-    const transitLink = leg.mode !== 'transit' &&
+    const linkMode = leg.mode === 'custom' ? ({ walk: 'walk', car: 'drive' }[r?.custom.kind] || 'transit')
+      : directWalk ? 'walk' : leg.mode;
+    const link = h('a', { href: gmapsLink(leg.a, b, linkMode), target: '_blank', rel: 'noopener' }, 'Google 지도에서 열기', icon('ext'));
+    const transitLink = leg.mode !== 'transit' && linkMode !== 'transit' &&
       h('a', { href: gmapsLink(leg.a, b, 'transit'), target: '_blank', rel: 'noopener' }, '대중교통으로 보기', icon('ext'));
     const lines = [];
     const connector = railPiece('link');
@@ -5226,7 +5239,7 @@
       if (leg.mode === 'transit' && !custom) sum.push(h('span', null, directWalk ? '도보 경로' : r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
       const fastest = Math.min(...leg.options.map((o) => arriveMin(o) ?? Infinity));
-      if (isFinite(fastest) && arriveMin(r) != null && arriveMin(r) > fastest + SUBWAY_SLACK_MIN) {
+      if (!custom && isFinite(fastest) && arriveMin(r) != null && arriveMin(r) > fastest + SUBWAY_SLACK_MIN) {
         sum.push(h('button', {
           type: 'button', class: 'slower', title: '경로 후보 보기',
           onclick: () => { openAlts.add(leg.key); render(); },
@@ -5243,10 +5256,8 @@
       }
       if (r.distanceM != null) sum.push(h('span', null, fmtDist(r.distanceM)));
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select, h('div', { class: 'leg-sum' }, sum))));
-      const entry = cache[leg.key];
-      const alts = !VIEW && routeOptions(leg, b);
+      const alts = !VIEW && !custom && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
-      else if (!VIEW && leg.mode === 'transit') lines.push(legLine('alts-line', null, railPiece('link'), customEntry(leg, b)));
       let ride = 0;
       if (custom) lines.push(customLine(leg, b));
       else r.steps.forEach((s, stepIndex) => {
@@ -5272,12 +5283,20 @@
         h('div', { class: 'leg-err' }, leg.error),
         h('div', { class: 'leg-links' }, link, transitLink,
           h('button', { type: 'button', class: 'linklike', onclick: () => { failures.delete(leg.key); render(); } }, '다시 시도'))));
-      if (!VIEW) lines.push(legLine('alts-line', null, railPiece('link'), customEntry(leg, b)));
+    } else if (leg.status === 'empty') {
+      lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select,
+        h('span', { class: 'leg-fail' }, '입력한 경로 없음'))));
     } else {
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select)));
       lines.push(legLine('step', null, railPiece('loading'), h('span', { class: 'loading-text' }, '경로 찾는 중…')));
     }
 
+    if (leg.mode === 'custom' && !VIEW) {
+      lines.push(legLine('alts-line', null, railPiece('link'),
+        leg.options.length > 1 && h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '저장한 직접 입력 경로' },
+          leg.options.map((o, i) => customOptRow(leg, b, o, i === leg.pick.idx))),
+        customEntry(leg, b)));
+    }
     return h('li', { class: `leg-block mode-${leg.mode} status-${leg.status}` }, lines);
   }
   // one ride picked on the route card: drawn bolder on the map, outlined in the list (renderMap / routeStyle)
@@ -7657,7 +7676,10 @@
       legs.forEach((leg, i) => {
         const b = d.stops[i + 1];
         b.legMode = leg.mode;
-        if (leg.route?.provider === 'custom') return;
+        if (leg.route?.provider === 'custom') {
+          b.routePick = `custom:${leg.route.custom.id}`;
+          return;
+        }
         delete b.routePick;
         delete b.routeTime;
         const e = cache[leg.key];
@@ -7773,7 +7795,8 @@
   // what a route between two places says in the picture: a summary and the rides (mark, name, minutes)
   function picLeg(leg) {
     const r = leg.route;
-    if (!r) return { mode: leg.mode, walk: leg.mode === 'walk', text: leg.status === 'fail' ? '경로 없음' : '경로 찾는 중', rides: [] };
+    if (!r) return { mode: leg.mode, walk: leg.mode === 'walk', text: leg.status === 'empty' ? '입력한 경로 없음'
+      : leg.status === 'fail' ? '경로 없음' : '경로 찾는 중', rides: [] };
     const bits = [];
     const rides = r.steps.filter((s) => s.kind === 'rail' || s.bus || s.flight);
     const walkOnlyTransit = leg.mode === 'transit' && !rides.length;
@@ -8010,7 +8033,8 @@
     const base = local || MOCK ? PUBLIC_URL : location.origin + location.pathname;
     const link = id ? `${base}#v=${id}` : `${base}#view=${await packJson(payload)}`;
     out.value = link; out.hidden = false; out.select();
-    const missing = days.reduce((n, d) => n + Math.max(0, d.stops.length - 1), 0) - Object.keys(payload.routes).length;
+    const missing = payload.days.reduce((n, d) => n + d.stops.slice(1)
+      .filter((b) => !(b.legMode === 'custom' && b.routePick)).length, 0) - Object.keys(payload.routes).length;
     const note = missing > 0 ? ` 경로를 아직 못 찾은 구간 ${missing}개는 받는 쪽에서도 비어 보입니다.` : '';
     try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 보기 전용 링크를 복사했습니다.${note}`; }
     catch { msg.textContent = `아래 링크를 직접 복사하세요.${note}`; }

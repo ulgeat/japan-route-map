@@ -7662,7 +7662,9 @@
     $('#shareMsg').textContent = '링크 만드는 중…';
     // a live one (함께 편집: everyone with it edits the same itinerary) when the worker has rooms, else a copy
     let liveId = null, id = null;
-    if (together) try { liveId = await storeLive(clone(days)); } catch (e) { console.warn('live sharing unavailable, sharing a copy', e); }
+    // (already in a live itinerary: its own link, not a second room)
+    if (together && live && !onlyActive) liveId = live.id;
+    else if (together) try { liveId = await storeLive(clone(days)); } catch (e) { console.warn('live sharing unavailable, sharing a copy', e); }
     if (together && !liveId) { $('#shareMsg').textContent = '함께 편집 링크를 만들지 못했습니다. 잠시 뒤 다시 해 보세요.'; return; }
     if (!liveId) try { id = await storeShare(clone(days)); } catch (e) { console.warn('share store unavailable, using a self-contained link', e); }
     // route picks and notes are part of the plan, so they travel with it
@@ -7674,10 +7676,12 @@
     const what = liveId ? '함께 편집' : id ? '일정과 조회한 경로' : '일정';
     try { await navigator.clipboard.writeText(link); msg.textContent = `${days.length}일치 ${what} 링크를 복사했습니다.`; }
     catch { msg.textContent = '아래 링크를 직접 복사하세요.'; }
-    if (liveId) {
-      msg.append(' 링크를 연 사람끼리 고친 내용이 바로 보입니다. ', h('button', {
-        type: 'button', class: 'linklike', onclick: () => { location.href = link; location.reload(); },
-      }, '이 기기에서도 함께 편집으로 열기'));
+    if (liveId && !live) {
+      // this device's own itinerary now is that room: the plain address opens it from here on, so editing
+      // here edits the shared one (switched to when the dialog closes)
+      store(LS_LIVE_HOME, liveId);
+      $('#shareDlg').addEventListener('close', () => location.replace(link.replace(/^https?:\/\/[^/]+/, location.origin)), { once: true });
+      msg.append(' 이 기기의 일정도 이 함께 편집 일정으로 바뀝니다.');
     }
   }
 
@@ -7868,7 +7872,10 @@
       setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** live.retry++));
     };
   }
+  const LS_LIVE_HOME = 'jrm:liveHome';
   async function openLiveSpace() {
+    // the plain address on a device that made a live link: that room
+    if (!location.hash && CFG.naviProxy && load(LS_LIVE_HOME, null)) history.replaceState(null, '', `${location.pathname}${location.search}#live=${load(LS_LIVE_HOME, null)}`);
     const l = /^#live=([A-Za-z0-9]{6,20})$/.exec(location.hash);
     if (!l || !CFG.naviProxy) return false;
     const key = `${LS_STATE}:ws:l-${l[1]}`, kept = load(key, null);
@@ -7878,6 +7885,7 @@
       if (res.ok) data = await res.json(); else gone = res.status === 404;
     } catch { /* offline: as kept on this device */ }
     if (gone || (!data?.days?.length && !validState(kept))) {
+      if (load(LS_LIVE_HOME, null) === l[1]) store(LS_LIVE_HOME, null);
       alert('함께 편집 링크를 열 수 없습니다. 링크가 잘못됐거나 지워졌을 수 있습니다.');
       history.replaceState(null, '', location.pathname + location.search);
       return false;

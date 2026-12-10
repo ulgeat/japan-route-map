@@ -3739,7 +3739,7 @@
     const d = dayDrag0;
     if (at === d.at) return;
     d.at = at;
-    const still = at === d.from || at === d.from + 1;
+    const still = at == null || at === d.from || at === d.from + 1;
     d.tabs.forEach((t, i) => { t.el.style.transform = !still && i === at - 1 ? 'translateX(-6px)' : !still && i === at ? 'translateX(6px)' : ''; });
     const mark = d.mark;
     if (still) { mark.hidden = true; return; }
@@ -3778,30 +3778,43 @@
       ondragend: () => dayDragEnd(), // (dropped outside the strip, or Esc: nothing changes)
     };
   }
-  function dayDropZone(strip) {
-    strip.ondragover = (e) => {
-      if (dayDrag0?.strip !== strip) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      // held near an end of a strip that scrolls sideways: it scrolls that way, faster the nearer the end
-      const sr = strip.getBoundingClientRect(), edge = Math.min(56, sr.width / 4);
-      if (strip.scrollWidth > strip.clientWidth) {
-        if (e.clientX < sr.left + edge) strip.scrollLeft -= Math.ceil((edge - (e.clientX - sr.left)) / 3) + 2;
-        else if (e.clientX > sr.right - edge) strip.scrollLeft += Math.ceil((edge - (sr.right - e.clientX)) / 3) + 2;
-      }
-      dayDragShow(dayDragSpot(e.clientX, e.clientY));
-    };
-    strip.ondrop = (e) => {
-      if (dayDrag0?.strip !== strip) return;
-      e.preventDefault();
-      const { from, at } = dayDrag0;
-      dayDragEnd();
-      if (at == null || at === from || at === from + 1) return;
-      const [moved] = state.days.splice(from, 1);
-      state.days.splice(at > from ? at - 1 : at, 0, moved);
-      saveState(); render();
-    };
+  // The strip and a wide band around it take the drag (the pointer drifts off a thin strip): within 90 px
+  // above or below it, and anywhere left or right of it. Near or past an end (the outer third, up to 140 px
+  // in) a strip that scrolls sideways scrolls that way, faster the further out.
+  const DAY_BAND = 90;
+  function dayDragNear(e) {
+    const sr = dayDrag0.strip.getBoundingClientRect();
+    return e.clientY > sr.top - DAY_BAND && e.clientY < sr.bottom + DAY_BAND ? sr : null;
   }
+  function dayDragOver(e) {
+    if (!dayDrag0) return;
+    const sr = dayDragNear(e), strip = dayDrag0.strip;
+    if (!sr) { dayDragShow(null); return; }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const edge = Math.min(140, sr.width / 3);
+    if (strip.scrollWidth > strip.clientWidth) {
+      const inL = sr.left + edge - e.clientX, inR = e.clientX - (sr.right - edge);
+      if (inL > 0) strip.scrollLeft -= Math.min(30, Math.ceil(inL / 5) + 2);
+      else if (inR > 0) strip.scrollLeft += Math.min(30, Math.ceil(inR / 5) + 2);
+    }
+    // (outside the strip: the spot at the nearest place in it)
+    const x = Math.max(sr.left + 1, Math.min(sr.right - 1, e.clientX)), y = Math.max(sr.top + 1, Math.min(sr.bottom - 1, e.clientY));
+    dayDragShow(dayDragSpot(x, y));
+  }
+  function dayDragDrop(e) {
+    if (!dayDrag0 || !dayDragNear(e)) return;
+    e.preventDefault();
+    const { from, at } = dayDrag0;
+    dayDragEnd();
+    if (at == null || at === from || at === from + 1) return;
+    const [moved] = state.days.splice(from, 1);
+    state.days.splice(at > from ? at - 1 : at, 0, moved);
+    saveState(); render();
+  }
+  window.addEventListener('dragover', dayDragOver);
+  window.addEventListener('drop', dayDragDrop);
+
   function renderTabs() {
     const tabs = state.days.map((d) => h('button', {
       type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(d.id === state.activeDayId),
@@ -3810,8 +3823,6 @@
       'data-day-id': d.id, ...dayDrag(d),
     }, d.title || '이름 없음', d.date && h('span', { class: 'tab-date' }, fmtDateShort(d.date))));
     $('#tabs').replaceChildren(...tabs);
-    dayDropZone($('#tabs'));
-    dayDropZone($('#mapDays'));
     // When the day changes, bring its tab into view by scrolling only the tab strip sideways.
     // (scrollIntoView also scrolled the itinerary panel up to the tabs on every re-render.)
     if (state.activeDayId !== lastTabDay) {

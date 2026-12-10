@@ -3724,8 +3724,11 @@
   // the drag began, and is shown by its two neighbours stepping apart with a line between; dropped anywhere in
   // the strip, the order changes once
   let dayDrag0 = null; // { el, strip, tabs: [{ el, r }], from, at }
-  function dayDragSpot(x, y) {
-    const { tabs } = dayDrag0;
+  // (places in the strip's own coordinates, so they hold while it scrolls under the drag)
+  const stripXY = (strip, x, y) => { const sr = strip.getBoundingClientRect(); return [x - sr.left + strip.scrollLeft, y - sr.top + strip.scrollTop]; };
+  function dayDragSpot(cx, cy) {
+    const { tabs, strip } = dayDrag0;
+    const [x, y] = stripXY(strip, cx, cy);
     // the row under the pointer (nearest by height), then the tabs in it left of the pointer
     const rowTop = tabs.reduce((best, t) => (Math.abs((t.r.top + t.r.bottom) / 2 - y) < Math.abs((best.r.top + best.r.bottom) / 2 - y) ? t : best)).r.top;
     const row = tabs.map((t, i) => ({ ...t, i })).filter((t) => Math.abs(t.r.top - rowTop) < 4);
@@ -3740,11 +3743,11 @@
     d.tabs.forEach((t, i) => { t.el.style.transform = !still && i === at - 1 ? 'translateX(-6px)' : !still && i === at ? 'translateX(6px)' : ''; });
     const mark = d.mark;
     if (still) { mark.hidden = true; return; }
-    const before = d.tabs[at - 1]?.r, after = d.tabs[at]?.r, sr = d.strip.getBoundingClientRect();
+    const before = d.tabs[at - 1]?.r, after = d.tabs[at]?.r;
     const sameRow = before && after && Math.abs(before.top - after.top) < 4;
     const ref = sameRow ? before : before || after;
     const x = sameRow ? (before.right + after.left) / 2 : before ? before.right + 4 : after.left - 4;
-    Object.assign(mark.style, { left: `${x - sr.left + d.strip.scrollLeft - 1.5}px`, top: `${ref.top - sr.top + 3}px`, height: `${ref.height - 6}px` });
+    Object.assign(mark.style, { left: `${x - 1.5}px`, top: `${ref.top + 3}px`, height: `${ref.height - 6}px` });
     mark.hidden = false;
   }
   function dayDragEnd() {
@@ -3760,7 +3763,11 @@
       draggable: 'true',
       ondragstart: (e) => {
         const el = e.currentTarget, strip = el.parentElement;
-        const tabs = [...strip.children].filter((k) => k.dataset.dayId).map((k) => ({ el: k, r: k.getBoundingClientRect() }));
+        const sr = strip.getBoundingClientRect();
+        const tabs = [...strip.children].filter((k) => k.dataset.dayId).map((k) => {
+          const r = k.getBoundingClientRect(), left = r.left - sr.left + strip.scrollLeft, top = r.top - sr.top + strip.scrollTop;
+          return { el: k, r: { left, right: left + r.width, top, bottom: top + r.height, height: r.height } };
+        });
         const mark = h('div', { class: 'day-drop-mark', hidden: true });
         strip.append(mark);
         dayDrag0 = { el, strip, tabs, from: tabs.findIndex((t) => t.el === el), at: null, mark };
@@ -3776,6 +3783,12 @@
       if (dayDrag0?.strip !== strip) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
+      // held near an end of a strip that scrolls sideways: it scrolls that way, faster the nearer the end
+      const sr = strip.getBoundingClientRect(), edge = Math.min(56, sr.width / 4);
+      if (strip.scrollWidth > strip.clientWidth) {
+        if (e.clientX < sr.left + edge) strip.scrollLeft -= Math.ceil((edge - (e.clientX - sr.left)) / 3) + 2;
+        else if (e.clientX > sr.right - edge) strip.scrollLeft += Math.ceil((edge - (sr.right - e.clientX)) / 3) + 2;
+      }
       dayDragShow(dayDragSpot(e.clientX, e.clientY));
     };
     strip.ondrop = (e) => {

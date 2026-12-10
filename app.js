@@ -3719,53 +3719,73 @@
   }
 
   let lastTabDay = null;
-  // drag a day's tab (mouse) to change the days' order: while it is dragged its place (a dashed slot) moves
-  // through the strip and the other tabs slide aside, so where it will land is always shown; dropped, the
-  // strip's order is kept, else it goes back
-  let dayDragEl = null;
-  function slideTabs(strip, move) {
-    const kids = [...strip.children], before = new Map(kids.map((k) => [k, k.getBoundingClientRect()]));
-    move();
-    for (const k of kids) {
-      const a = before.get(k), z = k.getBoundingClientRect(), dx = a.left - z.left, dy = a.top - z.top;
-      if (!dx && !dy) continue;
-      k.style.transition = 'none';
-      k.style.transform = `translate(${dx}px, ${dy}px)`;
-      requestAnimationFrame(() => { k.style.transition = 'transform .18s ease-out'; k.style.transform = ''; });
-    }
+  // drag a day's tab (mouse) to change the days' order. Nothing moves in the strip while dragging (moving
+  // tabs under the pointer made the spot jump back and forth): the spot comes from where the tabs were when
+  // the drag began, and is shown by its two neighbours stepping apart with a line between; dropped anywhere in
+  // the strip, the order changes once
+  let dayDrag0 = null; // { el, strip, tabs: [{ el, r }], from, at }
+  function dayDragSpot(x, y) {
+    const { tabs } = dayDrag0;
+    // the row under the pointer (nearest by height), then the tabs in it left of the pointer
+    const rowTop = tabs.reduce((best, t) => (Math.abs((t.r.top + t.r.bottom) / 2 - y) < Math.abs((best.r.top + best.r.bottom) / 2 - y) ? t : best)).r.top;
+    const row = tabs.map((t, i) => ({ ...t, i })).filter((t) => Math.abs(t.r.top - rowTop) < 4);
+    const left = row.filter((t) => (t.r.left + t.r.right) / 2 < x).length;
+    return row[0].i + left;
+  }
+  function dayDragShow(at) {
+    const d = dayDrag0;
+    if (at === d.at) return;
+    d.at = at;
+    const still = at === d.from || at === d.from + 1;
+    d.tabs.forEach((t, i) => { t.el.style.transform = !still && i === at - 1 ? 'translateX(-6px)' : !still && i === at ? 'translateX(6px)' : ''; });
+    const mark = d.mark;
+    if (still) { mark.hidden = true; return; }
+    const before = d.tabs[at - 1]?.r, after = d.tabs[at]?.r, sr = d.strip.getBoundingClientRect();
+    const sameRow = before && after && Math.abs(before.top - after.top) < 4;
+    const ref = sameRow ? before : before || after;
+    const x = sameRow ? (before.right + after.left) / 2 : before ? before.right + 4 : after.left - 4;
+    Object.assign(mark.style, { left: `${x - sr.left + d.strip.scrollLeft - 1.5}px`, top: `${ref.top - sr.top + 3}px`, height: `${ref.height - 6}px` });
+    mark.hidden = false;
+  }
+  function dayDragEnd() {
+    if (!dayDrag0) return;
+    dayDrag0.tabs.forEach((t) => { t.el.style.transform = ''; });
+    dayDrag0.el.classList.remove('day-dragging');
+    dayDrag0.mark.remove();
+    dayDrag0 = null;
   }
   function dayDrag(d) {
     if (VIEW) return {};
     return {
       draggable: 'true',
       ondragstart: (e) => {
-        dayDragEl = e.currentTarget;
+        const el = e.currentTarget, strip = el.parentElement;
+        const tabs = [...strip.children].filter((k) => k.dataset.dayId).map((k) => ({ el: k, r: k.getBoundingClientRect() }));
+        const mark = h('div', { class: 'day-drop-mark', hidden: true });
+        strip.append(mark);
+        dayDrag0 = { el, strip, tabs, from: tabs.findIndex((t) => t.el === el), at: null, mark };
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', d.id);
-        requestAnimationFrame(() => dayDragEl?.classList.add('day-dragging')); // (after the drag image is taken)
+        requestAnimationFrame(() => el.classList.add('day-dragging')); // (after the drag image is taken)
       },
-      ondragover: (e) => {
-        const el = e.currentTarget, strip = el.parentElement;
-        if (!dayDragEl || dayDragEl.parentElement !== strip) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-        if (el === dayDragEl) return;
-        // (past it: the slot goes the other side of this tab, so the move happens once, not back and forth)
-        const kids = [...strip.children], slotFirst = kids.indexOf(dayDragEl) < kids.indexOf(el);
-        slideTabs(strip, () => strip.insertBefore(dayDragEl, slotFirst ? el.nextSibling : el));
-      },
-      ondragend: () => { if (dayDragEl) { dayDragEl = null; render(); } }, // (not dropped in the strip: back)
+      ondragend: () => dayDragEnd(), // (dropped outside the strip, or Esc: nothing changes)
     };
   }
-  // the whole strip takes the drop (between tabs, on the slot): the order shown is kept
   function dayDropZone(strip) {
-    strip.ondragover = (e) => { if (dayDragEl?.parentElement === strip) e.preventDefault(); };
-    strip.ondrop = (e) => {
-      if (dayDragEl?.parentElement !== strip) return;
+    strip.ondragover = (e) => {
+      if (dayDrag0?.strip !== strip) return;
       e.preventDefault();
-      const order = [...strip.children].map((k) => k.dataset.dayId).filter(Boolean);
-      state.days.sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id));
-      dayDragEl = null;
+      e.dataTransfer.dropEffect = 'move';
+      dayDragShow(dayDragSpot(e.clientX, e.clientY));
+    };
+    strip.ondrop = (e) => {
+      if (dayDrag0?.strip !== strip) return;
+      e.preventDefault();
+      const { from, at } = dayDrag0;
+      dayDragEnd();
+      if (at == null || at === from || at === from + 1) return;
+      const [moved] = state.days.splice(from, 1);
+      state.days.splice(at > from ? at - 1 : at, 0, moved);
       saveState(); render();
     };
   }

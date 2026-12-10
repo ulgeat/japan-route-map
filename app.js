@@ -840,6 +840,29 @@
   const railLineName = (name) => cleanLine(name).normalize('NFKC').replace(OSAKA_METRO, '')
     .replace(LINE_OPS, '').replace(LINE_OPS, '').replace(SERVICE_TAIL, '').replace(/\s+/g, '');
 
+  const OSAKA_METRO_LINES = [
+    ['M', '御堂筋線', '#E5171F'], ['T', '谷町線', '#522886'], ['Y', '四つ橋線', '#0078BA'],
+    ['C', '中央線', '#019A66'], ['S', '千日前線', '#E44D93'], ['K', '堺筋線', '#814721'],
+    ['N', '長堀鶴見緑地線', '#A9CC51'], ['I', '今里筋線', '#EE7B1A'], ['P', '南港ポートタウン線', '#00A0DE'],
+  ].map(([ref, name, c]) => ({ ref, n: 'Osaka Metro' + name, c, pattern: new RegExp(ref === 'P' ? name + '|ニュートラム' : name) }));
+  const genericOsakaLine = (name) => /^(?:\d+|[A-Z]|열차)?$/i.test(String(name || '').normalize('NFKC').replace(OSAKA_METRO, '').trim());
+
+  function osakaMetroLine(names, coords, ref, color) {
+    const byRef = OSAKA_METRO_LINES.find((line) => line.ref === ref);
+    if (byRef) return byRef;
+    const stopRefs = names.map((name, i) => new Set(stationsNamed(name, coords[i])
+      .flatMap((st) => st[5]).map((idx) => stationsData.lines[idx])
+      .filter((line) => OSAKA_METRO.test(line.op) && line.ref).map((line) => line.ref)))
+      .filter((refs) => refs.size);
+    const candidates = OSAKA_METRO_LINES.filter((line) => stopRefs.every((refs) => refs.has(line.ref)));
+    // Route colours come from the feed, with small variations from the operator's colours (e.g. #0078BE).
+    const hex = cssHex(color)?.toUpperCase();
+    const match = OSAKA_METRO_LINES.filter((line) => hexDist(line.c, hex) <= 12
+      || hex === ICON_COLORS['osakametro-' + line.ref]?.toUpperCase());
+    if (match.length === 1) return !candidates.length || candidates.includes(match[0]) ? match[0] : null;
+    return stopRefs.length >= 2 && candidates.length === 1 ? candidates[0] : null;
+  }
+
   let railIdentities;
   function railShapeRequest({ line, company, ref, highspeed, inferred }, stops, names) {
     if (!stationsData || inferred?.through) return null;
@@ -1148,7 +1171,21 @@
           if (/^JR$/.test(company)) op = TRAIN_OPERATORS.find(([re]) => re.test(line))?.[1] || op;
         }
         const numbered = /^\d+$/.test(String(l.routeShortName || line).normalize('NFKC')) && !l.routeLongName;
-        if (numbered) {
+        const osaka = OSAKA_METRO.test(company);
+        if (osaka && genericOsakaLine(line)) {
+          const display = cleanLine(jaPart(l.displayName));
+          if (OSAKA_METRO_LINES.some((candidate) => candidate.pattern.test(display))) line = display;
+        }
+        if (osaka && genericOsakaLine(line)) {
+          const names = stops.map((stop) => jaPart(stop.name));
+          inferred = osakaMetroLine(names, stopsLine, refSym, l.routeColor);
+          if (inferred) {
+            line = inferred.n;
+            color = inferred.c;
+            if (fromNo?.s !== inferred.ref) fromNo = null;
+            if (toNo?.s !== inferred.ref) toNo = null;
+          } else line = 'Osaka Metro 열차';
+        } else if (!osaka && numbered) {
           // a route number, not a name: the line both stations share, dressed like the named feed's
           inferred = lineBetween(fromName, [l.from.lat, l.from.lon], toName, [l.to.lat, l.to.lon], company, l.routeColor);
           op = jrCompany(inferred?.op || company);
@@ -1167,7 +1204,7 @@
         }
         if (rail) snap = railShapeRequest({ line, company: op, ref: refSym, highspeed, inferred },
           stopsLine, stops.map((stop) => jaPart(stop.name)));
-        if (inferred && ttRoute && !ttTrip) {
+        if (!osaka && inferred && ttRoute && !ttTrip) {
           // the twin's direction: a named trip of the same line passing both stations, in our order or not
           ttDir = null;
           const info = transitRefs.get(inferred.ref);
@@ -1809,9 +1846,10 @@
   // and the total time, so candidates that share lines but differ in timing stay separately selectable.
   // Trips of one route are grouped, so lines and stations are enough; without the minutes a pick also
   // survives a changed departure time (picks saved with "#minutes" still match).
-  const routeSig = (route, includeThrough = true) => route.steps.filter((s) => s.kind === 'rail')
+  const routeSig = (route, includeThrough = true, useOldLine = false) => route.steps.filter((s) => s.kind === 'rail')
     .map((s) => {
-      const line = (includeThrough && throughKey(s)) || (s.highspeed ? '新幹線' : String(s.line || '').replace(/\d+号$/, ''));
+      const line = (includeThrough && throughKey(s)) || (s.highspeed ? '新幹線'
+        : String((useOldLine && s.oldOsakaLine) || s.line || '').replace(/\d+号$/, ''));
       return `${line}@${s.from || ''}>${s.to || ''}`;
     }).join('|') || 'walk';
   // NAVITIME counts from the requested departure, so a route whose first train leaves 10 minutes after
@@ -2009,6 +2047,8 @@
       const want = String(pickedSig).replace(/#[^#]*$/, '').replace(/\d+号(?=@)/g, '');
       const i = options.findIndex((o) => routeSig(o) === want || routeSig(o, false) === want);
       if (i >= 0) return { idx: i, manual: true };
+      const oldMatches = options.map((o, idx) => routeSig(o, true, true) === want ? idx : -1).filter((idx) => idx >= 0);
+      if (oldMatches.length === 1) return { idx: oldMatches[0], manual: true };
     }
     return { idx: defaultOption(options), manual: false };
   }
@@ -2476,6 +2516,30 @@
     return haversine(a, b) < (Number(S.autoWalkM) || 0) ? 'walk' : 'transit';
   }
 
+  // ── 경로 직접 입력: a ride the searches missed (a bus the official planner shows), entered by hand ──
+  // Kept on the arriving stop (b.customRoutes) for the place it leaves from, so it travels with shares and
+  // 함께 편집 and stays through new searches. b.routePick = 'custom:<id>' when it is the one taken.
+  // { id, from: placeKey(a), kind, name, min | dep+arr ('HH:MM'), board, alight, fare, url }
+  const CUSTOM_COLOR = '#7c5cff';
+  const CUSTOM_KINDS = [['bus', '버스'], ['rail', '열차'], ['walk', '도보'], ['car', '택시·자동차'], ['other', '기타']];
+  const customKindLabel = (k) => CUSTOM_KINDS.find(([id]) => id === k)?.[1] || '기타';
+  const placeKey = (p) => `${(+p.lat).toFixed(5)},${(+p.lng).toFixed(5)}`;
+  const hmMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
+  function customRoute(c, a, b) {
+    const fixed = hmMin(c.dep) != null && hmMin(c.arr) != null;
+    const min = fixed ? (hmMin(c.arr) - hmMin(c.dep) + 1440) % 1440 : Math.max(0, Math.round(Number(c.min) || 0));
+    const ride = c.kind !== 'walk' && c.kind !== 'car';
+    return {
+      provider: 'custom', custom: c, durationMin: min, transfers: 0,
+      fare: c.fare === '' || c.fare == null || !isFinite(Number(c.fare)) ? null : Number(c.fare),
+      steps: [{ kind: ride ? 'rail' : 'walk', custom: true, line: c.name || customKindLabel(c.kind), company: '', color: CUSTOM_COLOR,
+        from: c.board || '', to: c.alight || '', min }],
+      // (no real shape yet: a dashed line between the two places)
+      paths: [{ coords: [[a.lat, a.lng], [b.lat, b.lng]], color: CUSTOM_COLOR, style: 'dashed' }],
+    };
+  }
+  const customOptions = (a, b) => (b.customRoutes || []).filter((c) => c.from === placeKey(a)).map((c) => customRoute(c, a, b));
+
   function resolveLeg(a, b, depMs) {
     const mode = effectiveMode(a, b);
     const key = cacheKey(mode, a, b, depMs);
@@ -2491,11 +2555,26 @@
       busOnly = !plain.length;
       options = plain;
     }
-    const pick = options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
-    const route = withTime(options[pick.idx] || null, b);
+    // entered rides after the searched ones; only ever picked by hand
+    const customs = customOptions(a, b), autoCount = options.length;
+    const ci = String(b.routePick || '').startsWith('custom:') ? customs.findIndex((o) => `custom:${o.custom.id}` === b.routePick) : -1;
+    const pick = ci >= 0 ? { idx: autoCount + ci, manual: true } : options.length ? pickOption(options, b.routePick) : { idx: 0, manual: false };
+    const route = ci >= 0 ? customs[ci] : withTime(options[pick.idx] || null, b);
+    options = [...options, ...customs];
     const status = route ? 'ok' : busOnly ? 'fail' : failures.has(key) ? 'fail' : inflight.has(key) ? 'loading' : 'pending';
     let arrMs = null, shiftMs = 0;
-    if (route && depMs != null) {
+    if (route?.provider === 'custom' && depMs != null) {
+      const c = route.custom;
+      if (hmMin(c.dep) != null && hmMin(c.arr) != null) {
+        // a set departure: waited for, or missed when the day runs late (then counted from now, and said so)
+        const day0 = Math.floor(depMs / 86400e3) * 86400e3; // (times here are Japan wall clock, see jstMs)
+        let d = day0 + hmMin(c.dep) * MIN;
+        if (d < depMs - 12 * 3600e3) d += 86400e3;
+        route.missed = depMs > d ? Math.round((depMs - d) / MIN) : 0;
+        route.waitMin = route.missed ? 0 : Math.round((d - depMs) / MIN);
+        arrMs = (route.missed ? depMs : d) + route.durationMin * MIN;
+      } else arrMs = depMs + route.durationMin * MIN;
+    } else if (route && depMs != null) {
       if ((route.provider === 'navitime' || route.provider === 'odpt' || route.provider === 'transitous') && route.arr && route.requestedDep) {
         // NAVITIME times are estimates, so the same route is reused and slid to the new departure.
         shiftMs = depMs - parseIsoJst(route.requestedDep);
@@ -2505,7 +2584,7 @@
       }
     }
     const error = busOnly ? '버스를 타는 경로만 있습니다. 설정에서 버스 후보를 켜면 볼 수 있습니다.' : failures.get(key) || '';
-    return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error };
+    return { a, b, mode, key, route, options, autoCount, pick, status, depMs, arrMs, shiftMs, error };
   }
 
   function computeSchedule(day) {
@@ -4272,11 +4351,7 @@
     [JR_WEST, /ゆめ咲線|桜島線/, 'P', '#2D4D9A'], [JR_WEST, /大和路線|関西(本)?線/, 'Q', '#02AD73'], [JR_WEST, /阪和線/, 'R', '#F79C1F'],
     [JR_WEST, /関西空港線/, 'S', '#007AC2'], [JR_WEST, /和歌山線/, 'T', null], [JR_WEST, /万葉まほろば線|桜井線/, 'U', '#D02332'],
     [JR_WEST, /きのくに線|紀勢(本)?線/, 'W', null],
-    [/Osaka Metro|大阪市高速/, /御堂筋線/, 'M', '#E5171F'], [/Osaka Metro|大阪市高速/, /谷町線/, 'T', '#522886'],
-    [/Osaka Metro|大阪市高速/, /四つ橋線/, 'Y', '#0078BA'], [/Osaka Metro|大阪市高速/, /中央線/, 'C', '#019A66'],
-    [/Osaka Metro|大阪市高速/, /千日前線/, 'S', '#E44D93'], [/Osaka Metro|大阪市高速/, /堺筋線/, 'K', '#814721'],
-    [/Osaka Metro|大阪市高速/, /長堀鶴見緑地線/, 'N', '#A9CC51'], [/Osaka Metro|大阪市高速/, /今里筋線/, 'I', '#EE7B1A'],
-    [/Osaka Metro|大阪市高速/, /南港ポートタウン線|ニュートラム/, 'P', '#00A0DE'], [/北大阪急行/, /./, 'M', '#E5171F'], // (北急 runs on as the 御堂筋線, M numbers)
+    ...OSAKA_METRO_LINES.map(({ pattern, ref, c }) => [OSAKA_METRO, pattern, ref, c]), [/北大阪急行/, /./, 'M', '#E5171F'], // (北急 runs on as the 御堂筋線, M numbers)
     [/仙台市/, /南北線/, 'N', '#1E9E5A'], [/仙台市/, /東西線/, 'T', '#2EA7E0'],
     [/南海/, /./, 'NK', null], [/京阪/, /./, 'KH', null],
   ];
@@ -4317,13 +4392,13 @@
   }
   // Applied once to a fetched or stored route as it is drawn (so routes kept from before get it too).
   // The ride's solid path is recoloured with it: rides and solid paths come in the same order.
-  const STYLE_VER = 4; // 4: station numbers from station-codes.json
+  const STYLE_VER = 5; // Repair operator-only Osaka Metro labels in saved routes.
   let stationsWanted = false;
   function styleRoute(o) {
     if (!o || o.provider !== 'transitous' || o.styled === STYLE_VER) return;
-    if (!stationsData) {
-      if (!stationsWanted) { stationsWanted = true; loadStations().then((d) => d && scheduleRender()); }
-      return;
+    if (!stationsData && !stationsWanted) {
+      stationsWanted = true;
+      loadStations().then((d) => d && scheduleRender());
     }
     const styleSteps = (steps, paths) => {
       const solid = (paths || []).filter((p) => p.style === 'solid');
@@ -4333,6 +4408,18 @@
         const path = solid[k++];
         if (s.bus || s.flight) continue;
         const recolor = (c) => { s.color = c; if (path) path.color = c; };
+        if (OSAKA_METRO.test(s.company || '') && genericOsakaLine(s.line)) {
+          const line = osakaMetroLine([s.from, s.to], [s.fromCoord, s.toCoord], null, s.ttTrip?.rc || s.color);
+          if (line) {
+            s.oldOsakaLine = s.line;
+            s.line = line.n;
+            s.sym = line.ref;
+            if (s.fromNo?.s !== line.ref) s.fromNo = null;
+            if (s.toNo?.s !== line.ref) s.toNo = null;
+            recolor(line.c);
+          }
+        }
+        if (!stationsData) continue;
         const st = officialStyle(s);
         if (st) {
           const own = s.fromNo || s.toNo || LINE_SYMBOLS.some(([re]) => re.test(String(s.line || '').normalize('NFKC'))) || LINE_LETTER.test(String(s.line || '').normalize('NFKC'));
@@ -4360,7 +4447,7 @@
     };
     styleSteps(o.steps, o.paths);
     for (const t of o.times || []) styleSteps(t.steps, t.paths);
-    o.styled = STYLE_VER;
+    if (stationsData) o.styled = STYLE_VER;
   }
   // Two-letter symbols (JR "JY", private "KS") use a rounded square like JR East signs; one-letter
   // Metro / Toei symbols use the round mark.
@@ -4924,6 +5011,7 @@
   function routeOptions(leg, b) {
     const n = leg.options.length;
     if (n < 2) return null;
+    if (customForm?.key === leg.key && !openAlts.has(leg.key)) openAlts.add(leg.key);
     const open = openAlts.has(leg.key);
     const toggle = h('button', {
       type: 'button', class: 'alts-toggle', 'aria-expanded': String(open),
@@ -4934,8 +5022,9 @@
     h('span', { class: 'alts-mode' }, leg.pick.manual ? '직접 선택함' : S.subwayPref ? '지하철 우선 자동 선택' : '자동 선택'));
     if (!open) return h('div', { class: 'alts' }, toggle);
 
-    const badges = optionBadges(leg.options);
+    const badges = optionBadges(leg.options.slice(0, leg.autoCount));
     const rows = leg.options.map((o, i) => {
+      if (o.provider === 'custom') return customOptRow(leg, b, o, i);
       const rails = o.steps.filter((s) => s.kind === 'rail');
       const walkMin = o.steps.filter((s) => s.kind === 'walk').reduce((t, s) => t + (s.min || 0), 0);
       const shift = leg.depMs != null && o.requestedDep ? leg.depMs - parseIsoJst(o.requestedDep) : null;
@@ -4974,10 +5063,130 @@
     });
     return h('div', { class: 'alts open' }, toggle,
       h('ol', { class: 'opts', role: 'radiogroup', 'aria-label': '경로 후보' }, rows),
+      customEntry(leg, b),
       leg.pick.manual && h('button', {
         type: 'button', class: 'linklike',
         onclick: () => { delete b.routePick; openAlts.delete(leg.key); saveState(); render(); },
       }, '자동 선택으로 되돌리기'));
+  }
+
+  // which leg's form is open: { key, id (an entered ride being changed) or null, draft }
+  let customForm = null;
+  const customSum = (c) => [hmMin(c.dep) != null && hmMin(c.arr) != null ? `${c.dep} → ${c.arr}` : `${c.min}분`,
+    c.board && c.alight ? `${c.board} → ${c.alight}` : c.board || c.alight || '',
+    c.fare !== '' && c.fare != null && isFinite(Number(c.fare)) ? `운임 ${fmtYen(Number(c.fare))}` : ''].filter(Boolean).join(' · ');
+  function pickCustom(leg, b, c) {
+    b.routePick = `custom:${c.id}`;
+    delete b.routeTime;
+    openAlts.delete(leg.key);
+    keepMapView(); saveState(); render();
+  }
+  function removeCustom(leg, b, c) {
+    if (!confirm(`직접 입력한 경로 "${c.name || customKindLabel(c.kind)}"를 지울까요?`)) return;
+    b.customRoutes = (b.customRoutes || []).filter((x) => x.id !== c.id);
+    if (!b.customRoutes.length) delete b.customRoutes;
+    if (b.routePick === `custom:${c.id}`) delete b.routePick;
+    customForm = null;
+    saveState(); render();
+  }
+  const editCustom = (leg, c) => { customForm = { key: leg.key, id: c?.id || null, draft: c ? { ...c } : null }; openAlts.add(leg.key); render(); };
+  function customOptRow(leg, b, o, i) {
+    const c = o.custom, on = i === leg.pick.idx;
+    return h('li', {
+      class: `opt custom${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), tabindex: 0,
+      onclick: (e) => { if (!e.target.closest('button')) pickCustom(leg, b, c); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickCustom(leg, b, c); } },
+    },
+    h('span', { class: 'radio', 'aria-hidden': 'true' }),
+    h('div', { class: 'opt-main' },
+      h('div', { class: 'opt-pills' }, h('span', { class: 'pill custom' }, c.name || customKindLabel(c.kind)), h('span', { class: 'tag custom' }, '직접 입력')),
+      h('div', { class: 'opt-meta' }, customSum(c)),
+      h('div', { class: 'opt-acts' },
+        h('button', { type: 'button', class: 'linklike', onclick: () => editCustom(leg, c) }, '수정'),
+        h('button', { type: 'button', class: 'linklike', onclick: () => removeCustom(leg, b, c) }, '삭제'))),
+    h('div', { class: 'opt-dur' }, String(o.durationMin), h('small', null, '분')));
+  }
+  // "+ 경로 직접 입력", or its form when open for this leg
+  function customEntry(leg, b) {
+    if (customForm?.key !== leg.key) {
+      return h('button', { type: 'button', class: 'custom-add', onclick: () => editCustom(leg, null) }, '+ 경로 직접 입력');
+    }
+    const old = customForm.id ? (b.customRoutes || []).find((x) => x.id === customForm.id) : null;
+    // (fields an entered ride left out read as empty, not undefined)
+    const d = customForm.draft = { kind: 'bus', name: '', min: '', dep: '', arr: '', board: '', alight: '', fare: '', url: '', ...customForm.draft };
+    for (const k of ['min', 'fare']) if (d[k] == null) d[k] = '';
+    d.min = String(d.min); d.fare = String(d.fare);
+    if (!d.timeBy) d.timeBy = hmMin(d.dep) != null ? 'clock' : 'min';
+    const set = (k) => (e) => { d[k] = e.target.value; };
+    const seg = (name, items, value, onpick) => h('div', { class: 'cf-seg', role: 'radiogroup' }, items.map(([v, label]) => h('button', {
+      type: 'button', role: 'radio', 'aria-checked': String(v === value), class: v === value ? 'on' : '',
+      onclick: () => { onpick(v); render(); },
+    }, label)));
+    const err = h('p', { class: 'cf-err', role: 'alert' });
+    const save = () => {
+      const min = Math.round(Number(d.min));
+      const clock = d.timeBy === 'clock';
+      if (clock ? hmMin(d.dep) == null || hmMin(d.arr) == null : !(min > 0)) {
+        err.textContent = clock ? '출발·도착 시각을 넣어 주세요.' : '걸리는 시간(분)을 넣어 주세요.';
+        return;
+      }
+      if (d.fare.trim() !== '' && !(Number(d.fare) >= 0)) { err.textContent = '운임은 숫자로 넣어 주세요.'; return; }
+      const url = String(d.url || '').trim();
+      if (url && !/^https?:\/\//i.test(url)) { err.textContent = '시간표 링크는 http(s)://로 시작해야 합니다.'; return; }
+      const c = {
+        id: old?.id || uid('r'), from: placeKey(leg.a), kind: d.kind, name: String(d.name || '').trim().slice(0, 60),
+        ...(clock ? { dep: d.dep, arr: d.arr } : { min }),
+        ...(d.board.trim() && { board: d.board.trim().slice(0, 40) }), ...(d.alight.trim() && { alight: d.alight.trim().slice(0, 40) }),
+        ...(d.fare.trim() !== '' && { fare: Math.round(Number(d.fare)) }), ...(url && { url }),
+      };
+      b.customRoutes = [...(b.customRoutes || []).filter((x) => x.id !== c.id), c];
+      customForm = null;
+      pickCustom(leg, b, c);
+    };
+    const input = (k, attrs) => h('input', { value: d[k] || '', oninput: set(k), ...attrs });
+    return h('div', { class: 'custom-form' },
+      h('div', { class: 'cf-title' }, old ? '직접 입력한 경로 고치기' : '경로 직접 입력'),
+      h('div', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '수단'),
+        seg('kind', CUSTOM_KINDS, d.kind, (v) => { d.kind = v; })),
+      h('label', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '이름'),
+        input('name', { class: 'cf-in', placeholder: '예: 오사카 시티버스 88번', maxlength: 60 })),
+      h('div', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '시간'),
+        h('div', { class: 'cf-time' },
+          seg('timeBy', [['min', '걸리는 시간'], ['clock', '출발·도착 시각']], d.timeBy, (v) => { d.timeBy = v; }),
+          d.timeBy === 'clock'
+            ? h('div', { class: 'cf-clock' }, input('dep', { type: 'time', class: 'cf-in', 'aria-label': '출발 시각' }), h('span', null, '→'),
+              input('arr', { type: 'time', class: 'cf-in', 'aria-label': '도착 시각' }))
+            : h('div', { class: 'cf-clock' }, input('min', { type: 'number', min: 1, max: 1440, class: 'cf-in cf-min', inputmode: 'numeric', placeholder: '50' }), h('span', null, '분')),
+          h('div', { class: 'cf-hint' }, d.timeBy === 'clock' ? '그 편의 시각으로 고정됩니다. 앞 일정이 늦어지면 "탈 수 없음"으로 알려 드립니다.' : '앞 일정에 따라 출발·도착 시각이 함께 움직입니다.'))),
+      h('details', { class: 'cf-more', open: !!(d.board || d.alight || d.fare || d.url) || null },
+        h('summary', null, '더 넣기 (선택)'),
+        h('label', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '승차'), input('board', { class: 'cf-in', placeholder: '정류장·역' })),
+        h('label', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '하차'), input('alight', { class: 'cf-in', placeholder: '정류장·역' })),
+        h('label', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '운임'), input('fare', { type: 'number', min: 0, class: 'cf-in cf-min', inputmode: 'numeric', placeholder: '엔' })),
+        h('label', { class: 'cf-row' }, h('span', { class: 'cf-k' }, '시간표'), input('url', { type: 'url', class: 'cf-in', placeholder: 'https://…' }))),
+      err,
+      h('div', { class: 'cf-acts' },
+        old && h('button', { type: 'button', class: 'btn ghost cf-del', onclick: () => removeCustom(leg, b, old) }, '삭제'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { customForm = null; render(); } }, '취소'),
+        h('button', { type: 'button', class: 'btn primary', onclick: save }, '저장하고 선택')));
+  }
+  // the entered ride on the route card, in place of the searched steps
+  function customLine(leg, b) {
+    const r = leg.route, c = r.custom;
+    const fixed = hmMin(c.dep) != null && hmMin(c.arr) != null;
+    const kindIcon = { bus: busMark(), walk: null }[c.kind] ?? null;
+    return legLine('step is-rail is-custom', h('div', { class: 't-ride' }, fixed && h('span', { class: 't-step' }, c.dep), kindIcon), railPiece('rail', CUSTOM_COLOR),
+      h('div', { class: 'ride' },
+        h('div', { class: 'ride-text' },
+          h('div', { class: 'step-title' }, c.name || customKindLabel(c.kind), h('span', { class: 'ride-tags' }, h('span', { class: 'ttype' }, customKindLabel(c.kind)))),
+          (c.board || c.alight) && h('div', { class: 'step-stations' },
+            c.board && h('span', { class: 'st' }, c.board), c.alight && h('span', { class: 'st' }, h('span', { class: 'st-arrow' }, '→'), c.alight)),
+          h('div', { class: 'step-sub' }, [fixed ? `${c.dep} 출발 · ${c.arr} 도착` : `${c.min}분`, r.fare != null ? `운임 ${fmtYen(r.fare)}` : '운임 미입력',
+            c.board || c.alight ? '' : '정류장 미입력'].filter(Boolean).join(' · ')),
+          h('div', { class: 'step-sub custom-acts' },
+            c.url && h('a', { href: c.url, target: '_blank', rel: 'noopener' }, '확인한 시간표', icon('ext')),
+            !VIEW && h('button', { type: 'button', class: 'linklike', onclick: () => editCustom(leg, c) }, '수정'),
+            !VIEW && h('button', { type: 'button', class: 'linklike', onclick: () => removeCustom(leg, b, c) }, '삭제')))));
   }
 
   function redrawMap() {
@@ -4990,7 +5199,7 @@
     const autoLabel = `자동 · ${MODE_LABEL[effectiveMode(leg.a, { ...b, legMode: 'auto' })]}`;
     const modeSelect = h('select', {
       class: 'mode-select', 'aria-label': '이동 수단', 'data-fk': `mode-${b.id}`,
-      onchange: (e) => { b.legMode = e.target.value; keepMapView(); saveState(); render(); },
+      onchange: (e) => { b.legMode = e.target.value; if (String(b.routePick || '').startsWith('custom:')) delete b.routePick; keepMapView(); saveState(); render(); },
     }, ['auto', 'transit', 'walk', 'drive'].map((m) => h('option', { value: m, selected: (b.legMode || 'auto') === m }, m === 'auto' ? autoLabel : MODE_LABEL[m])));
 
     const select = VIEW ? h('span', { class: 'mode-label' }, MODE_LABEL[leg.mode]) : modeSelect;
@@ -5008,7 +5217,13 @@
         ? h('span', { class: 'est tt', title: 'NAVITIME 실제 시간표 기준' }, '시간표')
         : h('span', { class: 'est', title: 'NAVITIME 추정 소요시간 기준. 실제 출발 시각은 역 시간표로 확인하세요' }, '추정')), r.provider === 'odpt' && h('span', { class: 'est tt', title: '도에이 실제 시간표 (ODPT)' }, '시간표'), r.provider === 'transitous' && !directWalk && h('span', { class: 'est tt', title: '실제 시간표 (Transitous, 공개 GTFS 데이터). 운임 정보는 없습니다' }, '시간표'), r.provider === 'osm' && h('span', { class: 'est', title: 'OpenStreetMap 경로 (© OpenStreetMap 기여자, FOSSGIS 서버). Google 경로 한도 초과 시 사용' }, 'OSM'))];
       if (wait > 0) sum.push(h('span', { class: 'wait', title: '첫 열차를 기다리는 시간. 이만큼 늦게 나서도 됩니다' }, `역에서 ${wait}분 대기`));
-      if (leg.mode === 'transit') sum.push(h('span', null, directWalk ? '도보 경로' : r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
+      const custom = r.provider === 'custom';
+      if (custom) {
+        sum.push(h('span', { class: 'est custom-tag' }, '직접 입력'));
+        if (r.missed) sum.push(h('span', { class: 'paid', title: `앞 일정이 ${r.missed}분 늦어 이 편 출발 시각을 넘겼습니다. 다른 경로를 고르거나 시각을 고치세요` }, `${r.custom.dep} 출발편을 탈 수 없음`));
+        else if (r.waitMin > 0) sum.push(h('span', { class: 'wait' }, `${r.waitMin}분 기다림`));
+      }
+      if (leg.mode === 'transit' && !custom) sum.push(h('span', null, directWalk ? '도보 경로' : r.transfers ? `환승 ${r.transfers}회` : '환승 없음'));
       // say so when the chosen route isn't the fastest one, so a faster option is never hidden
       const fastest = Math.min(...leg.options.map((o) => arriveMin(o) ?? Infinity));
       if (isFinite(fastest) && arriveMin(r) != null && arriveMin(r) > fastest + SUBWAY_SLACK_MIN) {
@@ -5031,8 +5246,10 @@
       const entry = cache[leg.key];
       const alts = !VIEW && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
+      else if (!VIEW && leg.mode === 'transit') lines.push(legLine('alts-line', null, railPiece('link'), customEntry(leg, b)));
       let ride = 0;
-      r.steps.forEach((s, stepIndex) => {
+      if (custom) lines.push(customLine(leg, b));
+      else r.steps.forEach((s, stepIndex) => {
         const row = stepLine(leg, s, b);
         // a ride: click to bring out that ride on the map (again, Esc or an empty spot of the map: back).
         // The k-th ride is the route's k-th solid line, as in styleRoute (renderMap's `ride` key).
@@ -5055,6 +5272,7 @@
         h('div', { class: 'leg-err' }, leg.error),
         h('div', { class: 'leg-links' }, link, transitLink,
           h('button', { type: 'button', class: 'linklike', onclick: () => { failures.delete(leg.key); render(); } }, '다시 시도'))));
+      if (!VIEW) lines.push(legLine('alts-line', null, railPiece('link'), customEntry(leg, b)));
     } else {
       lines.push(legLine('head', null, connector, h('div', { class: 'leg-head' }, select)));
       lines.push(legLine('step', null, railPiece('loading'), h('span', { class: 'loading-text' }, '경로 찾는 중…')));
@@ -7439,6 +7657,7 @@
       legs.forEach((leg, i) => {
         const b = d.stops[i + 1];
         b.legMode = leg.mode;
+        if (leg.route?.provider === 'custom') return;
         delete b.routePick;
         delete b.routeTime;
         const e = cache[leg.key];

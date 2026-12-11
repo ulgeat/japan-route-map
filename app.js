@@ -56,6 +56,7 @@
   }
 
   const ICONS = {
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     up: '<path d="m6 15 6-6 6 6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
@@ -2592,7 +2593,7 @@
     return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error };
   }
 
-  function computeSchedule(day) {
+  function computeSchedule(day, migrateLegacy = false) {
     const out = { stops: [], legs: [] };
     let t = day.date && day.startTime ? jstMs(day.date, day.startTime) : null;
     day.stops.forEach((s, i) => {
@@ -2602,18 +2603,21 @@
         t = leg.arrMs;
       }
       const arr = t;
-      // A departure time the user typed wins; otherwise arrival + stayMin. A fixed departure also
-      // restarts the chain after a failed leg, so later times stop being "?".
-      let dep = null, fixed = false;
+      let stayMin = Number(s.stayMin) || 0, dep = null, legacyStayMin = null;
       if (s.depTime && day.date) {
         dep = jstMs(day.date, s.depTime);
-        const ref = arr ?? (i === 0 && day.startTime ? jstMs(day.date, day.startTime) : null);
-        if (ref != null) while (dep < ref - 12 * 3600e3) dep += 86400e3; // past midnight
-        fixed = true;
+        if (arr != null) {
+          while (dep < arr - 12 * 3600e3) dep += 86400e3;
+          stayMin = Math.max(0, Math.round((dep - arr) / MIN));
+          if (migrateLegacy) {
+            legacyStayMin = stayMin;
+            dep = arr + stayMin * MIN;
+          }
+        } else stayMin = null; // keep the old departure until an arrival makes conversion possible
       } else if (arr != null) {
-        dep = arr + (Number(s.stayMin) || 0) * MIN;
+        dep = arr + stayMin * MIN;
       }
-      out.stops.push({ arr, dep, fixed, late: fixed && arr != null && dep < arr ? Math.round((arr - dep) / MIN) : 0 });
+      out.stops.push({ arr, dep, stayMin, legacyStayMin, late: arr != null && dep < arr ? Math.round((arr - dep) / MIN) : 0 });
       t = dep;
     });
     return out;
@@ -3778,14 +3782,23 @@
     }
     const day = activeDay();
     tidyAlts(day);
-    const sched = computeSchedule(day);
+    const sched = computeSchedule(day, !VIEW);
+    let convertedStay = false;
+    sched.stops.forEach(({ legacyStayMin }, i) => {
+      if (legacyStayMin == null) return;
+      day.stops[i].stayMin = legacyStayMin;
+      delete day.stops[i].depTime;
+      convertedStay = true;
+    });
+    if (convertedStay) saveState();
 
     // Keep focus/caret across a full rebuild (async route results re-render while the user types).
     const ae = document.activeElement;
     const fk = ae?.dataset?.fk;
     const sel = fk && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
-    // hour/minute boxes apply only when left, so keep what is being typed in them across the rebuild
-    const typing = ae?.closest?.('.hm-wrap') ? [...ae.closest('.hm-wrap').querySelectorAll('input.hm')].map((i) => [i.dataset.fk, i.value]) : [];
+    // Time fields apply on blur, so keep unfinished values across the rebuild.
+    const timeFields = ae?.closest?.('.hm-wrap, .stay-field');
+    const typing = timeFields ? [...timeFields.querySelectorAll('input')].map((i) => [i.dataset.fk, i.value]) : [];
 
     renderTabs();
     renderWelcome();
@@ -4180,13 +4193,9 @@
     const del = () => { day.stops.splice(i, 1); saveState(); render(); };
     const last = i === n - 1;
     const tag = tagOf(s);
-    const depField = !last && h('div', { class: 'stop-fields' },
-      h('label', { class: `dep ${s.depTime ? '' : 'auto'}`, title: s.depTime ? '직접 정한 출발 시각. 지우면 자동 계산' : '자동 계산(도착 + 1시간). 시각을 고르면 고정, 지우면 다시 자동' },
-        h('span', { class: 'dep-label' }, '출발'),
-        timeInput({
-          value: s.depTime || (t.dep != null ? fmtHM(t.dep) : ''), fk: `dep-${s.id}`, label: '출발 시각', allowEmpty: true, fixSame: !s.depTime,
-          onValue: (v) => { s.depTime = v; saveState(); render(); },
-        })),
+    const stayField = !last && h('div', { class: 'stop-fields' },
+      stopStayControl(s, t),
+      t.stayMin == null && h('span', { class: 'dep-warn' }, `기존 ${s.depTime} 출발 적용 중`),
       t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`),
       !s.address && !tag && !VIEW && tagChip(s, null));
     return h('li', { class: `row stop-row${i === 0 ? ' first' : ''}${last ? ' last' : ''}`, 'data-stop-id': s.id },
@@ -4214,13 +4223,62 @@
           tag && tagChip(s, tag),
           s.address && h('div', { class: 'stop-addr' }, s.address),
           s.address && !tag && !VIEW && tagChip(s, null)),
-        depField,
+        stayField,
         // several lines (Enter is a new line); as tall as its text (CSS field-sizing, else rows = its lines)
         h('textarea', {
           class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
           rows: String(s.note || '').split('\n').length,
           oninput: (e) => { s.note = e.target.value; e.target.rows = s.note.split('\n').length; saveState(); },
         })));
+  }
+
+  function stopStayControl(s, t) {
+    const total = t.stayMin;
+    const hours = total === 60 && s.stayHours == null ? 0 : Math.floor(total / 60);
+    const initial = total == null ? ['', ''] : [String(hours), String(total - hours * 60)];
+    const id = `stay-${s.id}`;
+    const units = ['시간', '분'];
+    const fields = VIEW ? initial.map((value) => h('b', null, value || '—')) : units.map((unit, i) =>
+      h('input', { type: 'text', class: 'stay-input', id: `${id}-${i}`, inputmode: 'numeric', autocomplete: 'off',
+        value: initial[i], placeholder: '—', 'data-fk': `${id}-${i}`, 'aria-label': `체류 시간(${unit})` }));
+    const wrap = h('div', { class: 'stay-field' },
+      icon('clock'), h(VIEW ? 'span' : 'label', { for: VIEW ? null : `${id}-0` }, '체류 시간'),
+      h('div', { class: 'stay-values' }, fields.map((field, i) => h(VIEW ? 'span' : 'label', { class: 'stay-value' },
+        field, h('span', { 'aria-hidden': !VIEW && 'true' }, units[i])))));
+    if (VIEW) return wrap;
+
+    const reset = (values) => fields.forEach((field, i) => { field.value = values[i]; });
+    function commit() {
+      const raw = fields.map((field) => field.value.trim());
+      if (raw.every((value, i) => value === initial[i])) {
+        reset(initial);
+        return;
+      }
+      const [hour, minute] = raw.map(Number);
+      const duration = hour * 60 + minute;
+      if (!raw.some(Boolean) || raw.some((value) => !/^\d*$/.test(value)) ||
+        !Number.isSafeInteger(duration) || !Number.isFinite(new Date(duration * MIN).getTime())) {
+        reset(initial);
+        return;
+      }
+      const normalizedHours = Math.floor(duration / 60);
+      reset([normalizedHours, duration % 60]);
+      if (duration === total && normalizedHours === hours && !s.depTime) return;
+      s.stayMin = duration;
+      s.stayHours = normalizedHours;
+      delete s.depTime;
+      saveState(); scheduleRender();
+    }
+    wrap.addEventListener('focusout', () => setTimeout(() => {
+      if (wrap.isConnected && !wrap.contains(document.activeElement)) commit();
+    }, 0));
+    wrap.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      e.preventDefault();
+      if (e.key === 'Escape') reset(initial);
+      e.target.blur();
+    });
+    return wrap;
   }
 
   // The stop's tag on its card; a button that opens the tag list (a plain label on a view-only link)

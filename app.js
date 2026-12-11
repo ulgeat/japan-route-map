@@ -4240,7 +4240,7 @@
     return h('li', { class: `row stop-row${i === 0 ? ' first' : ''}${last ? ' last' : ''}`, 'data-stop-id': s.id },
       h('div', { class: 'tcol' },
         h('div', null, timeEl(t.arr, day, 't-arr')),
-        !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '→ ', timeEl(t.dep, day, ''))),
+        !last && t.dep != null && t.dep !== t.arr && h('div', { class: 't-dep' }, '~ ', timeEl(t.dep, day, ''))),
       h('div', { class: 'rail' }, h('span', { class: 'num', style: tag ? `background:${tag.color}` : null }, i + 1)),
       h('div', { class: `card stop${reorderable ? ' reorderable' : ''}` },
         reorderable && h('span', { class: 'stop-drag-surface', title: '끌어서 일정 순서 바꾸기', 'aria-hidden': 'true' }),
@@ -8044,7 +8044,7 @@
         const cy = top + dotR + 4;
         dots.push(cy);
         if (t.arr != null) text(fmtHM(t.arr), timeR, cy + 12, picFont(700, 32), PIC.ink, 'right');
-        if (t.dep != null && t.dep !== t.arr && i < day.stops.length - 1) text(`→ ${fmtHM(t.dep)}`, timeR, cy + 48, picFont(500, 24), PIC.muted, 'right');
+        if (t.dep != null && t.dep !== t.arr && i < day.stops.length - 1) text(`~ ${fmtHM(t.dep)}`, timeR, cy + 48, picFont(500, 24), PIC.muted, 'right');
         if (draw) {
           ctx.beginPath(); ctx.arc(dotX, cy, dotR, 0, Math.PI * 2); ctx.fillStyle = tag?.color || PIC.accent; ctx.fill();
           ctx.lineWidth = 5; ctx.strokeStyle = '#fff'; ctx.stroke();

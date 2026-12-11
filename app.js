@@ -232,7 +232,7 @@
   const saveSettings = () => store(LS_SETTINGS, { ...S, googleKey: S.googleKey === CFG.googleKey ? '' : S.googleKey });
 
   function newDay(n, date) {
-    return { id: uid('d'), title: `${n}일차`, date, startTime: '09:00', stops: [] };
+    return { id: uid('d'), title: `${n}일차`, date, startTime: '09:00', startIsDeparture: true, stops: [] };
   }
   function newStop(p) {
     return {
@@ -2593,16 +2593,29 @@
     return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error };
   }
 
+  function dayDeparture(day) {
+    const first = day.stops[0], start = day.startTime || '';
+    if (day.startIsDeparture || !first) return { time: start, offset: day.startDayOffset || 0 };
+    const startMin = hmMin(start), fixedMin = hmMin(first.depTime);
+    if (fixedMin != null && day.date) {
+      return { time: first.depTime, offset: startMin != null && fixedMin < startMin - 720 ? 1 : 0 };
+    }
+    // Older plans also counted the first place's stay before the initial trip.
+    const stay = Number(first.stayMin) || 0;
+    if (!day.date || startMin == null || day.stops.length === 1 || !stay) return { time: start, offset: 0 };
+    const departure = (startMin + stay) * MIN;
+    return { time: fmtHM(departure), offset: Math.floor(departure / 86400e3) };
+  }
+
   function computeSchedule(day, migrateLegacy = false) {
     const out = { stops: [], legs: [] };
-    let t = day.date && day.startTime ? jstMs(day.date, day.startTime) : null;
-    day.stops.forEach((s, i) => {
-      if (i > 0) {
-        const leg = resolveLeg(day.stops[i - 1], s, t);
-        out.legs.push(leg);
-        t = leg.arrMs;
-      }
-      const arr = t;
+    const { time, offset } = dayDeparture(day);
+    let t = day.date && time ? jstMs(day.date, time) + offset * 86400e3 : null;
+    if (day.stops.length) out.stops.push({ arr: t, dep: t, stayMin: null, legacyStayMin: null, late: 0 });
+    for (let i = 1; i < day.stops.length; i++) {
+      const s = day.stops[i], leg = resolveLeg(day.stops[i - 1], s, t);
+      out.legs.push(leg);
+      const arr = leg.arrMs;
       let stayMin = Number(s.stayMin) || 0, dep = null, legacyStayMin = null;
       if (s.depTime && day.date) {
         dep = jstMs(day.date, s.depTime);
@@ -2621,7 +2634,7 @@
       }
       out.stops.push({ arr, dep, stayMin, legacyStayMin, late: arr != null && dep < arr ? Math.round((arr - dep) / MIN) : 0 });
       t = dep;
-    });
+    }
     return out;
   }
 
@@ -3784,6 +3797,13 @@
     }
     const day = activeDay();
     tidyAlts(day);
+    const migratedStart = !VIEW && !day.startIsDeparture;
+    if (migratedStart) {
+      const { time, offset } = dayDeparture(day);
+      day.startTime = time;
+      day.startIsDeparture = true;
+      if (offset) day.startDayOffset = offset;
+    }
     const sched = computeSchedule(day, !VIEW);
     let convertedStay = false;
     sched.stops.forEach(({ legacyStayMin }, i) => {
@@ -3794,7 +3814,7 @@
       delete stop.depTime;
       convertedStay = true;
     });
-    if (convertedStay) saveState();
+    if (migratedStart || convertedStay) saveState();
 
     // Keep focus/caret across a full rebuild (async route results re-render while the user types).
     const ae = document.activeElement;
@@ -3802,7 +3822,8 @@
     const sel = fk && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
     // Time fields apply on blur, so keep unfinished values across the rebuild.
     const timeFields = ae?.closest?.('.hm-wrap, .stay-field');
-    const typing = timeFields ? [...timeFields.querySelectorAll('input')].map((i) => [i.dataset.fk, i.value]) : [];
+    const timeInputs = timeFields ? [...timeFields.querySelectorAll('input')] : [];
+    const typing = timeInputs.some((i) => i.value !== i.defaultValue) ? timeInputs.map((i) => [i.dataset.fk, i.value]) : [];
 
     renderTabs();
     renderWelcome();
@@ -3967,7 +3988,7 @@
   // Out-of-range values (25시, 70분) are rejected and the old value comes back.
   // fixSame: the shown value is only a suggestion (an automatic departure), so typing that same time
   // still fixes it
-  function timeInput({ value, fk, label, allowEmpty = false, fixSame = false, onValue }) {
+  function timeInput({ value, fk, label, allowEmpty = false, fixSame = false, clock = false, onValue }) {
     let typed = false;
     const [h0, m0] = value ? value.split(':') : ['', ''];
     const box = (part, init) => h('input', {
@@ -3976,8 +3997,11 @@
       'aria-label': `${label} ${part === 'h' ? '시 (0–23)' : '분 (0–59)'}`,
     });
     const hh = box('h', h0), mm = box('m', m0);
+    hh.defaultValue = h0;
+    mm.defaultValue = m0;
     const wrap = h('span', { class: 'hm-wrap', title: `${label}: 시와 분을 따로 입력 (↑↓로 조절)` },
-      hh, h('span', { class: 'hm-unit' }, '시'), mm, h('span', { class: 'hm-unit' }, '분'));
+      hh, h('span', { class: 'hm-unit', 'aria-hidden': clock && 'true' }, clock ? ':' : '시'),
+      mm, !clock && h('span', { class: 'hm-unit' }, '분'));
 
     const reject = () => {
       hh.value = h0; mm.value = m0;
@@ -4029,6 +4053,18 @@
     return h('span', { class: cls }, fmtHM(ms), dayOff > 0 && h('span', { class: 't-plus' }, `+${dayOff}`));
   }
 
+  function dayDepartureInput(day, key, label, clock = false) {
+    const { time, offset } = dayDeparture(day);
+    return [timeInput({
+      value: time, fk: key, label, clock,
+      onValue: (v) => {
+        day.startTime = v;
+        delete day.startDayOffset;
+        saveState(); render();
+      },
+    }), offset > 0 && h('span', { class: 't-plus' }, `+${offset}`)];
+  }
+
   function renderDayHeader(day, sched) {
     const set = (field, rerender) => (e) => { day[field] = e.target.value; saveState(); if (rerender) render(); else renderTabs(); };
     const okLegs = sched.legs.filter((l) => l.route);
@@ -4049,10 +4085,7 @@
       h('input', { class: 'day-title', value: day.title, 'data-fk': 'day-title', 'aria-label': '일정 이름', oninput: set('title') }),
       h('div', { class: 'day-fields' },
         h('label', { class: 'field' }, '날짜', h('input', { type: 'date', value: day.date || '', 'data-fk': 'day-date', onchange: set('date', true) })),
-        h('label', { class: 'field' }, '시작', timeInput({
-          value: day.startTime || '', fk: 'day-start', label: '시작 시각',
-          onValue: (v) => { day.startTime = v; saveState(); render(); },
-        })),
+        h('label', { class: 'field' }, '시작', dayDepartureInput(day, 'day-start', '시작 시각')),
         h('span', { class: 'spacer' }),
         state.days.length > 1 && h('button', { type: 'button', class: 'icon-btn del', title: '이 날짜 삭제', 'aria-label': '이 날짜 삭제', onclick: () => deleteDay() }, icon('trash'))),
       day.stops.length > 1 && h('div', { class: 'day-stats' },
@@ -4195,12 +4228,14 @@
     const reorderable = !VIEW && n > 1;
     const move = (d) => () => moveStop(day, s, i + d);
     const del = () => { day.stops.splice(i, 1); saveState(); render(); };
+    const first = i === 0;
     const last = i === n - 1;
     const tag = tagOf(s);
-    const stayField = !last && h('div', { class: 'stop-fields' },
-      stopStayControl(s, t),
-      t.stayMin == null && h('span', { class: 'dep-warn' }, `기존 ${s.depTime} 출발 적용 중`),
-      t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`),
+    const timeField = (first || !last) && h('div', { class: 'stop-fields' },
+      first ? h('div', { class: 'stay-field stop-start' }, icon('clock'), '출발 시각',
+        dayDepartureInput(day, `first-start-${day.id}`, '출발 시각', true)) : stopStayControl(s, t),
+      !first && t.stayMin == null && h('span', { class: 'dep-warn' }, `기존 ${s.depTime} 출발 적용 중`),
+      !first && t.late > 0 && h('span', { class: 'dep-warn' }, `도착이 ${fmtDuration(t.late)} 늦음`),
       !s.address && !tag && !VIEW && tagChip(s, null));
     return h('li', { class: `row stop-row${i === 0 ? ' first' : ''}${last ? ' last' : ''}`, 'data-stop-id': s.id },
       h('div', { class: 'tcol' },
@@ -4211,7 +4246,7 @@
         reorderable && h('span', { class: 'stop-drag-surface', title: '끌어서 일정 순서 바꾸기', 'aria-hidden': 'true' }),
         h('div', { class: 'card-top' },
           h('button', { type: 'button', class: 'stop-name', title: '장소 정보 보기', onclick: () => showPlace(s, i + 1) }, s.name),
-          !s.address && !tag && !VIEW && last && tagChip(s, null),
+          !s.address && !tag && !VIEW && last && !first && tagChip(s, null),
           h('div', { class: 'stop-actions' },
             // this stop becomes 1안 of a new part, with an empty 2안 to fill
             !VIEW && !s.alt && h('button', {
@@ -4227,7 +4262,7 @@
           tag && tagChip(s, tag),
           s.address && h('div', { class: 'stop-addr' }, s.address),
           s.address && !tag && !VIEW && tagChip(s, null)),
-        stayField,
+        timeField,
         // several lines (Enter is a new line); as tall as its text (CSS field-sizing, else rows = its lines)
         h('textarea', {
           class: 'note', value: s.note || '', placeholder: '메모', 'data-fk': `note-${s.id}`, 'aria-label': '메모', readonly: VIEW,
@@ -5678,16 +5713,24 @@
   function switchAlt(day, id, k) {
     const alt = day.alts?.[id];
     if (!alt || k === alt.pick || !alt.options[k]) return;
-    const at = altAt(day, id), r = altRange(day, id);
+    const first = day.stops[0], at = altAt(day, id), r = altRange(day, id);
     alt.options[alt.pick].stops = r ? day.stops.splice(r[0], r[1] - r[0] + 1) : [];
     const incoming = alt.options[k].stops || [];
     for (const s of incoming) s.alt = id;
     day.stops.splice(at, 0, ...incoming);
+    resetDemotedFirst(day, first);
     alt.options[k].stops = null;
     alt.pick = k;
     // the stop after the part now comes from somewhere else: its saved route choice no longer fits
     const next = day.stops[at + incoming.length];
     if (next) { delete next.routePick; delete next.routeTime; }
+  }
+  function resetDemotedFirst(day, first) {
+    if (day.stops.indexOf(first) < 1) return;
+    first.stayMin = 60;
+    delete first.stayHours;
+    if (first.depTime) first.legacyDepartureTime ??= first.depTime;
+    delete first.depTime;
   }
   function createAlt(day, from, to) {
     const id = uid('a');
@@ -5718,9 +5761,11 @@
     const from = stops.indexOf(stop);
     const reAlt = alt !== undefined && alt !== (stop.alt || null);
     if (VIEW || day !== activeDay() || from < 0 || (to === from && !reAlt) || to < 0 || to >= stops.length) return false;
+    const first = stops[0];
     const previous = new Map(stops.map((s, i) => [s, stops[i - 1]]));
     stops.splice(from, 1);
     stops.splice(to, 0, stop);
+    resetDemotedFirst(day, first);
     if (alt !== undefined) {
       if (alt && day.alts?.[alt]) stop.alt = alt; else delete stop.alt;
     } else {

@@ -717,6 +717,25 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   background: var(--surface); color: var(--text); font-size: 14px; caret-color: var(--accent);
 }
 .hm-wrap input.hm:focus { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent-soft); }
+.stop-start {
+  min-height: 36px; padding: 0 8px; border-radius: 8px;
+  color: var(--accent); background: var(--accent-soft); font-weight: 650;
+}
+.stop-start .hm-wrap {
+  gap: 1px; margin-left: 2px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px;
+  background: var(--surface);
+}
+.stop-start .hm-wrap:focus-within { border-color: var(--accent); }
+.stop-start .hm-wrap input.hm {
+  width: 2ch; height: 26px; padding: 0; border: 0; border-radius: 0; background: transparent;
+  font-weight: 650;
+}
+.stop-start .hm-wrap input.hm:focus { box-shadow: inset 0 -1px var(--accent); }
+.stop-start .hm-unit { margin: 0; color: var(--text); }
+@media (pointer: coarse) {
+  .stop-start { min-height: 44px; }
+  .stop-start .hm-wrap input.hm { height: 34px; font-size: 16px; }
+}
 
 /* ── search on the map (top left, like Google Maps) ── */
 .map-search {

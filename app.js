@@ -2608,7 +2608,9 @@
         dep = jstMs(day.date, s.depTime);
         if (arr != null) {
           while (dep < arr - 12 * 3600e3) dep += 86400e3;
-          stayMin = Math.max(0, Math.round((dep - arr) / MIN));
+          // Use the default stay if the old departure is already before arrival.
+          // Round up fractional minutes so a valid departure keeps its displayed minute.
+          stayMin = dep < arr ? 60 : Math.ceil((dep - arr) / MIN);
           if (migrateLegacy) {
             legacyStayMin = stayMin;
             dep = arr + stayMin * MIN;
@@ -3786,8 +3788,10 @@
     let convertedStay = false;
     sched.stops.forEach(({ legacyStayMin }, i) => {
       if (legacyStayMin == null) return;
-      day.stops[i].stayMin = legacyStayMin;
-      delete day.stops[i].depTime;
+      const stop = day.stops[i];
+      stop.legacyDepartureTime ??= stop.depTime;
+      stop.stayMin = legacyStayMin;
+      delete stop.depTime;
       convertedStay = true;
     });
     if (convertedStay) saveState();
@@ -4266,6 +4270,7 @@
       if (duration === total && normalizedHours === hours && !s.depTime) return;
       s.stayMin = duration;
       s.stayHours = normalizedHours;
+      if (s.depTime) s.legacyDepartureTime ??= s.depTime;
       delete s.depTime;
       saveState(); scheduleRender();
     }

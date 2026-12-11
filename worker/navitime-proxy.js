@@ -143,11 +143,12 @@ async function translate(request, env, origin) {
 }
 
 // ── 함께 편집: one Durable Object per live itinerary ──
-// It keeps the days (each its own storage key, 'd:<id>'), their order and a revision, plus the routes it was
-// shared with ('r:<key>'), and relays edits between everyone connected. Edits come whole days at a time:
+// It keeps the days (each its own storage key, 'd:<id>'), their order and a revision, plus shared routes
+// ('r:<key>'), and relays updates between everyone connected. Edits come whole days at a time:
 // two people editing different days both keep theirs; the same day at the same moment, the later wins.
 const LIVE_MAX_DAY = 120 * 1024, LIVE_MAX_DAYS = 60, LIVE_MAX_ROUTE = 120 * 1024, LIVE_MAX_ROUTES = 600;
 const isDay = (d) => d && typeof d.id === 'string' && d.id.length <= 40 && Array.isArray(d.stops);
+const liveRouteSize = (v) => new TextEncoder().encode(JSON.stringify(v)).byteLength;
 
 export class LiveRoom {
   constructor(ctx) { this.ctx = ctx; }
@@ -174,6 +175,24 @@ export class LiveRoom {
     await this.ctx.storage.put('meta', next);
     return next;
   }
+  async putRoutes(routes) {
+    if (!routes || typeof routes !== 'object' || Array.isArray(routes)) return {};
+    const entries = Object.entries(routes).slice(0, LIVE_MAX_ROUTES).filter(([k, v]) =>
+      /^(?:walk|drive|tw\d+)\|/.test(k) && k.length < 200 && v && typeof v === 'object' && liveRouteSize(v) < LIVE_MAX_ROUTE);
+    if (!entries.length) return {};
+    await this.ctx.storage.transaction(async (txn) => {
+      let keys = await txn.get('routeKeys');
+      if (!keys) keys = [...(await txn.list({ prefix: 'r:' })).keys()];
+      const next = new Map(entries.map(([k, v]) => [`r:${k}`, v]));
+      const order = [...keys.filter((k) => !next.has(k)), ...next.keys()];
+      const excess = Math.max(0, order.length - LIVE_MAX_ROUTES);
+      for (let i = 0; i < excess; i += 100) await txn.delete(order.slice(i, Math.min(i + 100, excess)));
+      const writes = [...next];
+      for (let i = 0; i < writes.length; i += 100) await txn.put(Object.fromEntries(writes.slice(i, i + 100)));
+      await txn.put('routeKeys', order.slice(excess));
+    });
+    return Object.fromEntries(entries);
+  }
   // how many are here now, to everyone (leaving: the socket that is closing)
   peers(leaving) {
     const sockets = this.ctx.getWebSockets().filter((ws) => ws !== leaving), out = JSON.stringify({ t: 'peers', n: sockets.length });
@@ -186,16 +205,18 @@ export class LiveRoom {
       const { days, routes } = await request.json();
       const order = days.filter(isDay).slice(0, LIVE_MAX_DAYS).map((d) => d.id);
       await this.putDays(days, order, null);
-      const rs = Object.entries(routes || {}).slice(0, LIVE_MAX_ROUTES)
-        .filter(([k, v]) => k.length < 200 && JSON.stringify(v).length < LIVE_MAX_ROUTE);
-      for (let i = 0; i < rs.length; i += 100) await this.ctx.storage.put(Object.fromEntries(rs.slice(i, i + 100).map(([k, v]) => [`r:${k}`, v])));
+      await this.putRoutes(routes);
       return new Response('ok');
     }
     if (request.headers.get('Upgrade') === 'websocket') {
       if (!(await this.ctx.storage.get('meta'))) return new Response('not found', { status: 404 });
       const [client, server] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(server);
-      server.send(JSON.stringify({ t: 'state', ...(await this.snapshot(false)) }));
+      const { routes, ...state } = await this.snapshot(true);
+      for (const [key, route] of Object.entries(routes)) {
+        server.send(JSON.stringify({ t: 'routes', routes: { [key]: route } }));
+      }
+      server.send(JSON.stringify({ t: 'state', ...state }));
       this.peers();
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -205,6 +226,13 @@ export class LiveRoom {
   async webSocketMessage(ws, message) {
     let m;
     try { m = JSON.parse(message); } catch { return; }
+    if (m.t === 'routes') {
+      const routes = await this.putRoutes(m.routes);
+      if (!Object.keys(routes).length) return;
+      const out = JSON.stringify({ t: 'routes', routes });
+      for (const other of this.ctx.getWebSockets()) if (other !== ws) try { other.send(out); } catch { /* closing */ }
+      return;
+    }
     if (m.t !== 'days' || !Array.isArray(m.days) || !Array.isArray(m.order)) return;
     const order = [...new Set(m.order.filter((id) => typeof id === 'string' && id.length <= 40))].slice(0, LIVE_MAX_DAYS);
     const days = m.days.filter((d) => isDay(d) && order.includes(d.id));

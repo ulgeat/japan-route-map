@@ -326,6 +326,11 @@
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
+    if (live) {
+      live.routes.set(key, route);
+      live.sentRoutes.delete(key);
+      liveChanged();
+    }
     // keep the latest few departures of one pair
     const pair = /^(tw8\|[^|]+\|[^|]+)\|/.exec(key)?.[1];
     if (pair) {
@@ -1402,6 +1407,7 @@
   // candidates locally. Subway-timetable entries are re-planned whole instead (see ensureRoutes).
   const busWork = new Set();
   function refreshBus(leg) {
+    if (live?.routes.has(leg.key)) return;
     const entry = cache[leg.key];
     if (!S.useBus || !entry?.options || entry.provider === 'odpt' || entry.provider === 'transitous' || leg.mode !== 'transit' || leg.depMs == null) return;
     if (entry.busChecked && Math.abs((entry.busDep ?? 0) - leg.depMs) < MIN) return;
@@ -1809,7 +1815,7 @@
 
   // Adds NAVITIME's candidates to a leg answered from the Toei timetable (one API call).
   async function addNavitime(leg) {
-    const entry = cache[leg.key];
+    const entry = cachedRoute(leg.key);
     if (!entry) return;
     if (!MOCK && !S.rapidKey && !naviViaRelay()) { alert('RapidAPI 키가 없습니다. 설정에서 넣어 주세요.'); render(); return; }
     try {
@@ -2550,7 +2556,7 @@
     const mode = ci >= 0 ? 'custom' : effectiveMode(a, b);
     const key = mode === 'custom' ? customKey(a, b) : cacheKey(mode, a, b, depMs);
     // a view link made before routes were kept per departure carries them under the bare pair
-    const entry = mode === 'custom' ? null : cache[key] || (VIEW ? cache[pairKey(mode, a, b)] : null) || null;
+    const entry = mode === 'custom' ? null : cachedRoute(key) || (VIEW ? cache[pairKey(mode, a, b)] : null) || null;
     // Transit entries hold several candidates; b.routePick remembers the one the user chose.
     let options = entry?.options || (entry ? [entry] : []);
     options.forEach(styleRoute);
@@ -2665,7 +2671,7 @@
       const dep = leg.depMs ?? jstMs(day.date || todayStr(), day.startTime || '09:00');
       const { a, b, mode, key } = leg;
       enqueue(() => (mode === 'transit' ? fetchTransit(a, b, dep) : fetchGoogleRoute(a, b, mode)))
-        .then((route) => cachePut(key, route))
+        .then((route) => { if (!live?.routes.has(key)) cachePut(key, route); })
         .catch((e) => { console.warn(e); failures.set(key, e.message || String(e)); })
         .finally(() => { inflight.delete(key); scheduleRender(); });
     }
@@ -7745,9 +7751,12 @@
 
   // Routes already fetched for the shared days, packed like the local cache, so the recipient doesn't
   // spend API calls on them.
-  function routesFor(days) {
+  function routesFor(days, include = () => true) {
     const out = {};
-    for (const d of days) for (const leg of computeSchedule(d).legs) if (cache[leg.key]) out[leg.key] = mapRoutes(cache[leg.key], packRoute);
+    for (const d of days) for (const leg of computeSchedule(d).legs) {
+      const route = cachedRoute(leg.key);
+      if (route && include(leg.key)) out[leg.key] = mapRoutes(route, packRoute);
+    }
     return out;
   }
   async function storeShare(days) {
@@ -7790,7 +7799,7 @@
         }
         delete b.routePick;
         delete b.routeTime;
-        const e = cache[leg.key];
+        const e = cachedRoute(leg.key);
         if (!e || !leg.route) return;
         const { times, ...shown } = leg.route; // the other departures stay home
         routes[leg.key] = mapRoutes(e.options ? { ...e, naviAdded: true, options: [shown] } : shown, packRoute);
@@ -8236,13 +8245,45 @@
   let live = null; // { id, me, ws, sent: Map(day id → json as last sent / received), order, timer, retry, peers }
   const liveBase = () => CFG.naviProxy.replace(/\/+$/, '');
   const dayJson = (d) => JSON.stringify(d);
+  function cachedRoute(key) { return live?.routes.get(key) || cache[key]; }
+  function acceptLiveRoutes(routes) {
+    let received = false;
+    for (const [key, packed] of Object.entries(routes || {})) {
+      // Older transit cache keys did not reliably identify a departure.
+      if (legacyTransit(key) || !packed || typeof packed !== 'object') continue;
+      const current = live.routes.get(key);
+      if (packed.savedAt && current?.savedAt === packed.savedAt) {
+        live.sentRoutes.add(key);
+        continue;
+      }
+      try {
+        const route = mapRoutes(packed, unpackRoute);
+        const options = route.options || [route];
+        if (!options.length || !options.every((o) => Array.isArray(o?.steps) && Array.isArray(o?.paths))) continue;
+        live.sentRoutes.add(key);
+        live.routes.set(key, route);
+        cache[key] = route;
+        received = true;
+      } catch { /* skip a damaged route */ }
+    }
+    if (received) store(LS_CACHE, packCache(cache));
+    return received;
+  }
   function liveChanged() {
     if (!live) return;
     clearTimeout(live.timer);
     live.timer = setTimeout(liveSend, 300);
   }
   function liveSend() {
-    if (!live || live.ws?.readyState !== WebSocket.OPEN) return;
+    if (!live?.ready || live.ws?.readyState !== WebSocket.OPEN) return;
+    const routes = routesFor(state.days, (key) => !live.sentRoutes.has(key));
+    for (const [key, route] of Object.entries(routes)) {
+      // Each packed route fits in one WebSocket message and one storage value.
+      const message = JSON.stringify({ t: 'routes', routes: { [key]: route } });
+      if (message.length > 120 * 1024) continue;
+      live.ws.send(message);
+      live.sentRoutes.add(key);
+    }
     const changed = state.days.filter((d) => live.sent.get(d.id) !== dayJson(d));
     const order = state.days.map((d) => d.id);
     if (!changed.length && order.join() === live.order) return;
@@ -8304,11 +8345,17 @@
     if (!live) return;
     const ws = new WebSocket(`${liveBase().replace(/^http/, 'ws')}/live/${live.id}/ws`);
     live.ws = ws;
+    live.ready = false;
+    live.sentRoutes.clear();
     ws.onopen = () => { live.retry = 0; liveStatus(); };
     ws.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
-      if (m.t === 'state' && Array.isArray(m.days)) { liveApply(m.days, m.days.map((d) => d.id)); liveSend(); liveStatus(); }
+      if (m.t === 'state' && Array.isArray(m.days)) {
+        live.ready = true;
+        liveApply(m.days, m.days.map((d) => d.id)); liveSend(); liveStatus();
+      }
+      else if (m.t === 'routes' && acceptLiveRoutes(m.routes) && live.ready) scheduleRender();
       else if (m.t === 'days' && m.from !== live.me && Array.isArray(m.days)) liveApply(m.days, m.order || []);
       else if (m.t === 'peers') { live.peers = m.n; liveStatus(); }
     };
@@ -8342,13 +8389,9 @@
     SHARED_WS = true;
     state = { version: 1, activeDayId: days.some((d) => d.id === kept?.activeDayId) ? kept.activeDayId : days[0].id, days };
     store(key, state);
-    for (const [rk, packed] of Object.entries(data?.routes || {})) {
-      if (legacyTransit(rk) || oldTransitGeometry(packed)) continue;
-      const ck = sharedKey(rk);
-      if (cache[ck]) continue;
-      try { cachePut(ck, mapRoutes(packed, unpackRoute)); } catch { /* skip a damaged entry */ }
-    }
-    live = { id: l[1], me: uid('c'), sent: new Map(days.map((d) => [d.id, dayJson(d)])), order: days.map((d) => d.id).join(), retry: 0, peers: 1 };
+    live = { id: l[1], me: uid('c'), sent: new Map(days.map((d) => [d.id, dayJson(d)])), order: days.map((d) => d.id).join(),
+      routes: new Map(), sentRoutes: new Set(), ready: false, retry: 0, peers: 1 };
+    acceptLiveRoutes(data?.routes);
     document.body.classList.add('shared-space', 'live-space');
     $('#wsBanner').hidden = false;
     $('#wsCopy').hidden = true; // (a live itinerary is everyone's already; copying it is for 복사본 links)

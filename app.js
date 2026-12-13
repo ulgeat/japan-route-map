@@ -2911,10 +2911,11 @@
     if (!manager || typeof OffscreenCanvas === 'undefined' || !window.Worker ||
         !manager._getAndCacheGlyphsPromise || !manager._charUsesLocalIdeographFontFamily ||
         !manager._createTinySDF || !manager._drawGlyph) return;
-    let worker;
+    const workers = [];
+    const count = Math.min(3, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 3)));
     try {
-      worker = new Worker(`worker/map-glyphs.mjs?v=${SELF_VERSION || 0}`, { type: 'module' });
-    } catch { return; }
+      for (let i = 0; i < count; i++) workers.push(new Worker(`worker/map-glyphs.mjs?v=${SELF_VERSION || 0}`, { type: 'module' }));
+    } catch { if (!workers.length) return; }
     const original = manager._getAndCacheGlyphsPromise;
     const batches = new Map(), fonts = new Map();
     let batchId = 0, closed = false;
@@ -2930,17 +2931,21 @@
       if (closed) return;
       closed = true;
       backgroundGlyphManagers.delete(manager);
+      koWorker?.postMessage({ collectLetters: true });
       manager._getAndCacheGlyphsPromise = original;
-      worker.terminate();
+      for (const worker of workers) worker.terminate();
       for (const id of batches.keys()) settle(id);
     };
-    worker.onmessage = ({ data }) => {
-      if (data.error) { stop(); return; }
-      settle(data.id, new Map(data.glyphs));
-    };
-    worker.onerror = stop;
+    for (const worker of workers) {
+      worker.onmessage = ({ data }) => {
+        if (data.error) { stop(); return; }
+        settle(data.id, new Map(data.glyphs));
+      };
+      worker.onerror = stop;
+    }
     map.once('remove', stop);
     backgroundGlyphManagers.add(manager);
+    koWorker?.postMessage({ collectLetters: false });
 
     function fontFor(stack) {
       if (fonts.has(stack)) return fonts.get(stack);
@@ -2961,7 +2966,7 @@
         const id = ++batchId, chunk = requests.slice(i, i + 48);
         const timer = setTimeout(stop, 6000);
         batches.set(id, { requests: chunk, timer });
-        try { worker.postMessage({ id, stack, options: font.options, codes: chunk.map(([code]) => code) }); }
+        try { workers[id % workers.length].postMessage({ id, stack, options: font.options, codes: chunk.map(([code]) => code) }); }
         catch { stop(); break; }
       }
       if (closed) for (const [, resolve] of requests) resolve(null);
@@ -3017,13 +3022,37 @@
     if (lettersQueue.length) idleCall(drawLetters); else lettersBusy = false;
   }
   const koWait = new Map();
+  const tileNames = new Map();
+  function visibleMapNames(map, sourceId) {
+    if (!tileNames.size || translatorOff) return;
+    const manager = map.style?.tileManagers?.[sourceId];
+    if (!manager?.getRenderableIds || !manager.getTileByID) return;
+    for (const id of manager.getRenderableIds()) {
+      const coord = manager.getTileByID(id)?.tileID.canonical;
+      if (!coord) continue;
+      const key = `${coord.z}/${coord.x}/${coord.y}`;
+      if (!tileNames.has(key)) continue;
+      queueMapNames(tileNames.get(key));
+      tileNames.delete(key);
+    }
+  }
   function koTiles(ml) {
     if (koWorker) return true;
     try {
       koWorker = new Worker(`ko-tiles.js?v=${SELF_VERSION || 0}`);
     } catch (e) { console.warn('Korean tile worker unavailable', e); return false; }
     koWorker.onmessage = ({ data }) => {
-      if (data.missing) { queueMapNames(data.missing); return; }
+      if (data.missing) {
+        if (translatorOff) return;
+        const key = /\/(\d+\/\d+\/\d+)\.pbf/.exec(data.url)?.[1];
+        if (!key || !mapView?.map?.style?.tileManagers) queueMapNames(data.missing);
+        else {
+          // A prefetched tile must not consume shared translation quota.
+          tileNames.set(key, data.missing);
+          if (tileNames.size > 256) tileNames.delete(tileNames.keys().next().value);
+        }
+        return;
+      }
       if (data.letters) { lettersAhead(data.letters); return; }
       if (data.refresh) {
         for (const u of data.refresh) { const m = /\/(\d+)\/(\d+)\/(\d+)\.pbf/.exec(u); if (m) koStale.set(`${m[1]}/${m[2]}/${m[3]}`, { z: +m[1], x: +m[2], y: +m[3] }); }
@@ -3110,7 +3139,7 @@
     }
     // The tiles' rank puts stations and bus stops first, so poi_r1 (rank 1–6) is nearly all transit
     // and sights / restaurants sit at rank 20+. Pick by kind instead: sights and parks from z14, food,
-    // shops and hotels from z15.5, everything else from z16.5 (rank still orders them within a kind).
+    // shops and hotels from z16, everything else from z17 (rank still orders them within a kind).
     // (Splitting the shops by the tile's rank, to make fewer of their letters at once, emptied the map:
     // rank is counted over the whole z14 tile, so a z16 view of 新宿 kept 3 of its 40 shop names. The
     // letters are drawn ahead while the page is idle instead: lettersAhead.)
@@ -3127,9 +3156,10 @@
       for (const l of style.layers) if (/^poi_r/.test(l.id)) hide(l);
       style.layers.splice(i, 0,
         mk('jrm-poi-major', 14, kinds(MAJOR)),
-        mk('jrm-poi-daily', 15.5, kinds(DAILY)),
-        mk('jrm-poi-other', 16.5, ['!', kinds([...MAJOR, ...DAILY, ...skip])]));
+        mk('jrm-poi-daily', 16, kinds(DAILY)),
+        mk('jrm-poi-other', 17, ['!', kinds([...MAJOR, ...DAILY, ...skip])]));
     }
+    style.layers = style.layers.filter((l) => l.layout?.visibility !== 'none');
     return style;
   }
 
@@ -3171,21 +3201,33 @@
   // ~430 KB instead of ~190 SVG files and 4.7 MB). Registered before the station source is made, so the
   // source is never laid out again. A mark missing from the sprite: fetched and drawn on its own.
   const SPRITE_H = 36, MARK_CSS_H = 13.8;
-  async function addOperatorLogos(map, ops) {
-    if (!map.hasImage('op-none')) map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
-    let sheet = null, index = {};
-    try {
-      const [json, blob] = await Promise.all([
+  function operatorSprite() {
+    return Promise.all([
         fetch(`icons/operators/sprite.json?v=${SELF_VERSION || 0}`).then((r) => r.json()),
         fetch(`icons/operators/sprite.png?v=${SELF_VERSION || 0}`).then((r) => r.blob()),
-      ]);
+    ]).catch((e) => { console.warn('operator sprite', e); return null; });
+  }
+  // Decode after WebGL initialization so the first canvas readback cannot
+  // block the map's network requests while the graphics process starts.
+  async function operatorSheet(sprite) {
+    let sheet = null, index = {};
+    const files = await sprite;
+    if (!files) return { sheet, index };
+    try {
+      const [json, blob] = files;
       const bmp = await createImageBitmap(blob);
       const c = document.createElement('canvas');
       c.width = bmp.width; c.height = bmp.height;
       sheet = c.getContext('2d', { willReadFrequently: true });
       sheet.drawImage(bmp, 0, 0);
+      bmp.close?.();
       index = json;
     } catch (e) { console.warn('operator sprite', e); }
+    return { sheet, index };
+  }
+  async function addOperatorLogos(map, ops, sprite) {
+    if (!map.hasImage('op-none')) map.addImage('op-none', { width: 1, height: 1, data: new Uint8Array(4) });
+    const { sheet, index } = await operatorSheet(sprite);
     await Promise.all(ops.map(async (op) => {
       const id = `op-${op.id}`;
       if (map.hasImage(id)) return;
@@ -3243,12 +3285,79 @@
     })();
     return stationTilesJob;
   }
+  function requestMapTiles(template, keys) {
+    if (!keys.length || !koWorker || !template?.startsWith('jrmko://')) return;
+    const urls = keys.slice(0, PREFETCH_MAX).map((k) => {
+      const [tz, tx, ty] = k.split('/');
+      return template.replace('{z}', tz).replace('{x}', tx).replace('{y}', ty).replace(/^jrmko:\/\//, 'https://');
+    });
+    koWorker.postMessage({ prefetch: urls });
+  }
+  // Estimate the same unrotated fit used by fit(), before WebGL starts. The
+  // actual camera remains MapLibre's decision. Only warm the central tiles.
+  function warmInitialTiles(ml, style, el, model) {
+    const template = Object.values(style.sources || {}).find((s) => s.type === 'vector')?.tiles?.[0];
+    if (!template?.startsWith('jrmko://') || !model || !el.clientWidth || !el.clientHeight) return;
+    const pts = itineraryFitPoints(model);
+    let w = Infinity, n = Infinity, e = -Infinity, s = -Infinity;
+    for (const [lat, lng] of pts.length ? pts : [[35.68, 139.76]]) {
+      const { x, y } = ml.MercatorCoordinate.fromLngLat([lng, lat]);
+      w = Math.min(w, x); e = Math.max(e, x);
+      n = Math.min(n, y); s = Math.max(s, y);
+    }
+    const phone = isPhone(), width = el.clientWidth, height = el.clientHeight;
+    const top = phone ? 130 : 56, bottom = phone ? sheetPad(el) : 56;
+    const scale = Math.min((width - (phone ? 60 : 112)) / (e - w), (height - top - bottom) / (s - n));
+    const zoom = !pts.length ? 12 : pts.length === 1 ? 15 : Math.min(16, Math.log2(scale / 512));
+    if (!(zoom >= 12)) return;
+    const z = Math.min(14, Math.floor(zoom)), units = 2 ** z, tile = 512 * 2 ** (zoom - z);
+    const cx = (w + e) * units / 2, cy = (n + s) * units / 2 + (pts.length > 1 ? (bottom - top) / (2 * tile) : 0);
+    const keys = [];
+    for (let x = Math.floor(cx - width / (2 * tile)); x <= cx + width / (2 * tile); x++) {
+      for (let y = Math.floor(cy - height / (2 * tile)); y <= cy + height / (2 * tile); y++) keys.push(`${z}/${x}/${y}`);
+    }
+    requestMapTiles(template, keys);
+  }
   // Tiles ahead of the map: after a move, the tiles a second move of the same length and direction would
   // bring in are fetched into the tile worker's cache (raw bytes only, at most PREFETCH_MAX a move), so
   // carrying on that way does not wait for the network. Not on small nudges, not below z12.
   const PREFETCH_MAX = 6;
-  function prefetchAhead(map, srcId) {
-    const template = map.getSource(srcId)?.tiles?.[0];
+  // MapLibre 5.24.1 keeps decoded vector tiles in a bounded LRU. Use the
+  // same load/unload path for nearby tiles. No speculative tile is ever
+  // attached to the visible set or counted towards the map's load event.
+  function prepareNeighbours(map, srcId) {
+    const manager = map.style?.tileManagers?.[srcId];
+    const source = map.getSource(srcId), cache = manager?._outOfViewCache;
+    if (!cache?.has || !cache.add || !manager.getIds || !manager.getTile || !manager.getTileByID || !source?.loadTile || !source.unloadTile) return null;
+    const pending = new Set();
+    let stopped = false;
+    map.once('remove', () => { stopped = true; });
+    return (keys) => {
+      if (stopped || !keys.length || map.isMoving() || !manager.getIds().length) return;
+      const zoom = Math.floor(map.getZoom());
+      const sample = manager.getIds().map((key) => manager.getTileByID(key))
+        .find((t) => t?.tileID.overscaledZ === zoom && !t.tileID.wrap);
+      if (!sample) return;
+      const active = (id) => manager.getTile(id) || cache.has(id);
+      for (const key of keys) {
+        if (pending.size >= PREFETCH_MAX) break;
+        const [z, x, y] = key.split('/').map(Number);
+        if (z !== sample.tileID.canonical.z || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) continue;
+        const id = new sample.tileID.constructor(zoom, 0, z, x, y);
+        if (active(id) || pending.has(id.key)) continue;
+        const tile = new sample.constructor(id, source.tileSize * id.overscaleFactor());
+        pending.add(id.key);
+        source.loadTile(tile).then(() => {
+          if (stopped || !tile.hasData() || active(id) || manager !== map.style?.tileManagers?.[srcId]) {
+            return source.unloadTile(tile);
+          }
+          tile.timeAdded = performance.now();
+          cache.add(id, tile, tile.getExpiryTimeout());
+        }, () => source.unloadTile(tile)).catch(() => {}).finally(() => pending.delete(id.key));
+      }
+    };
+  }
+  function prefetchAhead(map, srcId, template) {
     if (!template || !koWorker) return;
     const tileOf = (lng, lat, z) => {
       const n = 2 ** z, r = (lat * Math.PI) / 180;
@@ -3260,6 +3369,75 @@
       for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push(`${z}/${x}/${y}`);
       return out;
     };
+    const request = (keys) => requestMapTiles(template, keys);
+    // Start visible requests before MapLibre's first layout. The tile worker
+    // shares in-flight downloads with the renderer.
+    const visible = () => {
+      const b = map.getBounds(), z = Math.min(14, Math.floor(map.getZoom()));
+      return tilesIn({ w: b.getWest(), s: b.getSouth(), e: b.getEast(), n: b.getNorth() }, z);
+    };
+    if (map.getZoom() >= 12) request(visible());
+    const connection = navigator.connection;
+    if (connection?.saveData || /2g/.test(connection?.effectiveType)) return;
+    const prepare = prepareNeighbours(map, srcId);
+    // Rank the four edges by screen distance, including each tile along
+    // the edge. Do not fetch diagonal corners on a straight pan.
+    function nearby() {
+      const z = Math.min(14, Math.floor(map.getZoom()));
+      if (z < 12) return [];
+      const b = map.getBounds(), n = 2 ** z;
+      const nw = window.maplibregl.MercatorCoordinate.fromLngLat(b.getNorthWest());
+      const se = window.maplibregl.MercatorCoordinate.fromLngLat(b.getSouthEast());
+      const l = nw.x * n, r = se.x * n, t = nw.y * n, d = se.y * n;
+      const [x0,x1,y0,y1] = [l,r,t,d].map(Math.floor);
+      const edges = [
+        [l-x0, x0-1, null], [x1+1-r, x1+1, null],
+        [t-y0, null, y0-1], [y1+1-d, null, y1+1],
+      ];
+      const keys = [], extra = [];
+      for (const [gap, x, y] of edges.sort((a,b) => a[0]-b[0])) {
+        if (gap * 512 * 2 ** (map.getZoom()-z) > 800) break;
+        const edge = [];
+        for (let i = x ?? x0; i <= (x ?? x1); i++) for (let j = y ?? y0; j <= (y ?? y1); j++) {
+          edge.push([z, i, j].join('/'));
+        }
+        // Cover each direction before filling the rest of a long edge.
+        const distance = gap * 512 * 2 ** (map.getZoom() - z);
+        if (distance <= 200) keys.push(...edge);
+        else {
+          keys.push(edge.shift());
+          extra.push(...edge);
+        }
+      }
+      return keys.concat(extra).slice(0, Math.min(PREFETCH_MAX, Math.max(4, keys.length)));
+    }
+    const first = nearby();
+    request(first);
+    // Give visible requests a head start. The first pan can reuse geometry
+    // while the remaining labels are being placed.
+    if (first.length && prepare) {
+      const ready = (event) => {
+        if (event.sourceId !== srcId || !event.tile) return;
+        map.off('sourcedataloading', ready);
+        const timer = setTimeout(() => prepare(nearby()), 250);
+        map.once('remove', () => clearTimeout(timer));
+      };
+      map.on('sourcedataloading', ready);
+    }
+    let lastArea = '', panTimer;
+    const firstArea = Math.floor(map.getZoom()) + ':' + first.join(',');
+    map.once('remove', () => clearTimeout(panTimer));
+    map.on('idle', () => {
+      const near = nearby();
+      const area = Math.floor(map.getZoom()) + ':' + near.join(',');
+      if (lastArea === area) return;
+      lastArea = area;
+      // Do not start another batch between consecutive short drags.
+      if (!prepare) { request(near); return; }
+      clearTimeout(panTimer);
+      if (area === firstArea) { prepare(near); return; }
+      panTimer = setTimeout(() => { if (!map.isMoving()) prepare(near); }, 200);
+    });
     let prev = map.getCenter();
     map.on('moveend', () => {
       const cur = map.getCenter(), z = Math.min(14, Math.floor(map.getZoom()));
@@ -3271,21 +3449,33 @@
       const now = { w: b.getWest(), s: b.getSouth(), e: b.getEast(), n: b.getNorth() };
       const ahead = { w: now.w + dLng, s: now.s + dLat, e: now.e + dLng, n: now.n + dLat };
       const seen = new Set(tilesIn(now, z));
-      const want = tilesIn(ahead, z).filter((k) => !seen.has(k)).slice(0, PREFETCH_MAX);
-      if (!want.length) return;
-      const urls = want.map((k) => { const [tz, tx, ty] = k.split('/'); return template.replace('{z}', tz).replace('{x}', tx).replace('{y}', ty).replace(/^jrmko:\/\//, 'https://'); });
-      koWorker.postMessage({ prefetch: urls });
+      request(tilesIn(ahead, z).filter((k) => !seen.has(k)));
     });
   }
-  async function koStyle(ml) {
+  async function koStyle(library) {
     const style = googleLook(await (await fetch(OFM_STYLE)).json());
+    // Use the style's own versioned URLs, matching the renderer's CORS requests.
+    const preload = (href) => document.head.append(h('link', { rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href }));
+    if (typeof style.sprite === 'string') {
+      const base = style.sprite + (window.devicePixelRatio > 1 ? '@2x' : '');
+      preload(base + '.json');
+      preload(base + '.png');
+    }
+    if (typeof style.glyphs === 'string' && !navigator.connection?.saveData) {
+      for (const weight of ['Regular', 'Bold', 'Italic']) {
+        preload(style.glyphs.replace('{fontstack}', 'Noto Sans ' + weight).replace('{range}', '0-255'));
+      }
+      for (const range of ['8192-8447', '8448-8703', '9472-9727']) {
+        preload(style.glyphs.replace('{fontstack}', 'Noto Sans Regular').replace('{range}', range));
+      }
+    }
     for (const l of style.layers) {
       if (l.type === 'symbol' && l.layout?.['text-field'] && !/shield|one_way|housenumber/.test(l.id)) l.layout['text-field'] = KO_LABEL;
     }
-    if (!koTiles(ml)) return style;
     const [id, src] = Object.entries(style.sources).find(([, v]) => v.type === 'vector') || [];
     if (!src?.url) return style;
     const tj = await (await fetch(src.url)).json();
+    if (!koTiles(await library)) return style;
     style.sources[id] = {
       type: 'vector', tiles: tj.tiles.map((u) => u.replace(/^https?:\/\//, 'jrmko://')),
       minzoom: tj.minzoom ?? 0, maxzoom: tj.maxzoom ?? 14, attribution: tj.attribution || src.attribution,
@@ -3307,18 +3497,118 @@
     return { type: 'MultiPolygon', coordinates: polys };
   }
 
+  // Sample the whole track before tiling so spacing never restarts at tile edges.
+  function railArrows(map, paths, bounds = map.getBounds()) {
+    const features = [];
+    const result = { type: 'FeatureCollection', features };
+    if (map.getZoom() < 14) return result;
+    const scale = 512 * 2 ** map.getZoom();
+    const project = ([lat, lng]) => {
+      const p = window.maplibregl.MercatorCoordinate.fromLngLat([lng, lat]);
+      return { x: p.x * scale, y: p.y * scale };
+    };
+    const nw = project([bounds.getNorth(), bounds.getWest()]);
+    const se = project([bounds.getSouth(), bounds.getEast()]);
+    const spacing = 84, grid = new Map();
+    const cell = (x, y) => `${x},${y}`;
+    const tracks = paths.filter((p) => p.rail && p.style === 'solid' && p.coords.length > 1)
+      .map((path) => {
+        const points = path.coords.map(project);
+        let length = 0;
+        const segments = [];
+        for (let i = 1; i < points.length; i++) {
+          const a = points[i - 1], b = points[i];
+          const dx = b.x - a.x, dy = b.y - a.y, size = Math.hypot(dx, dy);
+          if (!size) continue;
+          const start = length;
+          length += size;
+          if (Math.max(a.x, b.x) < nw.x - spacing || Math.min(a.x, b.x) > se.x + spacing ||
+              Math.max(a.y, b.y) < nw.y - spacing || Math.min(a.y, b.y) > se.y + spacing) continue;
+          const seg = { a, start, size, ux: dx / size, uy: dy / size, path };
+          segments.push(seg);
+          // Index only the visible stretches, including the return trip.
+          const count = Math.ceil(size / spacing);
+          for (let j = 0; j <= count; j++) {
+            const x = a.x + dx * j / count, y = a.y + dy * j / count;
+            if (x < nw.x - spacing || x > se.x + spacing || y < nw.y - spacing || y > se.y + spacing) continue;
+            const key = cell(Math.floor(x / spacing), Math.floor(y / spacing));
+            if (!grid.has(key)) grid.set(key, new Set());
+            grid.get(key).add(seg);
+          }
+        }
+        return { segments, length };
+      });
+    // The longest traversal owns the positions on a shared stretch. A reverse
+    // traversal changes every other heading without adding a second row.
+    const drawn = new Set();
+    // Reversing a curve changes floating-point summation order. Keep ties stable.
+    for (const { segments, length } of tracks.sort((a, b) => Math.round(b.length) - Math.round(a.length))) {
+      const first = Math.min(spacing / 2, length / 2);
+      for (const seg of segments) {
+        const { a, start, size, ux, uy, path } = seg;
+        for (let i = Math.ceil((start - first) / spacing); first + i * spacing < start + size; i++) {
+          const distance = first + i * spacing;
+          if (distance < 6 || distance > length - 6) continue;
+          const x = a.x + ux * (distance - start), y = a.y + uy * (distance - start);
+          if (x < nw.x - 20 || x > se.x + 20 || y < nw.y - 20 || y > se.y + 20) continue;
+          const cx = Math.floor(x / spacing), cy = Math.floor(y / spacing);
+          let reverse = null, covered = false;
+          for (let col = cx - 1; col <= cx + 1; col++) for (let row = cy - 1; row <= cy + 1; row++) {
+            for (const other of grid.get(cell(col, row)) || []) {
+              if (other === seg) continue;
+              const dot = ux * other.ux + uy * other.uy;
+              if (Math.abs(dot) < 0.94) continue;
+              const dx = x - other.a.x, dy = y - other.a.y;
+              const along = Math.max(0, Math.min(other.size, dx * other.ux + dy * other.uy));
+              if (Math.hypot(dx - along * other.ux, dy - along * other.uy) > 4) continue;
+              if (drawn.has(other.path) || (other.path === path && other.start + along < distance - 8)) covered = true;
+              if (dot < 0) reverse = other.path;
+            }
+          }
+          if (covered) continue;
+          const backward = reverse && i % 2 === 1;
+          const pos = new window.maplibregl.MercatorCoordinate(x / scale, y / scale).toLngLat();
+          features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [pos.lng, pos.lat] },
+            properties: { angle: Math.atan2(uy, ux) * 180 / Math.PI + (backward ? 180 : 0),
+              ride: (backward ? reverse : path).ride || '', dark: inkFor(path.color) !== '#fff' } });
+        }
+      }
+      if (segments.length) drawn.add(segments[0].path);
+    }
+    return result;
+  }
+
+  // Fetch map assets alongside the shared itinerary. Only draw the resolved day.
+  let mapStartup;
+  function prepareMap() {
+    const library = loadMapLibre().then((ml) => {
+      // Share spare cores between vector tile layout and the glyph workers.
+      const cores = navigator.hardwareConcurrency || 2;
+      const count = Math.min(3, Math.floor(cores / 3));
+      if (count > ml.getWorkerCount()) ml.setWorkerCount(count);
+      ml.prewarm?.();
+      return ml;
+    });
+    const style = params.get('ko') === 'off' ? OFM_STYLE : koStyle(library).catch((e) => {
+      console.warn('Korean labels unavailable, plain OpenFreeMap', e);
+      return OFM_STYLE;
+    });
+    const ready = Promise.all([library, style]);
+    ready.catch(() => {}); // init handles failure even if the live link is still loading
+    return { ready, stations: loadStations(), tiles: library.then(loadStationTiles, () => null), sprite: operatorSprite() };
+  }
+
   class MapLibreView {
     constructor(el) { this.el = el; this.markers = []; this.fitKey = ''; this.model = null; }
     async init() {
-      const ml = await loadMapLibre();
+      const { ready, stations, tiles: stationTiles, sprite } = mapStartup || prepareMap();
+      mapStartup = null;
+      const [ml, style] = await ready;
       this.el.replaceChildren();
       this.el.classList.add('ml');
-      let style = OFM_STYLE;
-      if (params.get('ko') !== 'off') { // ?ko=off: OpenFreeMap as it comes, to compare
-        try { style = await koStyle(ml); } catch (e) { console.warn('Korean labels unavailable, plain OpenFreeMap', e); }
-      }
+      if (!params.has('noprefetch') && !navigator.connection?.saveData) warmInitialTiles(ml, style, this.el, this.model);
       this.map = new ml.Map({
-        container: this.el, style,
+        container: this.el, style, fadeDuration: 0,
         center: [139.76, 35.68], zoom: 12, attributionControl: { compact: true },
         // Keep the GPU canvas size stable while the map and mobile sheet animate together.
         pixelRatio: isPhone() ? Math.min(window.devicePixelRatio || 1, 2) : undefined,
@@ -3359,14 +3649,93 @@
       // (an empty stand-in, but not for the station detail map's badges: station-detail.js draws those)
       this.map.on('styleimagemissing', (e) => { if (!e.id.startsWith('jrm-sd-') && !this.map.hasImage(e.id)) this.map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
       await new Promise((resolve, reject) => {
-        this.map.once('load', resolve);
-        this.map.once('error', (e) => { if (!this.map.isStyleLoaded()) reject(e.error || new Error('style')); });
+        // Fit the itinerary before the first tile pass.
+        const fail = (e) => { if (!e.sourceId && !e.tile) reject(e.error || new Error('style')); };
+        this.map.on('error', fail);
+        this.map.once('style.load', () => { this.map.off('error', fail); resolve(); });
       });
       // Stations: OpenFreeMap's own transit layer looks for class "rail" but the tiles say "railway",
       // so stations never show. Draw them: a dot from z12, "아사쿠사역 (浅草)" from z13, exits from z17.
       const vec = Object.entries(this.map.getStyle().sources).find(([, v]) => v.type === 'vector')?.[0];
-      if (vec && !params.has('noprefetch')) prefetchAhead(this.map, vec);
-      const sd = await loadStations();
+      this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
+      const trackWidth = (normal, wide) => ['interpolate', ['linear'], ['zoom'],
+        10, normal * 0.6, 13.5, normal * 0.88, 14, ['case', ['==', ['get', 'rail'], true], wide, normal * 0.92],
+        15, ['case', ['==', ['get', 'rail'], true], wide, normal]];
+      // Route lines go over everything drawn as ground (roads, bridges, buildings, boundaries) and under
+      // every label: road numbers, place / shop / building names, station names and marks. The style puts
+      // its bridges, buildings and boundaries after its first labels, so the lines go in after the last
+      // ground layer, and the few labels that came before it are moved up above the lines.
+      const layers = this.map.getStyle().layers;
+      const lastGround = layers.reduce((k, l, i) => (l.type !== 'symbol' && !l.id.startsWith('jrm-') ? i : k), -1);
+      const under = layers.slice(lastGround + 1).find((l) => l.type === 'symbol')?.id;
+      const earlyLabels = layers.slice(0, lastGround).filter((l) => l.type === 'symbol').map((l) => l.id);
+      this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-width': trackWidth(9, 12) } }, under);
+      this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': trackWidth(5, 9) } }, under);
+      // Walks (and failed legs) as round dots set along the line at a fixed screen spacing. A dashed line
+      // ([0, 2], round caps) is laid out for the whole zoom level and stretched in between, so at z16.5 its
+      // dots were dashes. 3 px dots 6 px apart at z10, 5 px dots 10 px apart from z15, as the dashes were.
+      if (!this.map.hasImage('jrm-dot')) {
+        const c = document.createElement('canvas'); c.width = c.height = 24;
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(12, 12, 10, 0, Math.PI * 2); g.fill();
+        this.map.addImage('jrm-dot', g.getImageData(0, 0, 24, 24), { sdf: true, pixelRatio: 2 });
+      }
+      this.map.addLayer({ id: 'jrm-dots', type: 'symbol', source: 'jrm-paths', filter: ['!=', ['get', 'style'], 'solid'],
+        layout: { 'symbol-placement': 'line', 'symbol-spacing': lw(10), 'icon-image': 'jrm-dot',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 15, 0.5], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+          'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map' },
+        paint: { 'icon-color': ['get', 'color'], 'icon-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
+      // one ride picked on the route card (its line only, not the walks), drawn again on top: wider, with a
+      // soft glow of its colour (routeStyle sets the filter)
+      const none = ['==', ['get', 'ride'], '\u0000'];
+      this.map.addLayer({ id: 'jrm-hl-glow', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(22), 'line-blur': lw(8), 'line-opacity': 0.35 } }, under);
+      this.map.addLayer({ id: 'jrm-hl-casing', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(14) } }, under);
+      this.map.addLayer({ id: 'jrm-hl-solid', type: 'line', source: 'jrm-paths', filter: none,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(9) } }, under);
+      for (const [name, color] of [['jrm-direction', '#fff'], ['jrm-direction-dark', '#233044']]) {
+        if (this.map.hasImage(name)) continue;
+        const canvas = document.createElement('canvas');
+        canvas.width = 48;
+        canvas.height = 40;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(4, 4);
+        ctx.beginPath();
+        ctx.moveTo(2, 2);
+        ctx.lineTo(10, 5);
+        ctx.lineTo(2, 8);
+        ctx.lineTo(4, 5);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        this.map.addImage(name, ctx.getImageData(0, 0, 48, 40), { pixelRatio: 4 });
+      }
+      this.map.addSource('jrm-arrows', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      this.map.addLayer({ id: 'jrm-directions', type: 'symbol', source: 'jrm-arrows', minzoom: 14,
+        layout: { 'icon-rotate': ['get', 'angle'], 'icon-image': ['case', ['get', 'dark'], 'jrm-direction-dark', 'jrm-direction'],
+          'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map', 'icon-keep-upright': false,
+          'icon-allow-overlap': true, 'icon-ignore-placement': true } }, under);
+      this.map.on('moveend', () => this.updateArrows());
+      for (const id of earlyLabels) this.map.moveLayer(id, under); // labels above the lines (and buildings)
+      // a whole line shown from a station card or the search (showLine): over the route, under the labels
+      this.map.addSource('jrm-line', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      const isLine = ['==', ['geometry-type'], 'LineString'];
+      this.map.addLayer({ id: 'jrm-line-casing', type: 'line', source: 'jrm-line', filter: isLine,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(11) } }, under);
+      this.map.addLayer({ id: 'jrm-line', type: 'line', source: 'jrm-line', filter: isLine,
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(6.5) } }, under);
+      this.map.addLayer({ id: 'jrm-line-stops', type: 'circle', source: 'jrm-line', filter: ['==', ['geometry-type'], 'Point'],
+        paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 5], 'circle-color': '#ffffff',
+          'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 14, 2.5] } }, under);
+      if (this.model) this.draw(this.model);
+      if (this.lineModel) this.showLine(this.lineModel);
+      if (vec && koWorker) this.map.on('idle', () => visibleMapNames(this.map, vec));
+      if (vec && !params.has('noprefetch')) prefetchAhead(this.map, vec, style.sources?.[vec]?.tiles?.[0]);
+      const sd = await stations;
       // Every station from the map tiles, in Korean where the tile worker knows it; where the station data
       // (OpenStreetMap lines, operator logos) covers the area, that layer above it shows them instead.
       // The national data covers all of Japan, so this layer (and its costly 'within' test on every
@@ -3400,10 +3769,10 @@
         // From static vector tiles (data/station-tiles, tools/build-station-tiles.mjs: names, marks and
         // transfer flag worked out at build time, z12 tiles overzoomed), so the browser neither resolves
         // 9,219 stations' operators nor tiles them at start-up. Without the tiles: the same as GeoJSON.
-        const tiles = await loadStationTiles(ml);
+        const tiles = await stationTiles;
         let logoCount, src;
         if (tiles) {
-          await addOperatorLogos(this.map, tiles.ops); // every mark is on the map before the source is made
+          await addOperatorLogos(this.map, tiles.ops, sprite); // every mark is on the map before the source is made
           this.map.addSource('jrm-stations', { type: 'vector', tiles: [`jrmst://${tiles.base}{z}/{x}/{y}.pbf`], minzoom: tiles.zoom, maxzoom: tiles.zoom });
           logoCount = tiles.maxOps;
           src = { source: 'jrm-stations', 'source-layer': 'stations' };
@@ -3423,7 +3792,7 @@
           });
           const allOps = new Map();
           for (const shown of opsOf.values()) for (const op of shown) allOps.set(op.id, op);
-          await addOperatorLogos(this.map, [...allOps.values()]);
+          await addOperatorLogos(this.map, [...allOps.values()], sprite);
           // (points only: a smaller buffer, no simplifying)
           this.map.addSource('jrm-stations', { type: 'geojson', data: { type: 'FeatureCollection', features }, buffer: 64, tolerance: 0 });
           logoCount = Math.max(1, ...features.map((f) => f.properties.operatorCount));
@@ -3462,56 +3831,6 @@
           layout: { 'text-field': ['coalesce', ['get', 'name:jrm'], ['get', 'ref'], ['get', 'name']], 'text-font': ['Noto Sans Bold'], 'text-size': 10.5 },
           paint: { 'text-color': '#1c1d21', 'text-halo-color': '#ffd400', 'text-halo-width': 2.2 } });
       }
-      this.map.addSource('jrm-paths', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-      const lw = (base) => ['interpolate', ['linear'], ['zoom'], 10, base * 0.6, 15, base];
-      // Route lines go over everything drawn as ground (roads, bridges, buildings, boundaries) and under
-      // every label: road numbers, place / shop / building names, station names and marks. The style puts
-      // its bridges, buildings and boundaries after its first labels, so the lines go in after the last
-      // ground layer, and the few labels that came before it are moved up above the lines.
-      const layers = this.map.getStyle().layers;
-      const lastGround = layers.reduce((k, l, i) => (l.type !== 'symbol' && !l.id.startsWith('jrm-') ? i : k), -1);
-      const under = layers.slice(lastGround + 1).find((l) => l.type === 'symbol')?.id;
-      const earlyLabels = layers.slice(0, lastGround).filter((l) => l.type === 'symbol').map((l) => l.id);
-      this.map.addLayer({ id: 'jrm-casing', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.4, 15, 9, 16.4, 9, 17, 6.5] } }, under);
-      this.map.addLayer({ id: 'jrm-solid', type: 'line', source: 'jrm-paths', filter: ['==', ['get', 'style'], 'solid'],
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(5) } }, under);
-      // Walks (and failed legs) as round dots set along the line at a fixed screen spacing. A dashed line
-      // ([0, 2], round caps) is laid out for the whole zoom level and stretched in between, so at z16.5 its
-      // dots were dashes. 3 px dots 6 px apart at z10, 5 px dots 10 px apart from z15, as the dashes were.
-      if (!this.map.hasImage('jrm-dot')) {
-        const c = document.createElement('canvas'); c.width = c.height = 24;
-        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(12, 12, 10, 0, Math.PI * 2); g.fill();
-        this.map.addImage('jrm-dot', g.getImageData(0, 0, 24, 24), { sdf: true, pixelRatio: 2 });
-      }
-      this.map.addLayer({ id: 'jrm-dots', type: 'symbol', source: 'jrm-paths', filter: ['!=', ['get', 'style'], 'solid'],
-        layout: { 'symbol-placement': 'line', 'symbol-spacing': lw(10), 'icon-image': 'jrm-dot',
-          'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 15, 0.5], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
-          'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map' },
-        paint: { 'icon-color': ['get', 'color'], 'icon-opacity': ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1] } }, under);
-      // one ride picked on the route card (its line only, not the walks), drawn again on top: wider, with a
-      // soft glow of its colour (routeStyle sets the filter)
-      const none = ['==', ['get', 'ride'], '\u0000'];
-      this.map.addLayer({ id: 'jrm-hl-glow', type: 'line', source: 'jrm-paths', filter: none,
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(22), 'line-blur': lw(8), 'line-opacity': 0.35 } }, under);
-      this.map.addLayer({ id: 'jrm-hl-casing', type: 'line', source: 'jrm-paths', filter: none,
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(14) } }, under);
-      this.map.addLayer({ id: 'jrm-hl-solid', type: 'line', source: 'jrm-paths', filter: none,
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(9) } }, under);
-      for (const id of earlyLabels) this.map.moveLayer(id, under); // labels above the lines (and buildings)
-      // a whole line shown from a station card or the search (showLine): over the route, under the labels
-      this.map.addSource('jrm-line', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-      const isLine = ['==', ['geometry-type'], 'LineString'];
-      this.map.addLayer({ id: 'jrm-line-casing', type: 'line', source: 'jrm-line', filter: isLine,
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': lw(11) } }, under);
-      this.map.addLayer({ id: 'jrm-line', type: 'line', source: 'jrm-line', filter: isLine,
-        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': lw(6.5) } }, under);
-      this.map.addLayer({ id: 'jrm-line-stops', type: 'circle', source: 'jrm-line', filter: ['==', ['geometry-type'], 'Point'],
-        paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 14, 5], 'circle-color': '#ffffff',
-          'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 14, 2.5] } }, under);
-      if (this.model) this.draw(this.model);
-      if (this.lineModel) this.showLine(this.lineModel);
       // PROTO: the station detail map (station-detail.js; the OSM fork's data, drawn anew): platforms,
       // tracks, passages, exits and lifts at station zoom. Shapes under the route lines, labels
       // above them (the station names, added later, above those). ?detail=0 leaves it out (for comparing).
@@ -3543,6 +3862,26 @@
         } catch (e) { console.warn('station detail map', e); }
       }
     }
+    updateArrows() {
+      const map = this.map, paths = this.model?.paths, zoom = map.getZoom();
+      const prev = this.arrowCache;
+      if (zoom < 14 || !paths?.length) {
+        if (prev?.count) map.getSource('jrm-arrows')?.setData({ type: 'FeatureCollection', features: [] });
+        this.arrowCache = null;
+        return;
+      }
+      // Positions depend on zoom and geometry, not on the center. Keep a spare
+      // viewport on each side so a pan normally needs no GeoJSON worker update.
+      const view = map.getBounds();
+      if (prev?.paths === paths && prev.zoom === zoom &&
+          prev.bounds.contains(view.getSouthWest()) && prev.bounds.contains(view.getNorthEast())) return;
+      const dx = view.getEast() - view.getWest(), dy = view.getNorth() - view.getSouth();
+      const bounds = new window.maplibregl.LngLatBounds(
+        [view.getWest() - dx, view.getSouth() - dy], [view.getEast() + dx, view.getNorth() + dy]);
+      const data = railArrows(map, paths, bounds);
+      this.arrowCache = { paths, zoom, bounds, count: data.features.length };
+      if (prev?.count || data.features.length) map.getSource('jrm-arrows')?.setData(data);
+    }
     // the ride picked on the route card drawn bold on top (the rest as it is); the route faint while a line is shown
     routeStyle() {
       if (!this.map?.getLayer('jrm-hl-solid')) return;
@@ -3552,6 +3891,8 @@
       for (const id of ['jrm-casing', 'jrm-solid', 'jrm-hl-casing', 'jrm-hl-solid']) this.map.setPaintProperty(id, 'line-opacity', faint ?? 1);
       this.map.setPaintProperty('jrm-hl-glow', 'line-opacity', faint != null ? 0 : 0.35);
       this.map.setPaintProperty('jrm-dots', 'icon-opacity', faint ?? ['case', ['==', ['get', 'style'], 'faint'], 0.6, 1]);
+      this.map.setPaintProperty('jrm-directions', 'icon-opacity', this.lineModel ? 0
+        : this.model?.highlight ? ['case', ride, 1, 0.24] : 1);
     }
     // { lines: [[[lat, lng]…]…], stops: [[lat, lng]…], color } or null: draw it and fit the map to it
     showLine(model) {
@@ -3588,7 +3929,7 @@
       if (!this.map?.getSource('jrm-paths')) return;
       this.clear();
       this.map.getSource('jrm-paths').setData({ type: 'FeatureCollection', features: model.paths.filter((p) => p.coords.length > 1).map((p) => ({
-        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', ride: p.ride || '' },
+        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', ride: p.ride || '', rail: !!p.rail && p.style === 'solid' },
         geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
       })) });
       this.routeStyle();
@@ -3612,6 +3953,7 @@
         if (pts.length) this.fit(pts, true);
       }
       this.hlFit = model.highlight || null;
+      this.updateArrows();
     }
     fit(pts, animate = false) {
       if (!pts.length) return;
@@ -3757,6 +4099,8 @@
       render();
       await v.init();
       showMapNote('');
+      showPlaceOnMap();
+      return;
     } catch (e) {
       console.warn('OpenFreeMap failed', e);
       try { mapView?.destroy(); } catch { /* ignore */ }
@@ -5476,7 +5820,10 @@
   }
 
   function transitWalkConnections(route, from, to) {
-    if (route.provider !== 'transitous' && route.provider !== 'odpt') return route.paths;
+    if (route.provider !== 'transitous' && route.provider !== 'odpt') {
+      if (route.provider !== 'navitime') return route.paths;
+      return route.paths.map((path, i) => transitRailPath(route, i) ? { ...path, rail: true } : path);
+    }
     const parts = [];
     const separate = (a, b) => a && b && (Math.abs(a[0] - b[0]) > 0.00002 || Math.abs(a[1] - b[1]) > 0.00002);
     const connector = (a, b) => {
@@ -5493,7 +5840,7 @@
         const rail = transitRailPath(route, i);
         if (rail && i === 0) connector([from.lat, from.lng], rail.coords[0]);
         if (rail && previous && !rail.staySeated) connector(previous.coords.at(-1), rail.coords[0]);
-        parts.push(path);
+        parts.push(rail ? { ...path, rail: true } : path);
         if (rail && i === route.paths.length - 1) connector(rail.coords.at(-1), [to.lat, to.lng]);
       }
     });
@@ -7871,7 +8218,7 @@
     const lines = model.paths.filter((p) => p.coords.length > 1);
     if (style.sources['jrm-paths']) {
       style.sources['jrm-paths'].data = { type: 'FeatureCollection', features: lines.map((p) => ({
-        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', ride: p.ride || '' },
+        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', ride: p.ride || '', rail: !!p.rail && p.style === 'solid' },
         geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
       })) };
     }
@@ -7893,6 +8240,7 @@
       const pts = [...model.stops.map((s) => [s.lng, s.lat]), ...lines.flatMap((p) => p.coords.map(([lat, lng]) => [lng, lat]))];
       const b = pts.reduce((acc, p) => acc.extend(p), new window.maplibregl.LngLatBounds(pts[0], pts[0]));
       map.fitBounds(b, { padding: 36, maxZoom: 15.5, duration: 0 });
+      map.getSource('jrm-arrows')?.setData(railArrows(map, lines));
       await settle('idle', 15000);
       const shot = document.createElement('canvas');
       shot.width = map.getCanvas().width;
@@ -8476,6 +8824,7 @@
   }
 
   async function init() {
+    if (!MOCK) mapStartup = prepareMap();
     blockPageZoom();
     $('#verBadge').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
     $('#verBadgeM').textContent = SELF_VERSION ? `v${SELF_VERSION}` : '';
@@ -8508,12 +8857,13 @@
       if (!(await openLiveSpace())) await openSharedSpace();
     }
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
-    mapView = new SvgMapView($('#map'));
     // The map is always OpenFreeMap (no key, no daily limit). The Google key is for place search,
     // place details and walking routes only; GoogleMapView / startGoogleMap are kept but unused.
-    if (MOCK) showMapNote('목업 모드 · 간이 미리보기 지도입니다.');
-    else startFallbackMap('지도를 불러오지 못했습니다. 아래는 간이 미리보기입니다. 경로·시간은 그대로 맞습니다.');
-    render();
+    if (MOCK) {
+      mapView = new SvgMapView($('#map'));
+      render();
+      showMapNote('목업 모드 · 간이 미리보기 지도입니다.');
+    } else startFallbackMap('지도를 불러오지 못했습니다. 아래는 간이 미리보기입니다. 경로·시간은 그대로 맞습니다.');
   }
 
   init();

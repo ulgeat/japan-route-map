@@ -143,7 +143,7 @@ function koFor(name, ko, hira, latin) {
   if (latin && !/[ァ-ヺー]{2,}/.test(name)) { const l = latinKo(latin); if (l) return /駅$/.test(name) && !/역$/.test(l) ? `${l}역` : l; }
   return null;
 }
-// names no rule could read, reported once each to the page (layer:class gives the kind)
+// Deduplicate per tile. The page only requests translations for visible tiles.
 const reported = new Set();
 let missing = [];
 // and those of each tile (url → Set, recent tiles): when the page sends names for some, only the tiles
@@ -261,6 +261,7 @@ function rewriteLayer(buf, from, to) {
 // tables, without decoding a feature; each letter sent once.
 const LETTER_LAYERS = /^(poi|place|transportation_name|water_name|aerodrome_label)$/;
 const lettersSent = new Set();
+let collectLetters = true;
 let letters = '';
 function lettersOf(buf, from, to) {
   for (const f of fields(buf, from, to)) {
@@ -277,7 +278,7 @@ function rewriteTile(u8, z) {
   const w = new Writer();
   for (const f of fields(u8)) {
     const ln = f.field === 3 ? layerNameOf(u8, f.dataStart, f.dataEnd) : '';
-    if (z >= 14 && LETTER_LAYERS.test(ln)) lettersOf(u8, f.dataStart, f.dataEnd);
+    if (collectLetters && z >= 14 && LETTER_LAYERS.test(ln)) lettersOf(u8, f.dataStart, f.dataEnd);
     if (f.field === 3 && KO_LAYERS.test(ln)) {
       const layer = rewriteLayer(u8, f.dataStart, f.dataEnd);
       if (layer) { w.lenField(3, layer); continue; }
@@ -306,6 +307,7 @@ function fetchRaw(url) {
 }
 
 self.onmessage = async (e) => {
+  if (typeof e.data.collectLetters === 'boolean') { collectLetters = e.data.collectLetters; return; }
   const { id, url, names, prefetch } = e.data;
   if (names) {
     const fresh = Object.keys(names).filter((k) => learned[k] !== names[k]);
@@ -333,7 +335,7 @@ self.onmessage = async (e) => {
     }
     const copy = out.slice(); // the cached bytes stay; a copy is handed over
     self.postMessage({ id, data: copy.buffer }, [copy.buffer]);
-    if (missing.length) { self.postMessage({ missing }); missing = []; }
+    if (missing.length) { self.postMessage({ missing, url }); missing = []; reported.clear(); }
     if (letters) { self.postMessage({ letters }); letters = ''; }
   } catch (err) {
     self.postMessage({ id, error: String(err.message || err) });

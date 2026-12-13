@@ -245,8 +245,8 @@
 
     // ── shapes (under the route lines) ──
     // the station's floor area: a faint wash of its colour
-    // (on, unseen, from z15: the map then reads the detail tiles while zooming in, and they are ready at z16.4)
-    add({ id: 'jrm-sd-area', type: 'fill', minzoom: 15, showFrom: 16.4, filter: ['all', kind('area'), AREA], fade: { 'fill-opacity': 0.12 },
+    // The client prefetches near stations from z15.5. Skip invisible tile layout until the layer is shown.
+    add({ id: 'jrm-sd-area', type: 'fill', minzoom: 16.4, filter: ['all', kind('area'), AREA], fade: { 'fill-opacity': 0.12 },
       paint: { 'fill-color': LC } });
     // tracks: the line in its colour
     const trackColor = ['case', ['==', ['coalesce', ['get', 'color'], DEFAULT_COLOR], DEFAULT_COLOR], '#9aa4ae', ['get', 'color']];

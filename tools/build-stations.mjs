@@ -77,6 +77,11 @@ for (const r of src.elements) {
   const L = lines[li];
   if (!L.ref && ref) L.ref = ref;
   if (!L.c && t.colour) L.c = t.colour;
+  // Nankai and JR use separate marks on their shared airport approach.
+  if (base === '南海空港線' && /南海/.test(op)) {
+    L.ref = 'NK';
+    L.c = '#534AA8';
+  }
   const set = stopsOfLine.get(li) || new Set();
   for (const m of r.members || []) if (m.type === 'node' && /^(stop|stop_entry_only|stop_exit_only|platform|)$/.test(m.role)) set.add(m.ref);
   stopsOfLine.set(li, set);

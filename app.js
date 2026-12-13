@@ -3160,6 +3160,14 @@
         mk('jrm-poi-other', 17, ['!', kinds([...MAJOR, ...DAILY, ...skip])]));
     }
     style.layers = style.layers.filter((l) => l.layout?.visibility !== 'none');
+    // Liberty puts flat buildings above viaducts. Keep tunnels underneath
+    // buildings, but draw surface streets and elevated roads over them.
+    const building = style.layers.findIndex((l) => l.id === 'building');
+    const road = style.layers.findIndex((l) => /^(road|bridge)_/.test(l.id) && l.type !== 'symbol');
+    if (road >= 0 && building > road) {
+      const [layer] = style.layers.splice(building, 1);
+      style.layers.splice(road, 0, layer);
+    }
     return style;
   }
 
@@ -4747,6 +4755,8 @@
     [/都電荒川線|東京さくらトラム/, 'SA'], [/日暮里・舎人ライナー/, 'NT'],
   ];
   function lineSymbol(s) {
+    // Older saved rides may carry the S of the JR service on the shared tracks.
+    if (/南海/.test(s.company || '') && /空港線/.test(s.line || '')) return 'NK';
     const fromData = s.fromNo?.s || s.toNo?.s || s.sym;
     if (fromData) return fromData;
     const name = String(s.line || '').normalize('NFKC');

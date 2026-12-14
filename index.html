@@ -13,7 +13,7 @@
   <link rel="preload" as="fetch" href="https://tiles.openfreemap.org/planet" crossorigin>
   <link rel="preload" as="script" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js">
   <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=292">
+  <link rel="stylesheet" href="style.css?v=297">
   <script src="config.js?v=181" defer></script>
   <script src="names.js?v=240" defer></script>
   <script src="odpt.js?v=181" defer></script>
@@ -29,7 +29,7 @@
   <script src="save-status.js?v=324" defer></script>
   <script src="live-sync.js?v=323" defer></script>
   <script src="edit-history.js?v=326" defer></script>
-  <script src="app.js?v=328" defer></script>
+  <script src="app.js?v=332" defer></script>
 </head>
 <body>
   <div id="saveStatus" role="status" hidden>
@@ -61,10 +61,6 @@
 
   <main class="layout">
     <section class="panel" id="panel" aria-label="일정">
-      <div class="sheet-tools edit-steps" role="group" aria-label="편집 기록">
-        <button type="button" class="edit-step" data-edit="undo" aria-label="실행 취소" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
-        <button type="button" class="edit-step" data-edit="redo" aria-label="다시 실행" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
-      </div>
       <div class="sheet-handle" id="sheetHandle" role="button" tabindex="0" aria-label="일정 시트 올리기/내리기"><span></span></div>
       <div class="tabs-row">
         <nav class="tabs" id="tabs" aria-label="날짜" role="tablist"></nav>

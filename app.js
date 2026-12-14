@@ -5912,7 +5912,14 @@
     const list = $('#itinerary'), panel = $('#panel'), sheetHandle = $('#sheetHandle');
     const holdMs = 500, touchSlop = 9, springMs = 650;
 
+    // (whether it is over its own place is set once per frame, after all of it: toggling the class off and
+    // on within the frame restarted its transition every move, and the slot flickered)
     function updateDrag(drag, scroll = true) {
+      drag.home = false;
+      try { place(drag, scroll); } finally { drag.row?.classList.toggle('home', drag.home); }
+    }
+
+    function place(drag, scroll) {
       const bounds = panel.getBoundingClientRect();
       const top = bounds.top + (isPhone() ? sheetHandle.offsetHeight : 0);
       const { x, y } = drag;
@@ -5925,6 +5932,16 @@
       if (drag.touch && !drag.moved) return;
       // (over a tab no place opens: a gap would slide the tab away from under the pointer)
       if (spring(drag)) {
+        for (const z of drag.zones) z.classList.remove('drop-on');
+        setGap(drag, null);
+        return;
+      }
+
+      // over the delete zone (a computer: anywhere on the map) a stop drops nowhere in the list
+      const inZone = drag.zone ? zoneHit(drag, bounds) : !drag.adding && overMap(drag);
+      drag.preview.classList.toggle('trash', inZone && !drag.adding);
+      drag.trash = inZone && !drag.adding;
+      if (drag.trash) {
         for (const z of drag.zones) z.classList.remove('drop-on');
         setGap(drag, null);
         return;
@@ -5978,6 +5995,8 @@
       // a new place opens: the cards from there slide down and the line sits in the gap
       const moves = drag.from < 0 || drag.to !== drag.from || drag.alt !== (drag.stop.alt || null);
       setGap(drag, moves && !point.zone ? point.gap || null : null);
+      // over its own place: the slot shows the card faintly, in its tag colour — let go, it stays
+      drag.home = !moves && !point.zone;
       if (moves && !point.zone) {
         const visibleY = Math.max(top + 2, Math.min(point.y, bounds.bottom - 3));
         drag.line.style.transform = `translateY(calc(${visibleY}px - 50%))`;
@@ -5985,6 +6004,24 @@
         drag.line.hidden = false;
       }
       if (panel.scrollTop !== before) queueDrag(drag);
+    }
+
+    // Phone: a small label; what counts is all the room above the sheet (whatever the keyboard closing left).
+    // Entering it turns the label red and buzzes.
+    function zoneHit(drag, bounds) {
+      const z = drag.zone;
+      z.style.top = `${Math.max(8, bounds.top / 2 - z.offsetHeight / 2)}px`;
+      const hit = drag.y < bounds.top;
+      if (hit && !z.classList.contains('on') && drag.touch) navigator.vibrate?.(12);
+      z.classList.toggle('on', hit);
+      return hit;
+    }
+    // Computer: a stop let go anywhere over the map is deleted (the map takes a faint red tint)
+    function overMap(drag) {
+      const m = $('.mapwrap').getBoundingClientRect();
+      const hit = drag.x >= m.left && drag.x <= m.right && drag.y >= m.top && drag.y <= m.bottom;
+      document.body.classList.toggle('drop-over-map', hit);
+      return hit;
     }
 
     function setGap(drag, gap) {
@@ -6075,19 +6112,20 @@
       }
       stopDrag = null;
       cancelAnimationFrame(drag.frame);
-      drag.row?.classList.remove('stop-dragging');
+      drag.row?.classList.remove('stop-dragging', 'home');
       drag.springTab?.classList.remove('springing');
-      document.body.classList.remove('stop-drag-active', 'place-drag-active');
+      document.body.classList.remove('stop-drag-active', 'place-drag-active', 'drop-zone-active', 'drop-over-map');
       drag.preview?.remove();
       drag.line?.remove();
-      if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
+      drag.zone?.remove();
       const folded = list.classList.contains('reordering');
       list.classList.remove('reordering');
       drag.zones?.forEach((z) => z.classList.remove('drop-on'));
       drag.gap?.classList.remove('gap-before');
       const dropped = drop && drag.preview && drag.to != null;
       let moved = false;
-      if (dropped && drag.adding) moved = addDropped(drag);
+      if (drop && drag.preview && drag.trash) moved = removeDragged(drag);
+      else if (dropped && drag.adding) moved = addDropped(drag);
       else if (dropped && drag.from < 0) moved = insertStop(drag.day, drag.stop, drag.to, drag.alt); // (lifted out of an option)
       else if (dropped) moved = moveStop(drag.day, drag.stop, drag.to, drag.alt);
       if (!moved && drag.snapshot) {
@@ -6095,11 +6133,33 @@
         drag.needsRender = true;
       }
       // unfolded: back where the list was, or (moved) to the stop in its new place
-      if (folded && !moved) panel.scrollTop = drag.scroll0;
-      if (folded && moved && drag.stop) {
+      if (folded && (!moved || drag.trash)) panel.scrollTop = drag.scroll0;
+      if (folded && moved && drag.stop && !drag.trash) {
         requestAnimationFrame(() => revealInPanel(list.querySelector(`[data-stop-id="${CSS.escape(drag.stop.id)}"]`), true));
       }
       if (!moved && drag.needsRender) render();
+      // put back where it was: the card settles in with a short pulse
+      if (dropped && !moved && drag.from >= 0 && !drag.adding) {
+        requestAnimationFrame(() => {
+          const card = list.querySelector(`[data-stop-id="${CSS.escape(drag.stop.id)}"] .card.stop`);
+          const tag = tagOf(drag.stop);
+          if (tag) card?.style.setProperty('--settle', tag.color);
+          card?.classList.add('settle');
+          card?.addEventListener('animationend', () => card.classList.remove('settle'), { once: true });
+        });
+      }
+    }
+
+    // dropped on the delete zone (it may already be out of the list: lifted out of an option)
+    function removeDragged(drag) {
+      const { day, stop } = drag, i = day.stops.indexOf(stop);
+      if (i >= 0) {
+        day.stops.splice(i, 1);
+        const next = day.stops[i];
+        if (next) { delete next.routePick; delete next.routeTime; }
+      }
+      saveState(); render();
+      return true;
     }
 
     // the dropped place goes in as soon as its details are in (a suggestion has no coordinates until then)
@@ -6146,6 +6206,14 @@
         drag.loading.then((place) => { drag.place = place; }, () => {});
         document.body.classList.add('place-drag-active');
         if (drag.touch) navigator.vibrate?.(8);
+        if (isPhone()) document.activeElement?.blur?.(); // (the keyboard goes down: more list to drop on)
+      }
+      // phone, above the sheet: where to let go — a new place is not added, a stop is deleted
+      if (isPhone()) {
+        const del = !drag.adding;
+        drag.zone = h('div', { class: `drop-zone${del ? ' trash' : ''}`, 'aria-hidden': 'true' }, icon(del ? 'trash' : 'x'), del ? '여기에 놓아 삭제' : '여기에 놓아 취소');
+        document.body.append(drag.zone);
+        document.body.classList.add('drop-zone-active');
       }
       const card = (drag.row ? $('.card.stop', drag.row) : list.querySelector('.card.stop') || list).getBoundingClientRect();
       drag.previewWidth = drag.touch ? Math.min(card.width * .78, 230) : drag.adding ? Math.min(card.width || 300, 300) : card.width;
@@ -6164,6 +6232,7 @@
           tag && h('span', { class: 'sdp-tag', style: `--tag:${tag.color}` }, tagIcon(tag))));
       drag.line = h('div', { class: 'stop-drop-line', style: `left:${card.left}px;--w:${card.width}px${tag ? `;--line:${tag.color}` : ''}`, 'aria-hidden': 'true', hidden: true });
       drag.row?.classList.add('stop-dragging');
+      if (tag) drag.row?.style.setProperty('--home', tag.color);
       document.body.classList.add('stop-drag-active');
       document.body.append(drag.preview, drag.line);
       // Fold the list to the stops alone, and scroll so the grabbed card's slot stays under the pointer.
@@ -6176,26 +6245,46 @@
       measure(drag);
     }
 
+    // A mouse drag is followed on the window (not by pointer capture, which may not hold): out over the
+    // map to the delete zone and back. It starts after 6px; the click it ends with is swallowed.
+    function follow(drag) {
+      const move = (ev) => {
+        if (ev.pointerId !== drag.pointerId) return;
+        drag.x = ev.clientX;
+        drag.y = ev.clientY;
+        if (!drag.preview) {
+          if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
+          activate(drag);
+        }
+        queueDrag(drag);
+      };
+      const up = (ev) => {
+        if (ev.pointerId !== drag.pointerId) return;
+        if (drag.preview) {
+          const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
+          window.addEventListener('click', swallow, { capture: true, once: true });
+          setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+        }
+        finish(ev, true);
+      };
+      const cancel = (ev) => finish(ev);
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', cancel);
+      drag.detach = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', cancel);
+      };
+    }
+
     list.addEventListener('pointerdown', (e) => {
       if ((e.pointerType === 'touch' && isPhone()) || !e.isPrimary || e.button !== 0) return;
-      if (!begin(e.target, e.pointerId, e.clientX, e.clientY, false)) return;
-      list.setPointerCapture(e.pointerId);
+      const drag = begin(e.target, e.pointerId, e.clientX, e.clientY, false);
+      if (!drag) return;
       e.preventDefault();
+      follow(drag);
     });
-    list.addEventListener('pointermove', (e) => {
-      const drag = stopDrag;
-      if (!drag || drag.touch || drag.adding || e.pointerId !== drag.pointerId) return;
-      drag.x = e.clientX;
-      drag.y = e.clientY;
-      if (!drag.preview) {
-        if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
-        activate(drag);
-      }
-      queueDrag(drag);
-    });
-    list.addEventListener('pointerup', (e) => { if (!stopDrag?.touch && !stopDrag?.adding) finish(e, true); });
-    list.addEventListener('pointercancel', (e) => { if (!stopDrag?.touch && !stopDrag?.adding) finish(e); });
-    list.addEventListener('lostpointercapture', (e) => { if (!stopDrag?.touch && !stopDrag?.adding) finish(e); });
     list.addEventListener('touchstart', (e) => {
       if (!isPhone() || e.touches.length !== 1) return;
       const t = e.touches[0], drag = begin(e.target, t.identifier, t.clientX, t.clientY, true);
@@ -6238,7 +6327,7 @@
     window.addEventListener('resize', () => {
       const drag = stopDrag;
       if (drag?.adding && innerWidth === drag.width0) {
-        if (drag.preview) { measure(drag); queueDrag(drag); }
+        if (drag.preview) requestAnimationFrame(() => { if (stopDrag === drag) { measure(drag); queueDrag(drag); } });
         return;
       }
       finish();
@@ -6257,36 +6346,7 @@
       el.addEventListener('pointerdown', (e) => {
         if (e.pointerType === 'touch' || !e.isPrimary || e.button !== 0) return;
         const drag = start(e.clientX, e.clientY, e.pointerId, false);
-        if (!drag) return;
-        const move = (ev) => {
-          if (ev.pointerId !== drag.pointerId) return;
-          drag.x = ev.clientX;
-          drag.y = ev.clientY;
-          if (!drag.preview) {
-            if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
-            activate(drag);
-          }
-          queueDrag(drag);
-        };
-        // (after a drag, the click it ends with must not open the place)
-        const up = (ev) => {
-          if (ev.pointerId !== drag.pointerId) return;
-          if (drag.preview) {
-            const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
-            window.addEventListener('click', swallow, { capture: true, once: true });
-            setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
-          }
-          finish(ev, true);
-        };
-        const cancel = (ev) => finish(ev);
-        window.addEventListener('pointermove', move);
-        window.addEventListener('pointerup', up);
-        window.addEventListener('pointercancel', cancel);
-        drag.detach = () => {
-          window.removeEventListener('pointermove', move);
-          window.removeEventListener('pointerup', up);
-          window.removeEventListener('pointercancel', cancel);
-        };
+        if (drag) follow(drag);
       });
       // (touch events keep coming to el even after it is faded out or re-drawn)
       el.addEventListener('touchstart', (e) => {

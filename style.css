@@ -279,6 +279,19 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
   transition: none;
 }
 .stop-dragging .card > * { visibility: hidden; }
+/* over its own place: the slot fills in its tag colour and shows the card faintly (let go: it stays) */
+.stop-dragging.home .card {
+  border-style: solid; border-color: var(--home, var(--accent));
+  background: color-mix(in srgb, var(--home, var(--accent)) 9%, transparent); transition: background .12s, border-color .12s;
+}
+.stop-dragging.home .card > * { visibility: visible; opacity: .45; }
+.stop-dragging.home .card .stop-actions { visibility: hidden; }
+/* put back: its tag colour ring fades out (no size change) */
+.card.stop.settle { animation: card-settle .6s ease-out; }
+@keyframes card-settle {
+  from { box-shadow: 0 0 0 2px color-mix(in srgb, var(--settle, var(--accent)) 55%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) { .card.stop.settle { animation: none; } }
 /* (faded by a veil of the background, not opacity: the rail line must not show through the number) */
 .stop-dragging .num::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--bg); opacity: .65; }
 .itinerary > .in-alt.stop-dragging .num::after { background: var(--alt-band); }
@@ -328,6 +341,31 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
   .place-drag-active #searchResults, .place-drag-active #placeCard, .place-drag-active #searchMsg { opacity: 0; }
 }
 .pc-grab { cursor: grab; }
+/* phone, while dragging: where to let go — a new place is not added, a stop is deleted. A small label (over
+   the lifted card, which floats up there with the finger); all the room above the sheet counts (zoneHit).
+   Inside it the label turns red. */
+.drop-zone {
+  position: fixed; z-index: 81; top: 12px; left: 50%; height: 40px; padding: 0 17px 0 14px;
+  display: flex; align-items: center; gap: 7px; pointer-events: none; white-space: nowrap;
+  border-radius: 20px; background: var(--text); color: var(--bg); box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
+  font-size: 14px; font-weight: 650; transform: translateX(-50%); animation: drop-zone-in .16s ease-out;
+  transition: background .12s, color .12s, transform .12s;
+}
+.drop-zone svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.drop-zone.on { background: var(--accent); color: #fff; transform: translateX(-50%) scale(1.08); }
+@media (prefers-color-scheme: dark) { .drop-zone.on { color: #fff; } }
+/* (what is under the label steps back, and the lifted card fades there so the label reads) */
+.drop-zone-active .map-search, .drop-zone-active .map-days, .drop-zone-active .map-chips { opacity: .25; transition: opacity .15s; }
+.stop-drag-preview.touch:is(.trash, .off) .sdp-card { opacity: .3; }
+@keyframes drop-zone-in { from { opacity: 0; transform: translate(-50%, -6px); } }
+@media (prefers-reduced-motion: reduce) { .drop-zone { animation: none; transition: none; } .drop-zone.on { transform: translateX(-50%); } }
+/* computer: a stop over the map is deleted when let go — a faint red tint on the map, the card shrinks */
+.stop-drag-active .mapwrap::after {
+  content: ""; position: absolute; inset: 0; z-index: 9; pointer-events: none; opacity: 0; transition: opacity .15s;
+  background: color-mix(in srgb, var(--accent) 7%, transparent); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.drop-over-map .mapwrap::after { opacity: 1; }
+.stop-drag-preview.trash .sdp-card { opacity: .6; transform: rotate(-1.2deg) scale(.92); border-color: var(--accent); box-shadow: var(--shadow-sm); }
 /* a grip shows on hover: these rows can be dragged into the list */
 @media (hover: hover) and (pointer: fine) {
   .search-results .sr-grab::after {
@@ -1403,9 +1441,9 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 #saveStatus.failed { background: #8c2b21; }
 #saveStatus button { color: inherit; padding: 6px; border: 1px solid currentColor; border-radius: 6px; background: transparent; cursor: pointer; }
 
-/* ── undo / redo: quiet line icons left of 공유 (desktop), on the sheet's handle row (phone) ── */
+/* ── undo / redo: quiet line icons left of 공유 (desktop only; the phone has no top bar, so no buttons) ── */
 .edit-steps { display: flex; align-items: center; gap: 2px; }
-.edit-steps[hidden], .sheet-tools { display: none; }
+.edit-steps[hidden] { display: none; }
 .topbar { z-index: 6; } /* the tooltips hang below the bar, over the map chips */
 .topbar .edit-steps { position: relative; margin-right: 6px; padding-right: 8px; }
 .topbar .edit-steps::after { content: ""; position: absolute; right: 0; top: 8px; bottom: 8px; width: 1px; background: var(--border); }
@@ -1452,15 +1490,6 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 }
 .edit-step:focus-visible .edit-tip { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity .14s, transform .14s; }
 
-@media (max-width: 599px) {
-  /* a zero-height strip pinned with the handle; the buttons hang into the handle row's right end */
-  .sheet-tools:not([hidden]) {
-    display: flex; align-items: flex-start; justify-content: flex-end; position: sticky; top: 0; z-index: 3; height: 0; margin-right: -10px;
-  }
-  .sheet-tools .edit-step { width: 38px; height: 30px; margin-top: 1px; border-radius: 10px; }
-  .sheet-tools .edit-step svg { width: 19px; height: 19px; }
-  .panel[data-sheet="collapsed"] .sheet-tools { visibility: hidden; }
-}
 @media (prefers-reduced-motion: reduce) {
   .edit-step svg, .edit-tip { transition: none; }
   .edit-step:enabled:active svg { transform: none; }

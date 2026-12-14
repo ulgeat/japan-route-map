@@ -8345,7 +8345,7 @@
       edits = JRMHistory(value => { state = value; saveState(true); render(); });
       edits.reset(state);
     } else {
-      $('#undoEdit').hidden = $('#redoEdit').hidden = $('#backupHistory').hidden = true;
+      $('#backupHistory').hidden = true;
     }
     bindUI();
     // The map is always OpenFreeMap (no key, no daily limit). The Google key is for place search,

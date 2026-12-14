@@ -7683,6 +7683,31 @@
     dlg.addEventListener('close', () => { $('#ttFrame').src = 'about:blank'; });
   }
 
+  // Let a mouse catch the thumb in the gap below the native scrollbar.
+  // Keep the strip, its scrollbar and all tab drag targets at their original size.
+  function extendDayScrollbar(strip) {
+    strip.closest('.panel, .mapwrap').addEventListener('pointerdown', (e) => {
+      if (isPhone() || e.button !== 0 || e.pointerType !== 'mouse' || e.target.closest('button, input, a, textarea')) return;
+      const r = strip.getBoundingClientRect();
+      if (!r.width || e.clientY < r.bottom || e.clientY >= r.bottom + 12) return;
+      const range = strip.scrollWidth - strip.clientWidth;
+      if (range <= 0) return;
+      const width = Math.max(18, strip.clientWidth ** 2 / strip.scrollWidth);
+      const travel = strip.clientWidth - width;
+      const offset = strip.scrollLeft;
+      const left = r.left + offset * travel / range;
+      if (travel <= 0 || e.clientX < left || e.clientX > left + width) return;
+      e.preventDefault();
+      e.stopPropagation();
+      strip.setPointerCapture(e.pointerId);
+      const move = ev => {
+        if (ev.pointerId === e.pointerId) strip.scrollLeft = offset + (ev.clientX - e.clientX) * range / travel;
+      };
+      strip.addEventListener('pointermove', move);
+      strip.addEventListener('lostpointercapture', () => strip.removeEventListener('pointermove', move), { once: true });
+    }, true);
+  }
+
   function bindUI() {
     $('#wsCopy').addEventListener('click', () => { if (confirm('이 공유 일정을 내 일정에 날짜 탭으로 추가할까요?')) copySharedToMine(); });
     bindTimetable();
@@ -7757,6 +7782,7 @@
     $('#shareAll').addEventListener('click', () => makeShareLink(false));
     // a vertical wheel over the day tabs scrolls them sideways (mice have no horizontal wheel)
     for (const sel of ['#tabs', '#mapDays']) {
+      extendDayScrollbar($(sel));
       $(sel).addEventListener('wheel', (e) => {
         const el = e.currentTarget;
         if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || el.scrollWidth <= el.clientWidth) return;
@@ -8346,6 +8372,7 @@
       edits.reset(state);
     } else {
       $('#backupHistory').hidden = true;
+      for (const el of document.querySelectorAll('.edit-steps')) el.hidden = true;
     }
     bindUI();
     // The map is always OpenFreeMap (no key, no daily limit). The Google key is for place search,

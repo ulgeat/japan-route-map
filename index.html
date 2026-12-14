@@ -13,7 +13,7 @@
   <link rel="preload" as="fetch" href="https://tiles.openfreemap.org/planet" crossorigin>
   <link rel="preload" as="script" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js">
   <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=289">
+  <link rel="stylesheet" href="style.css?v=291">
   <script src="config.js?v=181" defer></script>
   <script src="names.js?v=240" defer></script>
   <script src="odpt.js?v=181" defer></script>
@@ -28,8 +28,8 @@
   <script src="itinerary-store.js?v=323" defer></script>
   <script src="save-status.js?v=324" defer></script>
   <script src="live-sync.js?v=323" defer></script>
-  <script src="edit-history.js?v=325" defer></script>
-  <script src="app.js?v=325" defer></script>
+  <script src="edit-history.js?v=326" defer></script>
+  <script src="app.js?v=327" defer></script>
 </head>
 <body>
   <div id="saveStatus" role="status" hidden>
@@ -45,6 +45,10 @@
       <a id="mockBadge" class="badge-mock" href="./" hidden title="목업 모드 끝내기">목업 데이터</a>
     </div>
     <div class="topbar-actions">
+      <div class="edit-steps" role="group" aria-label="편집 기록">
+        <button type="button" class="edit-step" data-edit="undo" aria-label="실행 취소" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span class="edit-tip" aria-hidden="true">실행 취소<kbd></kbd></span></button>
+        <button type="button" class="edit-step" data-edit="redo" aria-label="다시 실행" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg><span class="edit-tip" aria-hidden="true">다시 실행<kbd></kbd></span></button>
+      </div>
       <button type="button" class="btn" id="btnShare" title="다른 사람에게 일정 링크 보내기">공유</button>
       <a class="btn" id="btnReportBug" href="https://github.com/ulgeat/japan-route-map/issues/new?template=bug-report.yml" target="_blank" rel="noopener noreferrer" title="GitHub에서 버그 제보">버그 제보</a>
       <button type="button" class="btn ghost" id="btnExport" title="일정을 JSON 파일로 저장">내보내기</button>
@@ -57,6 +61,10 @@
 
   <main class="layout">
     <section class="panel" id="panel" aria-label="일정">
+      <div class="sheet-tools edit-steps" role="group" aria-label="편집 기록">
+        <button type="button" class="edit-step" data-edit="undo" aria-label="실행 취소" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+        <button type="button" class="edit-step" data-edit="redo" aria-label="다시 실행" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+      </div>
       <div class="sheet-handle" id="sheetHandle" role="button" tabindex="0" aria-label="일정 시트 올리기/내리기"><span></span></div>
       <div class="tabs-row">
         <nav class="tabs" id="tabs" aria-label="날짜" role="tablist"></nav>

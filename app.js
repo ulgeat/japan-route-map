@@ -5757,13 +5757,17 @@
     });
   }
 
-  function addPlaceToItinerary({ p, d }) {
+  // what a stop keeps of a place (p: searched or shown, d: its Place Details when fetched)
+  function placeStopFields({ p, d }) {
+    const name = d?.displayName?.text || p.name;
+    return { name, address: d?.formattedAddress || p.address, lat: p.lat, lng: p.lng, placeId: p.placeId,
+      tag: guessTag({ primaryType: d?.primaryType, types: d?.types || p.types, name }) };
+  }
+  function addPlaceToItinerary(place) {
     $('#searchInput').value = '';
     hideResults();
     closePlace();
-    const name = d?.displayName?.text || p.name;
-    addStop({ name, address: d?.formattedAddress || p.address, lat: p.lat, lng: p.lng, placeId: p.placeId,
-      tag: guessTag({ primaryType: d?.primaryType, types: d?.types || p.types, name }) });
+    addStop(placeStopFields(place));
   }
 
   // ── 1안·2안: a part of a day kept in two or more versions ──
@@ -5886,9 +5890,27 @@
   }
 
   const DROP_GAP = 18; // px the cards below a drop point slide down (style.css .gap-before)
+  // a new stop, dragged in from a search result or the place card, put in at index to (alt: in that part)
+  function insertStop(day, stop, to, alt) {
+    if (VIEW || day !== activeDay()) return false;
+    const first = day.stops[0];
+    to = Math.max(0, Math.min(to, day.stops.length));
+    day.stops.splice(to, 0, stop);
+    resetDemotedFirst(day, first);
+    if (alt && day.alts?.[alt]) stop.alt = alt;
+    // the stop after it now comes from the new one: its saved route no longer fits
+    const next = day.stops[to + 1];
+    if (next) { delete next.routePick; delete next.routeTime; }
+    saveState(); render();
+    return true;
+  }
+
+  // set up in bindStopDrag: makes el (a search result, the place card's name) draggable into the list
+  let placeDraggable = () => {};
+
   function bindStopDrag() {
     const list = $('#itinerary'), panel = $('#panel'), sheetHandle = $('#sheetHandle');
-    const holdMs = 500, touchSlop = 9;
+    const holdMs = 500, touchSlop = 9, springMs = 650;
 
     function updateDrag(drag, scroll = true) {
       const bounds = panel.getBoundingClientRect();
@@ -5901,6 +5923,27 @@
       drag.to = null;
       drag.line.hidden = true;
       if (drag.touch && !drag.moved) return;
+      // (over a tab no place opens: a gap would slide the tab away from under the pointer)
+      if (spring(drag)) {
+        for (const z of drag.zones) z.classList.remove('drop-on');
+        setGap(drag, null);
+        return;
+      }
+
+      // A new place drops only over the panel: anywhere else lets it go (the card fades to say so).
+      if (drag.adding) {
+        const off = x < bounds.left || x > bounds.right || y < top || y > bounds.bottom;
+        drag.preview.classList.toggle('off', off);
+        if (off) {
+          for (const z of drag.zones) z.classList.remove('drop-on');
+          setGap(drag, null);
+          return;
+        }
+        // (the panel may still be sliding open)
+        const r = (list.querySelector('.card.stop') || list).getBoundingClientRect();
+        drag.line.style.left = `${r.left}px`;
+        drag.line.style.setProperty('--w', `${r.width}px`);
+      }
 
       // Anywhere on the screen still drops into the list: above or below it is its first or last place
       // and scrolls it, faster the further away; left or right of it counts as the same height.
@@ -5916,7 +5959,7 @@
       // option, below that row is after it.
       // (from where things were when the list folded, not where the opened gap moved them: no back and forth)
       const lineOffset = 5, listTop = list.getBoundingClientRect().top;
-      let k = 0, point = null, lastBottom = 0;
+      let k = 0, point = null, lastBottom = listTop;
       drag.targets.forEach((el, t) => {
         if (point) return;
         const r = { top: listTop + drag.base[t][0], bottom: listTop + drag.base[t][1] }, mid = (r.top + r.bottom) / 2;
@@ -5933,9 +5976,8 @@
       drag.alt = point.alt;
       for (const z of drag.zones) z.classList.toggle('drop-on', z === point.zone);
       // a new place opens: the cards from there slide down and the line sits in the gap
-      const moves = drag.to !== drag.from || drag.alt !== (drag.stop.alt || null);
-      const gap = moves && !point.zone ? point.gap || null : null;
-      if (gap !== drag.gap) { drag.gap?.classList.remove('gap-before'); gap?.classList.add('gap-before'); drag.gap = gap; }
+      const moves = drag.from < 0 || drag.to !== drag.from || drag.alt !== (drag.stop.alt || null);
+      setGap(drag, moves && !point.zone ? point.gap || null : null);
       if (moves && !point.zone) {
         const visibleY = Math.max(top + 2, Math.min(point.y, bounds.bottom - 3));
         drag.line.style.transform = `translateY(calc(${visibleY}px - 50%))`;
@@ -5943,6 +5985,13 @@
         drag.line.hidden = false;
       }
       if (panel.scrollTop !== before) queueDrag(drag);
+    }
+
+    function setGap(drag, gap) {
+      if (gap === drag.gap) return;
+      drag.gap?.classList.remove('gap-before');
+      gap?.classList.add('gap-before');
+      drag.gap = gap;
     }
 
     function queueDrag(drag) {
@@ -5953,10 +6002,72 @@
       });
     }
 
+    // Resting on another option's tab (1안·2안) while dragging opens that option, so the drop can go into it.
+    // (where the tab was when the list folded, as for the drop points: an opening gap must not move it away)
+    function spring(drag) {
+      const ly = drag.y - list.getBoundingClientRect().top;
+      const tab = drag.tabs.find(({ el, y0, y1 }) => {
+        if (ly < y0 || ly > y1) return false;
+        const r = el.getBoundingClientRect();
+        return drag.x >= r.left && drag.x <= r.right;
+      })?.el || null;
+      if (tab === drag.springTab) return !!tab;
+      clearTimeout(drag.springTimer);
+      drag.springTab?.classList.remove('springing');
+      drag.springTab = tab;
+      if (!tab) return false;
+      tab.classList.add('springing');
+      drag.springTimer = setTimeout(() => openOption(drag, tab), springMs);
+      return true;
+    }
+
+    function openOption(drag, tab) {
+      if (stopDrag !== drag) return;
+      const head = tab.closest('.alt-head'), id = head?.dataset.alt, { day } = drag;
+      const k = head ? [...head.querySelectorAll('.alt-tab:not(.alt-new)')].indexOf(tab) : -1;
+      if (!day.alts?.[id] || k < 0) return;
+      // (put back as it was if nothing is dropped)
+      drag.snapshot ||= structuredClone({ stops: day.stops, alts: day.alts });
+      // the dragged stop is one of this option's: it leaves with the drag, to go into the opened option
+      if (drag.from >= 0 && drag.stop.alt === id) {
+        day.stops.splice(day.stops.indexOf(drag.stop), 1);
+        delete drag.stop.alt;
+      }
+      switchAlt(day, id, k);
+      // (shown now, saved with the drop: one undo step)
+      const scroll = panel.scrollTop;
+      stopDrag = null;
+      render();
+      stopDrag = drag;
+      drag.needsRender = false;
+      panel.scrollTop = scroll;
+      drag.springTab = null;
+      drag.gap = null;
+      drag.from = day.stops.indexOf(drag.stop ?? null);
+      drag.row = drag.from >= 0 ? list.querySelector(`[data-stop-id="${CSS.escape(drag.stop.id)}"]`) : null;
+      drag.row?.classList.add('stop-dragging');
+      measure(drag);
+      queueDrag(drag);
+    }
+
+    // (in page order: the other stops' cards, and the parts' headers and bottom rows)
+    function measure(drag) {
+      drag.targets = [...list.querySelectorAll('.stop-row .card.stop, .alt-head, .alt-slot')].filter((c) => !drag.row?.contains(c));
+      drag.zones = drag.targets.filter((el) => el.classList.contains('alt-slot'));
+      const listTop = list.getBoundingClientRect().top;
+      drag.base = drag.targets.map((el) => { const r = el.getBoundingClientRect(); return [r.top - listTop, r.bottom - listTop]; });
+      drag.tabs = [...list.querySelectorAll('.alt-tab:not(.on):not(.alt-new):not(:disabled)')].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { el, y0: r.top - listTop, y1: r.bottom - listTop };
+      });
+    }
+
     function finish(event, drop = false) {
       const drag = stopDrag;
       if (!drag || (event?.pointerId != null && event.pointerId !== drag.pointerId)) return;
       clearTimeout(drag.hold);
+      clearTimeout(drag.springTimer);
+      drag.detach?.();
       if (drop && drag.preview) {
         drag.x = event.clientX;
         drag.y = event.clientY;
@@ -5964,8 +6075,9 @@
       }
       stopDrag = null;
       cancelAnimationFrame(drag.frame);
-      drag.row.classList.remove('stop-dragging');
-      document.body.classList.remove('stop-drag-active');
+      drag.row?.classList.remove('stop-dragging');
+      drag.springTab?.classList.remove('springing');
+      document.body.classList.remove('stop-drag-active', 'place-drag-active');
       drag.preview?.remove();
       drag.line?.remove();
       if (!drag.touch && list.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
@@ -5973,13 +6085,42 @@
       list.classList.remove('reordering');
       drag.zones?.forEach((z) => z.classList.remove('drop-on'));
       drag.gap?.classList.remove('gap-before');
-      const moved = drop && drag.to != null && moveStop(drag.day, drag.stop, drag.to, drag.alt);
+      const dropped = drop && drag.preview && drag.to != null;
+      let moved = false;
+      if (dropped && drag.adding) moved = addDropped(drag);
+      else if (dropped && drag.from < 0) moved = insertStop(drag.day, drag.stop, drag.to, drag.alt); // (lifted out of an option)
+      else if (dropped) moved = moveStop(drag.day, drag.stop, drag.to, drag.alt);
+      if (!moved && drag.snapshot) {
+        Object.assign(drag.day, drag.snapshot);
+        drag.needsRender = true;
+      }
       // unfolded: back where the list was, or (moved) to the stop in its new place
       if (folded && !moved) panel.scrollTop = drag.scroll0;
-      if (folded && moved) {
+      if (folded && moved && drag.stop) {
         requestAnimationFrame(() => revealInPanel(list.querySelector(`[data-stop-id="${CSS.escape(drag.stop.id)}"]`), true));
       }
       if (!moved && drag.needsRender) render();
+    }
+
+    // the dropped place goes in as soon as its details are in (a suggestion has no coordinates until then)
+    function addDropped(drag) {
+      const put = (place) => {
+        const stop = newStop(placeStopFields(place));
+        rememberRecent(place.p);
+        $('#searchInput').value = '';
+        hideResults();
+        if (placeShown) closePlace();
+        if (!insertStop(drag.day, stop, drag.to, drag.alt)) return false;
+        requestAnimationFrame(() => revealInPanel(list.querySelector(`[data-stop-id="${CSS.escape(stop.id)}"]`), true));
+        return true;
+      };
+      if (drag.place) return put(drag.place);
+      setSearchMsg('불러오는 중…');
+      drag.loading.then((place) => { setSearchMsg(''); put(place); }, (e) => {
+        setSearchMsg(`장소를 불러오지 못했습니다: ${e.message || e}`, true);
+        if (drag.snapshot) { Object.assign(drag.day, drag.snapshot); render(); }
+      });
+      return true;
     }
 
     function begin(target, pointerId, x, y, touch) {
@@ -5993,33 +6134,46 @@
 
     function activate(drag) {
       if (isPhone() && sheetState !== 'full') setSheet('full', false);
-      const card = $('.card.stop', drag.row).getBoundingClientRect();
-      drag.previewWidth = drag.touch ? Math.min(card.width * .78, 230) : card.width;
-      drag.grabX = drag.startX - card.left;
-      drag.grabY = Math.min(drag.startY - card.top, 26); // (the lifted card is short: hold it near its top)
-      // a lifted copy of the card: its number in the tag colour, the name and the address
-      const tag = tagOf(drag.stop);
-      drag.preview = h('div', { class: `stop-drag-preview${drag.touch ? ' touch' : ''}`, style: `width:${drag.previewWidth}px`, 'aria-hidden': 'true' },
+      if (drag.adding) {
+        getSelection()?.removeAllRanges();
+        if (!isPhone() && S.panelCollapsed) {
+          S.panelCollapsed = false;
+          saveSettings();
+          applyPanel();
+        }
+        // details for a suggestion are fetched now (a click fetches the same), so they are in by the drop
+        drag.loading = Promise.resolve().then(drag.getPlace);
+        drag.loading.then((place) => { drag.place = place; }, () => {});
+        document.body.classList.add('place-drag-active');
+        if (drag.touch) navigator.vibrate?.(8);
+      }
+      const card = (drag.row ? $('.card.stop', drag.row) : list.querySelector('.card.stop') || list).getBoundingClientRect();
+      drag.previewWidth = drag.touch ? Math.min(card.width * .78, 230) : drag.adding ? Math.min(card.width || 300, 300) : card.width;
+      // (the lifted card is short: hold it near its top; a new place is held by its mark)
+      drag.grabX = drag.adding ? 22 : drag.startX - card.left;
+      drag.grabY = drag.adding ? 22 : Math.min(drag.startY - card.top, 26);
+      // a lifted copy of the card: its number (+ for a new place) in the tag colour, the name and the address
+      const info = drag.adding ? drag.info : drag.stop;
+      const tag = drag.adding ? TAG_BY_ID[guessTag(info)] || null : tagOf(drag.stop);
+      drag.preview = h('div', { class: `stop-drag-preview${drag.touch ? ' touch' : ''}${drag.adding ? ' adding' : ''}`, style: `width:${drag.previewWidth}px`, 'aria-hidden': 'true' },
         h('div', { class: 'sdp-card' },
-          h('span', { class: 'sdp-num', style: tag ? `background:${tag.color}` : null }, drag.from + 1),
+          h('span', { class: 'sdp-num', style: tag ? `background:${tag.color}` : null }, drag.adding ? '+' : drag.from + 1),
           h('span', { class: 'sdp-text' },
-            h('span', { class: 'sdp-name' }, drag.stop.name),
-            drag.stop.address && h('span', { class: 'sdp-addr' }, drag.stop.address)),
+            h('span', { class: 'sdp-name' }, info.name),
+            info.address && h('span', { class: 'sdp-addr' }, info.address)),
           tag && h('span', { class: 'sdp-tag', style: `--tag:${tag.color}` }, tagIcon(tag))));
       drag.line = h('div', { class: 'stop-drop-line', style: `left:${card.left}px;--w:${card.width}px${tag ? `;--line:${tag.color}` : ''}`, 'aria-hidden': 'true', hidden: true });
-      drag.row.classList.add('stop-dragging');
+      drag.row?.classList.add('stop-dragging');
       document.body.classList.add('stop-drag-active');
       document.body.append(drag.preview, drag.line);
       // Fold the list to the stops alone, and scroll so the grabbed card's slot stays under the pointer.
       drag.scroll0 = panel.scrollTop;
       list.classList.add('reordering');
-      const slot = drag.row.getBoundingClientRect();
-      panel.scrollTop += slot.top - (drag.startY - drag.grabY);
-      // (in page order: the other stops' cards, and the parts' headers and bottom rows)
-      drag.targets = [...list.querySelectorAll('.stop-row .card.stop, .alt-head, .alt-slot')].filter((c) => !drag.row.contains(c));
-      drag.zones = drag.targets.filter((el) => el.classList.contains('alt-slot'));
-      const listTop = list.getBoundingClientRect().top;
-      drag.base = drag.targets.map((el) => { const r = el.getBoundingClientRect(); return [r.top - listTop, r.bottom - listTop]; });
+      if (drag.row) {
+        const slot = drag.row.getBoundingClientRect();
+        panel.scrollTop += slot.top - (drag.startY - drag.grabY);
+      }
+      measure(drag);
     }
 
     list.addEventListener('pointerdown', (e) => {
@@ -6030,7 +6184,7 @@
     });
     list.addEventListener('pointermove', (e) => {
       const drag = stopDrag;
-      if (!drag || drag.touch || e.pointerId !== drag.pointerId) return;
+      if (!drag || drag.touch || drag.adding || e.pointerId !== drag.pointerId) return;
       drag.x = e.clientX;
       drag.y = e.clientY;
       if (!drag.preview) {
@@ -6039,9 +6193,9 @@
       }
       queueDrag(drag);
     });
-    list.addEventListener('pointerup', (e) => { if (!stopDrag?.touch) finish(e, true); });
-    list.addEventListener('pointercancel', (e) => { if (!stopDrag?.touch) finish(e); });
-    list.addEventListener('lostpointercapture', (e) => { if (!stopDrag?.touch) finish(e); });
+    list.addEventListener('pointerup', (e) => { if (!stopDrag?.touch && !stopDrag?.adding) finish(e, true); });
+    list.addEventListener('pointercancel', (e) => { if (!stopDrag?.touch && !stopDrag?.adding) finish(e); });
+    list.addEventListener('lostpointercapture', (e) => { if (!stopDrag?.touch && !stopDrag?.adding) finish(e); });
     list.addEventListener('touchstart', (e) => {
       if (!isPhone() || e.touches.length !== 1) return;
       const t = e.touches[0], drag = begin(e.target, t.identifier, t.clientX, t.clientY, true);
@@ -6053,7 +6207,7 @@
     }, { passive: true });
     list.addEventListener('touchmove', (e) => {
       const drag = stopDrag;
-      if (!drag?.touch) return;
+      if (!drag?.touch || drag.adding) return;
       const t = e.touches[0];
       if (e.touches.length !== 1 || t.identifier !== drag.pointerId) { finish(); return; }
       drag.x = t.clientX;
@@ -6069,19 +6223,108 @@
     }, { passive: false });
     list.addEventListener('touchend', (e) => {
       const drag = stopDrag;
-      if (!drag?.touch) return;
+      if (!drag?.touch || drag.adding) return;
       const t = Array.from(e.changedTouches).find((touch) => touch.identifier === drag.pointerId);
       if (!t) return;
       if (drag.preview && e.cancelable) e.preventDefault();
       finish({ clientX: t.clientX, clientY: t.clientY }, true);
     }, { passive: false });
-    list.addEventListener('touchcancel', () => { if (stopDrag?.touch) finish(); });
+    list.addEventListener('touchcancel', () => { if (stopDrag?.touch && !stopDrag.adding) finish(); });
     list.addEventListener('contextmenu', (e) => {
       if (isPhone() && e.target.matches('.stop-drag-surface')) e.preventDefault();
     });
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape') finish(); });
-    window.addEventListener('resize', () => finish());
+    // (a phone keyboard closing only changes the height: measure again instead of letting go)
+    window.addEventListener('resize', () => {
+      const drag = stopDrag;
+      if (drag?.adding && innerWidth === drag.width0) {
+        if (drag.preview) { measure(drag); queueDrag(drag); }
+        return;
+      }
+      finish();
+    });
     window.addEventListener('blur', () => finish());
+
+    // From outside the list: the mouse drags after 6px, a finger after a long press (as in the list);
+    // a plain click or tap still does what it did. getPlace gives { p, d } (or a promise of it).
+    placeDraggable = (el, getPlace, info) => {
+      const start = (x, y, id, touch) => {
+        if (VIEW || stopDrag) return null;
+        stopDrag = { pointerId: id, row: null, day: activeDay(), from: -1, stop: null, adding: true, source: el,
+          getPlace, info, touch, startX: x, startY: y, x, y, frame: 0, width0: innerWidth };
+        return stopDrag;
+      };
+      el.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch' || !e.isPrimary || e.button !== 0) return;
+        const drag = start(e.clientX, e.clientY, e.pointerId, false);
+        if (!drag) return;
+        const move = (ev) => {
+          if (ev.pointerId !== drag.pointerId) return;
+          drag.x = ev.clientX;
+          drag.y = ev.clientY;
+          if (!drag.preview) {
+            if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 6) return;
+            activate(drag);
+          }
+          queueDrag(drag);
+        };
+        // (after a drag, the click it ends with must not open the place)
+        const up = (ev) => {
+          if (ev.pointerId !== drag.pointerId) return;
+          if (drag.preview) {
+            const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
+            window.addEventListener('click', swallow, { capture: true, once: true });
+            setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+          }
+          finish(ev, true);
+        };
+        const cancel = (ev) => finish(ev);
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', cancel);
+        drag.detach = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', cancel);
+        };
+      });
+      // (touch events keep coming to el even after it is faded out or re-drawn)
+      el.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0], drag = start(t.clientX, t.clientY, t.identifier, true);
+        if (!drag) return;
+        drag.hold = setTimeout(() => {
+          activate(drag);
+          queueDrag(drag);
+        }, holdMs);
+      }, { passive: true });
+      el.addEventListener('touchmove', (e) => {
+        const drag = stopDrag;
+        if (drag?.source !== el || !drag.touch) return;
+        const t = e.touches[0];
+        if (e.touches.length !== 1 || t.identifier !== drag.pointerId) { finish(); return; }
+        drag.x = t.clientX;
+        drag.y = t.clientY;
+        if (!drag.preview) {
+          // a swipe scrolls the results as before
+          if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) > touchSlop) finish();
+          return;
+        }
+        if (e.cancelable) e.preventDefault();
+        drag.moved ||= Math.hypot(drag.x - drag.startX, drag.y - drag.startY) > touchSlop;
+        queueDrag(drag);
+      }, { passive: false });
+      el.addEventListener('touchend', (e) => {
+        const drag = stopDrag;
+        if (drag?.source !== el || !drag.touch) return;
+        const t = Array.from(e.changedTouches).find((touch) => touch.identifier === drag.pointerId);
+        if (!t) return;
+        if (drag.preview && e.cancelable) e.preventDefault(); // (no click after a drag)
+        finish({ clientX: t.clientX, clientY: t.clientY }, true);
+      }, { passive: false });
+      el.addEventListener('touchcancel', () => { if (stopDrag?.source === el) finish(); });
+      el.addEventListener('contextmenu', (e) => { if (stopDrag?.source === el && stopDrag.touch) e.preventDefault(); });
+    };
   }
 
   function setSearchMsg(text, err) {
@@ -6116,7 +6359,7 @@
       try { results = await searchPlaces(q); } catch (err) { if (!lineItems.length) throw err; console.warn(err); }
       if (request !== searchRequest || input.value.trim() !== q) return;
       if (!results.length && !lineItems.length) { setSearchMsg('검색 결과가 없습니다.'); hideResults(); return; }
-      const items = withLines(q, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p) })), lineItems);
+      const items = withLines(q, results.map((p) => ({ name: stationLabel(p.name, p.types), address: p.address, icon: 'pin', pick: () => showPlace(p), place: p })), lineItems);
       lastSearch = { query: q, items };
       hideResults();
       setSearchMsg('');
@@ -6186,7 +6429,8 @@
       ...items.map((it) => {
         const ic = h('span', { class: 'sr-ic', 'aria-hidden': 'true' });
         ic.innerHTML = LIST_ICONS[it.icon] || '';
-        return h('li', {
+        const grab = it.grab || (it.place && (() => ({ p: it.place })));
+        const li = h('li', {
           tabindex: 0, role: 'option', class: 'sr-item',
           onmousedown: (ev) => ev.preventDefault(), // keep focus in the box so the list doesn't close first
           onclick: () => choose(it),
@@ -6197,18 +6441,23 @@
             if (ev.key === 'Escape') { hideResults(); input.focus(); }
           },
         }, ic, h('div', { class: 'sr-txt' }, h('div', { class: 'nm' }, it.name), it.address && h('div', { class: 'addr' }, it.address)));
+        if (grab) {
+          li.classList.add('sr-grab');
+          placeDraggable(li, grab, { name: it.name, address: it.address, types: it.types || it.place?.types });
+        }
+        return li;
       }));
     ul.hidden = false;
   }
 
   function showRecent() {
-    const items = recentPlaces().map((p) => ({ name: p.name, address: p.address, icon: 'recent', pick: () => showPlace(p) }));
+    const items = recentPlaces().map((p) => ({ name: p.name, address: p.address, icon: 'recent', pick: () => showPlace(p), place: p }));
     if (items.length) showList('최근 추가한 장소', items); else hideResults();
   }
 
   async function autocomplete(q) {
     if (MOCK) {
-      return (await searchPlaces(q)).map((p) => ({ name: p.name, address: p.address, icon: 'pin', pick: () => showPlace(p) }));
+      return (await searchPlaces(q)).map((p) => ({ name: p.name, address: p.address, icon: 'pin', pick: () => showPlace(p), place: p }));
     }
     acSession = acSession || (crypto.randomUUID?.() || uid('ac'));
     const center = mapView?.center?.() || { lat: 35.68, lng: 139.76 };
@@ -6237,6 +6486,7 @@
       address: pp.structuredFormat?.secondaryText?.text || '',
       icon: 'pin',
       pick: () => pickPrediction(pp),
+      grab: () => predictionPlace(pp), types: pp.types,
     })), await lineJob);
   }
   // ── lines in the search box ──
@@ -6283,19 +6533,23 @@
   const stationLabel = (name, types) => (name && isRailStation(types) && !/(역|駅|station)\s*$/i.test(name) ? `${name}역` : name);
 
   // a suggestion carries no coordinates: fetch the place (this ends the autocomplete session), then show it
+  async function predictionPlace(pp) {
+    const token = acSession; acSession = null;
+    const qs = new URLSearchParams({ languageCode: 'ko', regionCode: 'JP', ...(token ? { sessionToken: token } : {}) });
+    const d = await fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(pp.placeId)}?${qs}`, {
+      headers: { 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': PLACE_FIELDS },
+    }, 'Place Details');
+    const p = { name: d.displayName?.text || pp.structuredFormat?.mainText?.text || '', address: d.formattedAddress || '',
+      lat: d.location.latitude, lng: d.location.longitude, placeId: d.id || pp.placeId, types: pp.types };
+    return { p, d };
+  }
   async function pickPrediction(pp) {
     const request = ++searchRequest;
-    const token = acSession; acSession = null;
     setSearchMsg('불러오는 중…');
     try {
-      const qs = new URLSearchParams({ languageCode: 'ko', regionCode: 'JP', ...(token ? { sessionToken: token } : {}) });
-      const d = await fetchJson(`https://places.googleapis.com/v1/places/${encodeURIComponent(pp.placeId)}?${qs}`, {
-        headers: { 'X-Goog-Api-Key': S.googleKey, 'X-Goog-FieldMask': PLACE_FIELDS },
-      }, 'Place Details');
+      const { p, d } = await predictionPlace(pp);
       if (request !== searchRequest) return;
       setSearchMsg('');
-      const p = { name: d.displayName?.text || pp.structuredFormat?.mainText?.text || '', address: d.formattedAddress || '',
-        lat: d.location.latitude, lng: d.location.longitude, placeId: d.id || pp.placeId, types: pp.types };
       showPlace(p, null, d);
     } catch (e) {
       if (request !== searchRequest) return;
@@ -7361,6 +7615,7 @@
     if (lineShown && stationsData) { lineCard(card); return; }
     if (!placeShown) { card.hidden = true; card.replaceChildren(); return; }
     const { p, d, loading } = placeShown;
+    const grabbable = !VIEW && !placeShown.stopNo && Number.isFinite(p.lat);
     const today = (new Date(Date.now() + JST).getUTCDay() + 6) % 7; // Google lists Monday first
     const hours = d?.regularOpeningHours?.weekdayDescriptions || [];
     const photo = d?.photos?.[0]?.name
@@ -7388,15 +7643,19 @@
         h('a', { href: d?.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}`, target: '_blank', rel: 'noopener' }, 'Google 지도에서 보기', icon('ext')),
         h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(d?.displayName?.text || p.name)}`, target: '_blank', rel: 'noopener' }, icon('search'), 'Google 검색')),
       placeShown.error && h('p', { class: 'pc-err' }, `상세 정보를 불러오지 못했습니다: ${placeShown.error}`));
+    // the name: drag it into the list to put the place there
+    const title = h('div', { class: `pc-title${grabbable ? ' pc-grab' : ''}` },
+      h('div', { class: 'pc-name' }, d?.displayName?.text || p.name),
+      (d?.primaryTypeDisplayName?.text || d?.rating) && h('div', { class: 'pc-sub' },
+        d?.rating != null && h('span', { class: 'pc-rating' }, `★ ${d.rating.toFixed(1)}`, d.userRatingCount != null && h('span', { class: 'pc-count' }, ` (${d.userRatingCount.toLocaleString('ko-KR')})`)),
+        d?.rating != null && d?.primaryTypeDisplayName?.text && ' · ',
+        d?.primaryTypeDisplayName?.text));
+    if (grabbable) placeDraggable(title, () => (placeShown?.p === p ? placeShown : { p, d }),
+      { name: d?.displayName?.text || p.name, address: d?.formattedAddress || p.address, types: d?.types || p.types });
     replacePlaceCard(card,
       h('div', { class: 'pc-head' },
         p.fromLine != null && h('button', { type: 'button', class: 'icon-btn', title: '노선으로', 'aria-label': '노선으로', onclick: () => showLine(p.fromLine) }, icon('back')),
-        h('div', { class: 'pc-title' },
-          h('div', { class: 'pc-name' }, d?.displayName?.text || p.name),
-          (d?.primaryTypeDisplayName?.text || d?.rating) && h('div', { class: 'pc-sub' },
-            d?.rating != null && h('span', { class: 'pc-rating' }, `★ ${d.rating.toFixed(1)}`, d.userRatingCount != null && h('span', { class: 'pc-count' }, ` (${d.userRatingCount.toLocaleString('ko-KR')})`)),
-            d?.rating != null && d?.primaryTypeDisplayName?.text && ' · ',
-            d?.primaryTypeDisplayName?.text)),
+        title,
         placeCardToggle(), placeCardClose()),
       body,
       !placeCardCollapsed && h('div', { class: 'pc-actions' }, (() => {

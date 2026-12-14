@@ -320,6 +320,32 @@ button, input, select, textarea { font: inherit; color: inherit; letter-spacing:
 @media (prefers-reduced-motion: reduce) {
   .sdp-card { animation: none; transform: none; }
 }
+/* a new place dragged in from the search results or the place card: faded while it would not drop */
+.sdp-card { transition: opacity .12s, transform .12s, box-shadow .12s; }
+.stop-drag-preview.off .sdp-card { opacity: .5; transform: rotate(-1.2deg) scale(.95); box-shadow: var(--shadow-sm); }
+.place-drag-active #searchResults, .place-drag-active #placeCard, .place-drag-active #searchMsg { opacity: .35; pointer-events: none; transition: opacity .15s; }
+@media (max-width: 599px) {
+  .place-drag-active #searchResults, .place-drag-active #placeCard, .place-drag-active #searchMsg { opacity: 0; }
+}
+.pc-grab { cursor: grab; }
+/* a grip shows on hover: these rows can be dragged into the list */
+@media (hover: hover) and (pointer: fine) {
+  .search-results .sr-grab::after {
+    content: ""; flex: none; width: 8px; height: 14px; margin-left: auto; opacity: 0; transition: opacity .12s;
+    background: radial-gradient(circle, var(--muted) 1.1px, transparent 1.5px) 0 0 / 4px 4.67px;
+  }
+  .search-results .sr-grab:hover::after { opacity: .8; }
+}
+@media (pointer: coarse) {
+  .search-results .sr-grab, .pc-grab { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+}
+/* resting on another option's tab while dragging: it fills, then opens */
+.alt-tab.springing { position: relative; color: var(--text); background: color-mix(in srgb, var(--alt) 16%, transparent); }
+.alt-tab.springing::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: 3px; height: 2px; border-radius: 1px;
+  background: var(--alt); transform-origin: left; animation: alt-spring .65s linear forwards;
+}
+@keyframes alt-spring { from { transform: scaleX(0); } }
 
 /* place tags on the stop card */
 /* one line: a long address wraps inside its own space, never pushes the tag button to a new line */

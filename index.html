@@ -13,7 +13,7 @@
   <link rel="preload" as="fetch" href="https://tiles.openfreemap.org/planet" crossorigin>
   <link rel="preload" as="script" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js">
   <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="style.css?v=287">
+  <link rel="stylesheet" href="style.css?v=288">
   <script src="config.js?v=181" defer></script>
   <script src="names.js?v=240" defer></script>
   <script src="odpt.js?v=181" defer></script>
@@ -21,9 +21,22 @@
   <script src="operators.js?v=181" defer></script>
   <script src="station-tiles.js?v=182" defer></script>
   <script src="station-detail.js?v=320" defer></script>
-  <script src="app.js?v=322" defer></script>
+  <script src="schedule.js?v=323" defer></script>
+  <script src="route-codec.js?v=323" defer></script>
+  <script src="fares.js?v=323" defer></script>
+  <script src="day-picture.js?v=323" defer></script>
+  <script src="itinerary-store.js?v=323" defer></script>
+  <script src="save-status.js?v=323" defer></script>
+  <script src="live-sync.js?v=323" defer></script>
+  <script src="edit-history.js?v=323" defer></script>
+  <script src="app.js?v=323" defer></script>
 </head>
 <body>
+  <div id="saveStatus" role="status" hidden>
+    <span></span>
+    <button type="button" data-retry>다시 저장</button>
+    <button type="button" data-backup>JSON 백업</button>
+  </div>
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"></span>
@@ -46,6 +59,8 @@
     <section class="panel" id="panel" aria-label="일정">
       <div class="sheet-handle" id="sheetHandle" role="button" tabindex="0" aria-label="일정 시트 올리기/내리기"><span></span></div>
       <div class="tabs-row">
+        <button type="button" class="edit-step" id="undoEdit" title="실행 취소 (Ctrl+Z)" aria-label="실행 취소" disabled>↶</button>
+        <button type="button" class="edit-step" id="redoEdit" title="다시 실행 (Ctrl+Shift+Z)" aria-label="다시 실행" disabled>↷</button>
         <nav class="tabs" id="tabs" aria-label="날짜" role="tablist"></nav>
         <button type="button" class="tab-add" id="addDayBtn" title="날짜 추가" aria-label="날짜 추가">+</button>
       </div>
@@ -79,6 +94,8 @@
         </form>
         <div class="mobile-menu" id="mobileMenu" hidden>
           <div class="mm-brand">일본 여행 경로 지도 <span class="app-ver" id="verBadgeM"></span></div>
+          <button type="button" data-act="undoEdit" disabled>↶ 실행 취소</button>
+          <button type="button" data-act="redoEdit" disabled>↷ 다시 실행</button>
           <button type="button" data-act="btnShare">공유</button>
           <button type="button" data-act="btnReportBug">버그 제보</button>
           <button type="button" data-act="btnExport">내보내기</button>
@@ -157,6 +174,7 @@
       </fieldset>
       <fieldset>
         <legend>다른 기기로 옮기기</legend>
+        <button class="btn" type="button" id="backupHistory">이전 일정 백업 다운로드</button>
         <p class="transfer-help">키와 설정을 담은 링크를 만듭니다. 휴대폰이나 다른 브라우저에서 열면 그대로 저장됩니다. localhost에서 만들면 배포 사이트 주소로 만들어집니다.</p>
         <div class="field-row">
           <button type="button" class="btn small" id="btnTransferKeys">키만 링크 복사</button>

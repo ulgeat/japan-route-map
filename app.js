@@ -89,34 +89,7 @@
     try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; }
   }
 
-  // Times are kept as "JST wall-clock as UTC" milliseconds, so getUTC* reads Japan local time.
-  function jstMs(dateStr, hm) {
-    const [y, m, d] = dateStr.split('-').map(Number);
-    const [hh, mm] = (hm || '00:00').split(':').map(Number);
-    return Date.UTC(y, m - 1, d, hh, mm);
-  }
-  function parseIsoJst(iso) {
-    if (!iso) return NaN;
-    return /([zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? Date.parse(iso) + JST : Date.parse(iso + 'Z');
-  }
-  const fmtLocalIso = (ms) => new Date(ms).toISOString().slice(0, 19);
-  const fmtIsoJst = (ms) => fmtLocalIso(ms) + '+09:00';
-  const fmtHM = (ms) => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
-  // today in Japan, wherever the browser is
-  const todayStr = () => new Date(Date.now() + JST).toISOString().slice(0, 10);
-  function addDays(dateStr, n) {
-    const d = new Date(jstMs(dateStr, '00:00') + n * 86400e3);
-    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
-  }
-  function fmtDuration(min) {
-    if (min == null || !isFinite(min)) return '–';
-    min = Math.round(min);
-    if (min < 60) return `${min}분`;
-    return `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`;
-  }
-  const fmtDist = (m) => (m == null ? '' : m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`);
-  const fmtYen = (n) => `${Number(n).toLocaleString('ko-KR')}엔`;
-  const fmtDateShort = (s) => { if (!s) return ''; const [, m, d] = s.split('-'); return `${+m}/${+d}`; };
+  const { jstMs, parseIsoJst, fmtLocalIso, fmtIsoJst, fmtHM, todayStr, addDays, fmtDuration, fmtDist, fmtYen, fmtDateShort, hmMin, dayDeparture, computeSchedule, validState } = JRMSchedule({ JST, MIN, pad, resolveLeg });
 
   function haversine(a, b) {
     const R = 6371e3, rad = Math.PI / 180;
@@ -124,66 +97,7 @@
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(x));
   }
-
-  function encodePolyline(coords) {
-    let lastLat = 0, lastLng = 0, out = '';
-    const enc = (v) => {
-      v = v < 0 ? ~(v << 1) : v << 1;
-      let r = '';
-      while (v >= 0x20) { r += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>= 5; }
-      return r + String.fromCharCode(v + 63);
-    };
-    for (const [lat, lng] of coords) {
-      const a = Math.round(lat * 1e5), b = Math.round(lng * 1e5);
-      out += enc(a - lastLat) + enc(b - lastLng);
-      lastLat = a; lastLng = b;
-    }
-    return out;
-  }
-
-  // Paths are kept as [[lat, lng], …] in memory and as encoded polyline strings in localStorage.
-  const mapRoutes = (entry, f) => (entry?.options ? { ...entry, options: entry.options.map(f) } : f(entry));
-  // Shapes are stored as encoded polylines — also those of the other trips of a grouped route
-  // (route.times[].paths): left as raw arrays they filled localStorage, and the cache then dropped
-  // older entries, so other days' routes were fetched again.
-  const packPaths = (ps) => ps.map((p) => (Array.isArray(p.coords) ? { ...p, coords: encodePolyline(p.coords) } : p));
-  const unpackPaths = (ps) => ps.map((p) => (typeof p.coords === 'string' ? { ...p, coords: decodePolyline(p.coords) } : p));
-  const mapTimes = (r, f) => (r.times ? { times: r.times.map((t) => (t.paths ? { ...t, paths: f(t.paths) } : t)) } : {});
-  const packRoute = (r) => (r?.paths ? { ...r, paths: packPaths(r.paths), ...mapTimes(r, packPaths) } : r);
-  const unpackRoute = (r) => (r?.paths ? { ...r, paths: unpackPaths(r.paths), ...mapTimes(r, unpackPaths) } : r);
-  function packCache(c) {
-    return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, mapRoutes(v, packRoute)]));
-  }
-  function unpackCache(c) {
-    const out = {};
-    for (const [k, v] of Object.entries(c || {})) {
-      // superseded transit entries (single/5-candidate, and tw…tw7: one per pair, Transitous times 9 h off).
-      // Only those: the current key (TRANSIT_KEY) must never match here, or every reload refetches all.
-      if (/^(transit|t5|t10|tall|tw|tw[2-7])\|/.test(k)) continue;
-      if (k.startsWith(`${TRANSIT_KEY}|`) && (oldTransitGeometry(v) || Date.now() - (v?.savedAt || 0) > 14 * 86400e3)) continue;
-      try { out[k] = mapRoutes(v, unpackRoute); } catch { /* skip a damaged entry */ }
-    }
-    return out;
-  }
-  function oldTransitGeometry(route) {
-    return (route?.provider === 'transitous' || route?.provider === 'odpt') && route.geometryVersion !== TRANSIT_GEOMETRY_VERSION;
-  }
-
-  function decodePolyline(str, precision = 5) {
-    const f = 10 ** precision;
-    let i = 0, lat = 0, lng = 0;
-    const out = [];
-    while (i < str.length) {
-      for (let k = 0; k < 2; k++) {
-        let shift = 0, result = 0, b;
-        do { b = str.charCodeAt(i++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
-        const d = result & 1 ? ~(result >> 1) : result >> 1;
-        if (k === 0) lat += d; else lng += d;
-      }
-      out.push([lat / f, lng / f]);
-    }
-    return out;
-  }
+  const { encodePolyline, decodePolyline, mapRoutes, packRoute, unpackRoute, packCache, unpackCache, oldTransitGeometry, pairKey, cacheKey } = JRMCodec({ TRANSIT_KEY, TRANSIT_GEOMETRY_VERSION, fmtLocalIso });
 
   function normColor(c) {
     if (!c) return null;
@@ -217,7 +131,7 @@
   if (!S.googleKey && CFG.googleKey) S.googleKey = CFG.googleKey;
   const naviViaRelay = () => !S.rapidKey && !!CFG.naviProxy;
   let state = null;
-  let cache = unpackCache(load(LS_CACHE, {}));
+  let cache = {};
   // set when the page was opened from a view-only link: nothing is saved, fetched or editable
   let VIEW = false;
   const failures = new Map(); // cacheKey → message (session only, so a retry is always possible)
@@ -228,7 +142,45 @@
   // A shared link (#s=… / #share=…) opens in its own space: its days are kept under their own key, so
   // the visitor's itinerary is untouched and every link is a separate plan (edits stay on this device).
   let stateKey = LS_STATE, SHARED_WS = false;
-  const saveState = () => { if (!VIEW) { store(stateKey, state); liveChanged(); } };
+  let edits;
+  const saves = JRMSaveStatus(LS_CACHE, downloadState);
+  function persistState(force = false) {
+    if (VIEW) return;
+    const sync = live?.sync;
+    const checkpoint = sync && { base: sync.base, rev: sync.rev };
+    return saves.commit(stateKey, state, checkpoint, force);
+  }
+  function saveState(force = false) {
+    if (VIEW) return;
+    edits?.record(state);
+    if (live?.rejected) {
+      live.rejected = false;
+      live.ws?.close(); // reconnect after correcting a rejected edit
+    }
+    liveChanged();
+    return persistState(force);
+  }
+  let cacheTimer;
+  function persistCache() {
+    clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(() => {
+      JRMStore.cache(LS_CACHE, packCache(cache)).catch(() => JRMStore.cache(LS_CACHE, {}).catch(() => {}));
+    }, 250);
+  }
+  async function readPlan(key) {
+    const record = await JRMStore.read(key);
+    if (record.value && !validState(record.value)) throw Error('Invalid saved itinerary');
+    return record;
+  }
+  async function backupHistory() {
+    try {
+      const { history = [] } = await readPlan(stateKey);
+      if (!history.length) return alert('아직 저장된 이전 버전이 없습니다.');
+      const choices = history.map(({at}, i) => (i + 1) + '. ' + new Date(at).toLocaleString('ko-KR'));
+      const n = prompt('다운로드할 이전 일정 번호를 입력하세요. 가져오기로 복원할 수 있습니다.\n' + choices.join('\n'), '1');
+      if (n && history[Number(n) - 1]) downloadState(history[Number(n) - 1].value);
+    } catch { alert('이전 일정을 읽을 수 없습니다.'); }
+  }
   const saveSettings = () => store(LS_SETTINGS, { ...S, googleKey: S.googleKey === CFG.googleKey ? '' : S.googleKey });
 
   function newDay(n, date) {
@@ -301,27 +253,7 @@
     s.innerHTML = t.icon;
     return s;
   }
-  // Coordinates written as strings ("35.68", hand-edited or converted files) become numbers first;
-  // anything else that isn't a real coordinate fails the check instead of breaking later.
-  const coordOk = (v, max) => typeof v === 'number' && isFinite(v) && Math.abs(v) <= max;
-  function validState(s) {
-    if (!s || s.version !== 1 || !Array.isArray(s.days) || !s.days.length) return false;
-    for (const d of s.days) for (const p of (d && Array.isArray(d.stops) ? d.stops : [])) {
-      if (!p) continue;
-      for (const k of ['lat', 'lng']) if (typeof p[k] === 'string' && p[k].trim() !== '' && isFinite(+p[k])) p[k] = +p[k];
-    }
-    return s.days.every((d) => d && d.id && Array.isArray(d.stops) &&
-      (d.date == null || d.date === '' || /^\d{4}-\d\d-\d\d$/.test(d.date)) &&
-      (d.startTime == null || d.startTime === '' || /^\d\d:\d\d$/.test(d.startTime)) &&
-      d.stops.every((p) => p && p.id && coordOk(p.lat, 90) && coordOk(p.lng, 180)));
-  }
 
-  // cache
-  // Transit answers are timetables, so they are kept per departure: the same
-  // pair twice a day (hotel → station at 9:00 and at 18:00) has two entries instead of one that is
-  // refetched back and forth. Walk / drive don't depend on the time.
-  const pairKey = (mode, a, b) => `${mode === 'transit' ? TRANSIT_KEY : mode}|${(+a.lat).toFixed(5)},${(+a.lng).toFixed(5)}|${(+b.lat).toFixed(5)},${(+b.lng).toFixed(5)}`;
-  const cacheKey = (mode, a, b, depMs) => pairKey(mode, a, b) + (mode === 'transit' && depMs != null ? `|${fmtLocalIso(depMs).slice(0, 16)}` : '');
   const TIMES_PER_PAIR = 4;
   function cachePut(key, route) {
     route.savedAt = Date.now();
@@ -337,13 +269,7 @@
       const same = Object.keys(cache).filter((k) => k.startsWith(`${pair}|`)).sort((x, y) => (cache[y].savedAt || 0) - (cache[x].savedAt || 0));
       same.slice(TIMES_PER_PAIR).forEach((k) => delete cache[k]);
     }
-    for (let tries = 0; tries < 20; tries++) {
-      if (store(LS_CACHE, packCache(cache))) return;
-      // over quota: drop the oldest quarter and retry
-      const keys = Object.keys(cache).sort((x, y) => (cache[x].savedAt || 0) - (cache[y].savedAt || 0));
-      if (keys.length <= 1) return;
-      keys.slice(0, Math.ceil(keys.length / 4)).forEach((k) => delete cache[k]);
-    }
+    persistCache();
   }
 
   // ── fixtures (mock mode) ─────────────────────────────────
@@ -1871,150 +1797,7 @@
   }
   const rideMin = (r) => (r.durationMin == null ? null : r.durationMin - startWait(r));
 
-  // ── fares where the timetable feed has none (Transitous): estimated from each operator's distance table ──
-  // [up to km, IC fare in yen]…, distance = the ride's track length (its line on the map). JR rides one after
-  // another make one fare (JR's through fare); each other operator charges its own; Tokyo Metro and Toei in
-  // a row are 70 yen less (their transfer discount). Operators with no table here count as unknown.
-  // JR West 幹線 (also used for JR Central / Kyushu / Hokkaido / Shikoku) and its Osaka 電車特定区間, from
-  // jr-group.jp/nishinihon-fare (2026-12); JR East from 2026-03-14 (its tables to 40 km; beyond, JR West's
-  // scaled by their 40 km ratio 715/680: Tokyo–Totsuka 41 km comes out 810 for the real 803).
-  const JRW_FARES = [[3,150],[6,190],[10,200],[15,240],[20,330],[25,420],[30,510],[35,590],[40,680],[45,770],[50,860],[60,990],[70,1170],[80,1340],[90,1520],[100,1690],[120,1980],[140,2310],[160,2640],[180,3080],[200,3410],[220,3740],[240,4070],[260,4510],[280,4840],[300,5170],[320,5500],[340,5720],[360,6050],[380,6380],[400,6600],[420,6930],[440,7150],[460,7480],[480,7700],[500,8030],[520,8360],[540,8580],[560,8910],[580,9130],[600,9460],[640,9790],[680,10010],[720,10340],[760,10670],[800,11000],[840,11330],[880,11550],[920,11880],[960,12210],[1000,12540],[1040,12870],[1080,13200],[1120,13420],[1160,13750],[1200,14080],[1240,14410],[1280,14740],[1320,15070],[1360,15290],[1400,15620],[1440,15950],[1480,16280],[1520,16610],[1560,16830],[1600,17160],[1640,17490],[1680,17820],[1720,18150],[1760,18480],[1800,18700],[1840,19030],[1880,19360],[1920,19690],[1960,20020],[2000,20240],[2040,20570],[2080,20900],[2120,21230],[2160,21560],[2200,21890],[2240,22110],[2280,22440],[2320,22770],[2360,23100],[2400,23430],[2440,23650],[2480,23980],[2520,24310],[2560,24640],[2600,24970],[2640,25300],[2680,25520],[2720,25850],[2760,26180],[2800,26510],[2840,26840],[2880,27060],[2920,27390],[2960,27720],[3000,28050],[3040,28380],[3080,28710],[3120,28930],[3160,29260],[3200,29590],[3240,29920],[3280,30250],[3320,30580],[3360,30800],[3400,31130]];
-  const JRW_OSAKA_FARES = [[3,150],[6,180],[10,200],[15,240],[20,320],[25,410],[30,490],[35,580],[40,660],[45,750],[50,840],[60,960],[70,1120],[80,1300],[90,1460],[100,1640],[120,1880],[140,2210],[160,2540],[180,2870],[200,3200],[220,3640],[240,3970],[260,4300],[280,4630],[300,4960],[320,5290],[340,5510],[360,5840],[380,6060],[400,6390]];
-  const JRE_FARES = [[3,155],[6,199],[10,209],[15,253],[20,341],[25,440],[30,528],[35,616],[40,715]];
-  const FARE_TABLES = {
-    metro: [[6,178],[11,209],[19,252],[27,293],[40,324]], // Tokyo Metro
-    toei: [[4,178],[9,220],[15,272],[21,325],[27,377],[46,430]], // Toei subway
-    osaka: [[3,190],[7,240],[13,290],[19,340],[9999,390]], // Osaka Metro
-    // the rest from each operator's Japanese Wikipedia fare table (IC where it has one), 2026-12-09
-    keio: [[4,140],[6,160],[9,188],[12,209],[15,230],[19,273],[24,314],[30,356],[37,388],[44,409],[52,430]],
-    odakyu: [[6,167],[9,199],[13,230],[17,261],[21,293],[25,324],[29,356],[33,387],[37,429],[41,472],[46,513],[51,555],[56,607],[61,649],[66,692],[71,743],[76,796],[81,848],[83,901]],
-    tokyu: [[3,140],[7,180],[11,227],[15,250],[20,288],[25,309],[30,347],[35,381],[40,430],[45,469],[50,500],[56,531]],
-    seibu: [[4,169],[8,207],[12,245],[16,284],[20,323],[24,362],[28,402],[32,442],[36,483],[40,521],[44,557],[48,592],[52,627],[56,657],[60,683],[64,709],[68,735],[72,758],[76,781],[81,800]],
-    tobu: [[4,157],[7,178],[10,209],[15,261],[20,324],[25,377],[30,429],[35,481],[40,534],[45,607],[50,670],[60,743],[70,827],[80,912],[90,995],[100,1089],[120,1225],[140,1393],[178,1581]],
-    keisei: [[3,146],[5,167],[10,199],[15,272],[20,335],[25,387],[30,450],[35,502],[40,555],[45,618],[50,681],[55,743],[60,796],[65,859],[70,912]],
-    keikyu: [[3,150],[6,180],[10,228],[15,277],[20,313],[25,347],[30,403],[35,455],[40,510],[45,566],[50,650],[55,667],[60,710],[67,740]],
-    sotetsu: [[7,188],[11,209],[15,241],[19,272],[23,293],[26,324]],
-    tx: [[3,180],[5,230],[7,271],[9,320],[11,362],[13,412],[15,454],[18,513],[21,574],[24,626],[27,688],[30,741],[33,800],[36,853],[39,913],[42,966],[45,1018],[48,1070],[51,1123],[54,1175],[57,1227],[59,1280]],
-    rinkai: [[3,210],[6,272],[9,335],[13,398]],
-    yurikamome: [[2,189],[5,251],[8,325],[15,388]],
-    monorail: [[1.5,177],[4.5,229],[7.5,317],[10.5,388],[13.5,458],[17.8,519]],
-    yokohama: [[3,210],[7,242],[11,272],[15,304],[19,335],[23,367],[27,398],[31,430],[35,462],[39,492],[43,524],[45,555]],
-    hankyu: [[4,170],[9,200],[14,240],[19,280],[26,290],[33,330],[42,390],[51,410],[60,480],[70,540],[76,640]],
-    hanshin: [[4,160],[8,200],[13,250],[18,280],[24,300],[30,320],[34,330]],
-    keihan: [[3,180],[7,240],[12,320],[17,360],[22,400],[28,420],[34,440],[40,460],[46,480],[52,490],[54,500]],
-    kintetsu: [[3,180],[6,240],[10,300],[14,360],[18,430],[22,490],[26,530],[30,590],[35,680],[40,760],[45,830],[50,910],[55,1000],[60,1070],[65,1140],[70,1210],[75,1290],[80,1370],[85,1450],[90,1530],[95,1600],[100,1670],[110,1740],[120,1880],[130,2040],[140,2170],[150,2310],[160,2430],[170,2560],[180,2710],[190,2860],[200,3000],[210,3130],[220,3280],[230,3410],[240,3560],[250,3690]],
-    nankai: [[3,180],[7,240],[11,290],[15,370],[19,420],[23,490],[27,540],[31,610],[35,650],[39,690],[44,740],[49,790],[54,850],[59,880],[64,930],[69,970],[74,1010],[80,1060],[86,1090],[92,1140],[98,1190],[104,1230],[110,1280],[116,1320],[122,1360],[128,1400]],
-    meitetsu: [[3,180],[4,210],[7,250],[8,270],[12,330],[16,400],[20,460],[24,510],[28,570],[32,630],[36,690],[40,750],[44,830],[48,900],[52,980],[56,1050],[60,1120],[64,1190],[68,1270],[72,1320],[76,1380],[80,1430],[85,1500],[90,1550],[95,1610],[100,1670],[110,1760],[120,1860],[130,1950],[143,2050]],
-    kyoto: [[3,220],[7,260],[11,290],[15,330],[9999,360]], // Kyoto subway
-    nagoya: [[3,210],[7,240],[11,270],[15,310],[9999,340]], // Nagoya subway
-    fukuoka: [[3,210],[7,260],[11,300],[15,340],[19,360],[9999,380]], // Fukuoka subway
-    kitakyu: [[2,100],[4,130],[6,140],[8,160],[10,180]], // Kita-Osaka Kyuko
-  };
-  // (feeds that name an operator in English: to the ids above)
-  const FARE_ALIASES = [[/keio/i, 'keio'], [/odakyu/i, 'odakyu'], [/tokyu/i, 'tokyu'], [/seibu/i, 'seibu'], [/tobu/i, 'tobu'],
-    [/keisei/i, 'keisei'], [/keikyu|keihin kyuko/i, 'keikyu'], [/sotetsu|sagami railway/i, 'sotetsu'], [/tsukuba|metropolitan intercity/i, 'tx'],
-    [/rinkai/i, 'rinkai'], [/yurikamome/i, 'yurikamome'], [/monorail/i, 'monorail'], [/yokohama.*(subway|municipal|transportation)/i, 'yokohama'], [/hankyu/i, 'hankyu'],
-    [/hanshin/i, 'hanshin'], [/keihan/i, 'keihan'], [/kintetsu|kinki nippon/i, 'kintetsu'], [/nankai/i, 'nankai'], [/meitetsu|nagoya railroad/i, 'meitetsu'],
-    [/kyoto.*(subway|municipal)/i, 'kyoto'], [/nagoya.*(subway|municipal)/i, 'nagoya'], [/fukuoka.*(subway|municipal)/i, 'fukuoka'], [/kita.?osaka/i, 'kitakyu']];
-  const tableFare = (table, km) => (table.find(([k]) => km <= k) || table.at(-1))[1];
-  function jrFare(company, km, at) {
-    if (company === 'jre') return km <= 40 ? tableFare(JRE_FARES, km) : Math.round(tableFare(JRW_FARES, km) * 715 / 680);
-    const osaka = at && at[0] > 34.3 && at[0] < 35.1 && at[1] > 135 && at[1] < 135.9;
-    return tableFare(company === 'jrw' && osaka && km <= 400 ? JRW_OSAKA_FARES : JRW_FARES, km);
-  }
-  const pathKm = (coords = []) => coords.reduce((sum, p, i) => (i ? sum + haversine({ lat: coords[i - 1][0], lng: coords[i - 1][1] }, { lat: p[0], lng: p[1] }) : 0), 0) / 1000;
-  // which fare a ride pays: 'jre' / 'jrw' / … (any JR), or an operator with a table, else null
-  function fareOperator(s) {
-    let id = companyKey(s.company);
-    if (!FARE_TABLES[id] && !/^jr/.test(id || '')) id = FARE_ALIASES.find(([re]) => re.test(s.company || ''))?.[1] || id;
-    if (!id || !(/^jr/.test(id) || FARE_TABLES[id])) {
-      if (!/^JR$/i.test(String(s.company || '').trim())) return null;
-      // (the numbered feed calls every JR company "JR": the one at the station, else east or west of Atami)
-      id = (stationsData && s.fromCoord && companyKey(jrNear(s.fromCoord))) || (s.fromCoord?.[1] > 139 ? 'jre' : 'jrw');
-    }
-    return /^jr/.test(id) || FARE_TABLES[id] ? id : null;
-  }
-  // Through services: a train of one operator runs on into another's line (a Tokyu train from Jiyugaoka to
-  // Ikebukuro is on Tokyo Metro from Shibuya), and each pays its own part. Where they meet: [a, b, station].
-  const THROUGH_AT = [['tokyu', 'metro', '渋谷'], ['tokyu', 'metro', '中目黒'], ['tokyu', 'metro', '目黒'], ['tokyu', 'toei', '目黒'],
-    ['tobu', 'metro', '和光市'], ['tobu', 'metro', '北千住'], ['tobu', 'metro', '押上'], ['seibu', 'metro', '小竹向原'],
-    ['odakyu', 'metro', '代々木上原'], ['jre', 'metro', '中野'], ['jre', 'metro', '西船橋'], ['jre', 'metro', '綾瀬'],
-    ['toei', 'keisei', '押上'], ['toei', 'keikyu', '泉岳寺'], ['toei', 'keio', '新宿'], ['sotetsu', 'tokyu', '新横浜'],
-    ['sotetsu', 'jre', '羽沢横浜国大'], ['hankyu', 'osaka', '天神橋筋六丁目'], ['kintetsu', 'osaka', '長田'],
-    ['kitakyu', 'osaka', '江坂'], ['hanshin', 'kintetsu', '大阪難波']];
-  const opsNear = (c) => new Set(stationsData.stations
-    .filter((st) => haversine({ lat: c[0], lng: c[1] }, { lat: st[3], lng: st[4] }) < 350).flatMap((st) => st[6] || []));
-  // [[operator, km]…]: the ride as one part, or split where it ran on into the other operator's line
-  function throughParts(s, op, km, coords) {
-    if (!stationsData || !s.fromCoord || !s.toCoord || !coords?.length) return [[op, km]];
-    const from = opsNear(s.fromCoord), to = opsNear(s.toCoord);
-    if (from.has(op) === to.has(op)) return [[op, km]];
-    const pair = (x) => THROUGH_AT.filter(([a, b]) => (a === op && b === x) || (b === op && a === x));
-    const other = [...(from.has(op) ? to : from)].find((x) => pair(x).length);
-    if (!other) return [[op, km]];
-    // (the meeting stations the line passes; a train boarded on its own line ran on after the last one it passed
-    // (Jiyugaoka → Nakameguro → Shibuya: Shibuya), one boarded on the other line came onto its own at the first)
-    const passed = [];
-    for (const [, , name] of pair(other)) {
-      for (const st of stationsData.stations) {
-        if (st[0] !== name || (!st[6]?.includes(op) && !st[6]?.includes(other))) continue;
-        let near = null;
-        coords.forEach((p, i) => {
-          const d = haversine({ lat: p[0], lng: p[1] }, { lat: st[3], lng: st[4] });
-          if (d < 500 && (!near || d < near.d)) near = { d, i };
-        });
-        if (near) passed.push(near.i);
-      }
-    }
-    const best = passed.length ? { i: from.has(op) ? Math.max(...passed) : Math.min(...passed) } : null;
-    if (!best || best.i === 0 || best.i === coords.length - 1) return [[op, km]];
-    const first = Math.min(km, pathKm(coords.slice(0, best.i + 1)));
-    return from.has(op) ? [[op, first], [other, km - first]] : [[other, first], [op, km - first]];
-  }
-  // (the airport lines' 加算運賃: JR Hineno–Kansai Airport 220, Nankai 230)
-  const nearKix = (c) => c && haversine({ lat: c[0], lng: c[1] }, { lat: 34.4347, lng: 135.2440 }) < 2500;
-
-  // { yen, approx, unknown } for a route: its own fare when it has one, else the estimate; null for no rides
-  const fareMemo = new WeakMap();
-  function routeFare(r) {
-    if (!r) return null;
-    if (r.fare != null) return { yen: r.fare, approx: false, unknown: 0 };
-    if (fareMemo.has(r)) return fareMemo.get(r);
-    const rides = (r.steps || []).filter((s) => s.kind === 'rail' && !s.flight);
-    const solids = (r.paths || []).filter((p) => p.style === 'solid'); // (the k-th ride is the k-th solid line)
-    let yen = 0, unknown = 0, group = null, last = null;
-    const parts = [];
-    const close = () => {
-      if (!group) return;
-      // (fares go by whole km, rounded up; the line on the map measures a little over the official km
-      // (Jiyugaoka–Shibuya 7.03 for 7.0), which must not tip it into the next band)
-      const km = Math.max(1, Math.ceil(group.km - 0.15));
-      yen += group.sys === 'jr' ? jrFare(group.co, km, group.at) : tableFare(FARE_TABLES[group.sys], km);
-      if (group.kix) yen += group.sys === 'jr' ? 220 : group.sys === 'nankai' ? 230 : 0;
-      if ((last === 'metro' && group.sys === 'toei') || (last === 'toei' && group.sys === 'metro')) yen -= 70;
-      last = group.sys;
-      group = null;
-    };
-    rides.forEach((s, k) => {
-      if (s.bus) { close(); last = null; if (s.fare) yen += s.fare; else unknown++; return; }
-      const co = fareOperator(s);
-      if (!co) { close(); last = null; unknown++; return; }
-      const coords = solids[k]?.coords, km = s.distanceM ? s.distanceM / 1000 : pathKm(coords);
-      const kix = nearKix(s.fromCoord) || nearKix(s.toCoord);
-      for (const [op, part] of throughParts(s, co, km, coords)) {
-        parts.push(`${op} ${part.toFixed(2)}km`);
-        const sys = /^jr/.test(op) ? 'jr' : op;
-        if (group?.sys === sys) { group.km += part; group.kix ||= kix; }
-        else { close(); group = { sys, co: op, km: part, at: s.fromCoord, kix }; }
-      }
-    });
-    close();
-    const out = rides.length ? { yen, approx: true, unknown, ...(params.has('debug') && { parts }) } : null;
-    if (stationsData || !rides.some((s) => /^JR$/i.test(String(s.company || '').trim()))) fareMemo.set(r, out);
-    return out;
-  }
-  // a fare for display: "178엔", "약 178엔", "약 178엔+" (some rides not counted), or null
-  const fareText = (f) => (f && (f.yen || !f.approx) ? `${f.approx ? '약 ' : ''}${fmtYen(f.yen)}${f.unknown ? '+' : ''}` : null);
+  const { routeFare, fareText } = JRMFares({ params, fmtYen, haversine, companyKey: op => companyKey(op), jrNear, getStations: () => stationsData });
   // minutes from the asked departure to arrival, waiting included: a train 101 minutes later that rides
   // 4 minutes shorter is not the better choice (every candidate of a leg was asked for the same time)
   function arriveMin(r) {
@@ -2532,7 +2315,6 @@
   const customKindLabel = (k) => CUSTOM_KINDS.find(([id]) => id === k)?.[1] || '기타';
   const placeKey = (p) => `${(+p.lat).toFixed(5)},${(+p.lng).toFixed(5)}`;
   const customKey = (a, b) => `${pairKey('custom', a, b)}|${b.id}`;
-  const hmMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
   function customRoute(c, a, b) {
     const fixed = hmMin(c.dep) != null && hmMin(c.arr) != null;
     const min = fixed ? (hmMin(c.arr) - hmMin(c.dep) + 1440) % 1440 : Math.max(0, Math.round(Number(c.min) || 0));
@@ -2599,50 +2381,6 @@
     return { a, b, mode, key, route, options, pick, status, depMs, arrMs, shiftMs, error };
   }
 
-  function dayDeparture(day) {
-    const first = day.stops[0], start = day.startTime || '';
-    if (day.startIsDeparture || !first) return { time: start, offset: day.startDayOffset || 0 };
-    const startMin = hmMin(start), fixedMin = hmMin(first.depTime);
-    if (fixedMin != null && day.date) {
-      return { time: first.depTime, offset: startMin != null && fixedMin < startMin - 720 ? 1 : 0 };
-    }
-    // Older plans also counted the first place's stay before the initial trip.
-    const stay = Number(first.stayMin) || 0;
-    if (!day.date || startMin == null || day.stops.length === 1 || !stay) return { time: start, offset: 0 };
-    const departure = (startMin + stay) * MIN;
-    return { time: fmtHM(departure), offset: Math.floor(departure / 86400e3) };
-  }
-
-  function computeSchedule(day, migrateLegacy = false) {
-    const out = { stops: [], legs: [] };
-    const { time, offset } = dayDeparture(day);
-    let t = day.date && time ? jstMs(day.date, time) + offset * 86400e3 : null;
-    if (day.stops.length) out.stops.push({ arr: t, dep: t, stayMin: null, legacyStayMin: null, late: 0 });
-    for (let i = 1; i < day.stops.length; i++) {
-      const s = day.stops[i], leg = resolveLeg(day.stops[i - 1], s, t);
-      out.legs.push(leg);
-      const arr = leg.arrMs;
-      let stayMin = Number(s.stayMin) || 0, dep = null, legacyStayMin = null;
-      if (s.depTime && day.date) {
-        dep = jstMs(day.date, s.depTime);
-        if (arr != null) {
-          while (dep < arr - 12 * 3600e3) dep += 86400e3;
-          // Use the default stay if the old departure is already before arrival.
-          // Round up fractional minutes so a valid departure keeps its displayed minute.
-          stayMin = dep < arr ? 60 : Math.ceil((dep - arr) / MIN);
-          if (migrateLegacy) {
-            legacyStayMin = stayMin;
-            dep = arr + stayMin * MIN;
-          }
-        } else stayMin = null; // keep the old departure until an arrival makes conversion possible
-      } else if (arr != null) {
-        dep = arr + stayMin * MIN;
-      }
-      out.stops.push({ arr, dep, stayMin, legacyStayMin, late: arr != null && dep < arr ? Math.round((arr - dep) / MIN) : 0 });
-      t = dep;
-    }
-    return out;
-  }
 
   function canFetch(mode) {
     if (MOCK) return '';
@@ -7672,8 +7410,9 @@
       })()));
   }
 
-  function exportJson() {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  function exportJson() { downloadState(state); }
+  function downloadState(value) {
+    const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
     const a = h('a', { href: URL.createObjectURL(blob), download: `japan-route-map-${todayStr()}.json` });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -7694,7 +7433,7 @@
       }
       if (!confirm(`일정 ${data.days.length}일치를 불러옵니다. 지금 일정은 덮어씁니다.`)) return;
       if (!data.days.some((d) => d.id === data.activeDayId)) data.activeDayId = data.days[0].id;
-      state = data; saveState(); render();
+      state = data; saveState(true); render();
     } catch (e) {
       alert(`불러오기 실패: ${e.message}`);
     }
@@ -7703,7 +7442,7 @@
   function clearCache() {
     const n = Object.keys(cache).length;
     if (!confirm(`저장된 경로 ${n}건을 지우고 다시 조회할까요?`)) return;
-    cache = {}; store(LS_CACHE, cache); failures.clear(); render();
+    cache = {}; persistCache(); failures.clear(); render();
   }
 
   // settings
@@ -7741,7 +7480,7 @@
     // transit answers depend on which routers (and buses) were on: fetch them again
     if (routing() !== prevRouting) {
       for (const k of Object.keys(cache)) if (k.startsWith(`${TRANSIT_KEY}|`)) delete cache[k];
-      store(LS_CACHE, packCache(cache));
+      persistCache();
     }
     render();
   }
@@ -8183,290 +7922,7 @@
     return (await res.json()).id;
   }
 
-  // ── 사진으로 공유: the day as one tall picture (title, its map, the timeline), always in the light theme ──
-  const PIC = { w: 1080, pad: 56, ink: '#18191b', ink2: '#4a4d52', muted: '#80848b', rail: '#d0d0cb', soft: '#f1f1ee', alt: '#5b5bd6', accent: '#c8102e' };
-  const picFont = (weight, px) => `${weight} ${px}px "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
-  // lines that fit maxW: at spaces when it can, inside a word when one word is too long; '\n' starts a new line
-  function picWrap(ctx, text, maxW) {
-    const out = [];
-    for (const para of String(text).split('\n')) {
-      let line = '';
-      for (const word of para.split(/(?<=\s)/)) {
-        if (ctx.measureText(line + word).width <= maxW) { line += word; continue; }
-        if (line) out.push(line.trimEnd());
-        line = '';
-        for (const ch of word) {
-          if (ctx.measureText(line + ch).width > maxW && line) { out.push(line); line = ''; }
-          line += ch;
-        }
-      }
-      out.push(line.trimEnd());
-    }
-    return out;
-  }
-  const picImage = (src) => new Promise((resolve) => {
-    const im = new Image();
-    im.onload = () => resolve(im.naturalWidth ? im : null);
-    im.onerror = () => resolve(null);
-    im.src = src;
-  });
-  function picRound(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h);
-  }
-
-  // The day's map at a fixed size, fitted to its places: a second, hidden map with the page map's style
-  // (its route lines included) so the view on screen does not matter. Pins are drawn after (they are
-  // HTML markers, not in the map's canvas). null without the vector map.
-  async function picMap(cssW, cssH) {
-    const main = mapView?.map, model = mapView?.model;
-    // (not isStyleLoaded(): that is false while any tile or image is still coming, and the map was skipped)
-    if (!(mapView instanceof MapLibreView) || !main || !model?.stops?.length || !window.maplibregl) return null;
-    let style;
-    try { style = main.getStyle(); } catch { return null; }
-    if (!style?.sources) return null;
-    const lines = model.paths.filter((p) => p.coords.length > 1);
-    if (style.sources['jrm-paths']) {
-      style.sources['jrm-paths'].data = { type: 'FeatureCollection', features: lines.map((p) => ({
-        type: 'Feature', properties: { color: p.color, style: p.style || 'solid', ride: p.ride || '', rail: !!p.rail && p.style === 'solid' },
-        geometry: { type: 'LineString', coordinates: p.coords.map(([lat, lng]) => [lng, lat]) },
-      })) };
-    }
-    if (style.sources['jrm-line']) style.sources['jrm-line'].data = { type: 'FeatureCollection', features: [] };
-    const box = h('div', { style: `position:fixed;left:-10000px;top:0;width:${cssW}px;height:${cssH}px`, 'aria-hidden': 'true' });
-    document.body.append(box);
-    const map = new window.maplibregl.Map({
-      container: box, style, pixelRatio: 2, preserveDrawingBuffer: true, interactive: false, attributionControl: false,
-      fadeDuration: 0, localIdeographFontFamily: 'sans-serif',
-    });
-    // (images the page map added itself: station marks, line badges, the walking dot)
-    map.on('styleimagemissing', (e) => {
-      const im = main.getImage?.(e.id);
-      if (im && !map.hasImage(e.id)) try { map.addImage(e.id, im.data, { pixelRatio: im.pixelRatio, sdf: im.sdf }); } catch { /* skip */ }
-    });
-    const settle = (ev, ms) => new Promise((resolve) => { const t = setTimeout(resolve, ms); map.once(ev, () => { clearTimeout(t); resolve(); }); });
-    try {
-      await settle('load', 15000);
-      const pts = [...model.stops.map((s) => [s.lng, s.lat]), ...lines.flatMap((p) => p.coords.map(([lat, lng]) => [lng, lat]))];
-      const b = pts.reduce((acc, p) => acc.extend(p), new window.maplibregl.LngLatBounds(pts[0], pts[0]));
-      map.fitBounds(b, { padding: 36, maxZoom: 15.5, duration: 0 });
-      map.getSource('jrm-arrows')?.setData(railArrows(map, lines));
-      await settle('idle', 15000);
-      const shot = document.createElement('canvas');
-      shot.width = map.getCanvas().width;
-      shot.height = map.getCanvas().height;
-      shot.getContext('2d').drawImage(map.getCanvas(), 0, 0);
-      const pins = pinGroups(model.stops).map((g) => ({ ...g, at: map.project([g.lng, g.lat]) }));
-      return { canvas: shot, pins, scale: shot.width / cssW };
-    } catch (e) {
-      console.warn('picture map', e);
-      return null;
-    } finally {
-      map.remove();
-      box.remove();
-    }
-  }
-
-  // what a route between two places says in the picture: a summary and the rides (mark, name, minutes)
-  function picLeg(leg) {
-    const r = leg.route;
-    if (!r) return { mode: leg.mode, walk: leg.mode === 'walk', text: leg.status === 'empty' ? '입력한 경로 없음'
-      : leg.status === 'fail' ? '경로 없음' : '경로 찾는 중', rides: [] };
-    const bits = [];
-    const rides = r.steps.filter((s) => s.kind === 'rail' || s.bus || s.flight);
-    const walkOnlyTransit = leg.mode === 'transit' && !rides.length;
-    bits.push(`${walkOnlyTransit ? '도보' : MODE_LABEL[leg.mode] || ''} ${fmtDuration(rideMin(r))}`.trim());
-    if (leg.mode === 'transit' && rides.length) bits.push(r.transfers ? `환승 ${r.transfers}회` : '환승 없음');
-    if (leg.mode === 'transit' && rides.length) { const t = fareText(routeFare(r)); if (t) bits.push(`운임 ${t}`); }
-    else if (r.fare != null) bits.push(`운임 ${fmtYen(r.fare)}`);
-    if (r.distanceM != null && leg.mode !== 'transit') bits.push(fmtDist(r.distanceM));
-    return {
-      mode: leg.mode, walk: walkOnlyTransit || leg.mode === 'walk', color: rides[0]?.color,
-      text: bits.join(' · '),
-      rides: rides.map((s) => {
-        let name;
-        if (s.bus) name = `${busRouteKo(s.route, s.company)} 버스`;
-        else if (s.flight) name = '항공편';
-        else { const el = jk(s.line, 'line', null, ''); el?.querySelector('.ja')?.remove(); name = el?.textContent.trim() || s.line; }
-        const from = koOf(s.from, 'station') || s.from, to = koOf(s.to, 'station') || s.to;
-        const src = s.bus || s.flight ? null : lineIcon(s) || (!lineSymbol(s) && operatorLogoKey(s)) || null;
-        return { name, sub: [from && to ? `${from} → ${to}` : '', s.min != null ? `${s.min}분` : ''].filter(Boolean).join(' · '),
-          color: s.color || PIC.muted, sym: s.bus || s.flight ? '' : lineSymbol(s) || '', src };
-      }),
-    };
-  }
-
-  // the route's mark on the rail: a white disc with walking / car / plane / bus, or a dot of the first ride's colour
-  const iconPath = (name) => new Path2D((ICONS[name].match(/ d="([^"]+)"/) || [])[1] || '');
-  function picLegIcon(ctx, x, y, leg) {
-    ctx.beginPath(); ctx.arc(x, y, 19, 0, Math.PI * 2);
-    ctx.fillStyle = '#fff'; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = PIC.rail; ctx.stroke();
-    const name = leg.walk ? 'walk' : leg.mode === 'drive' ? 'car' : null;
-    if (name) {
-      ctx.save(); ctx.translate(x - 12, y - 12); ctx.fillStyle = PIC.ink2; ctx.fill(iconPath(name)); ctx.restore();
-    } else {
-      ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fillStyle = leg.color || PIC.muted; ctx.fill();
-    }
-  }
-
-  async function dayPicture(day, { notes = true } = {}) {
-    const sched = computeSchedule(day);
-    const W = PIC.w, P = PIC.pad, timeR = 158, dotX = 200, dotR = 24, textX = 248, textW = W - P - textX;
-    const legs = sched.legs.map(picLeg);
-    // the timeline: what each place and route takes, laid out once to know the height, then drawn
-    const fares = sched.legs.map((l) => routeFare(l.route)).filter(Boolean);
-    const fare = fares.reduce((s, f) => s + f.yen, 0), fareUnknown = fares.some((f) => f.unknown || (f.approx && !f.yen));
-    const fareApprox = fares.some((f) => f.approx && f.yen);
-    const moveMin = sched.legs.reduce((s, l) => s + (l.route ? rideMin(l.route) || 0 : 0), 0);
-    const first = sched.stops[0]?.arr, last = sched.stops.at(-1)?.arr;
-    const date = day.date ? new Date(`${day.date}T00:00:00`) : null;
-    const dateText = date ? `${date.getMonth() + 1}월 ${date.getDate()}일 (${'일월화수목금토'[date.getDay()]})` : '';
-    const span = first != null && last != null ? `${fmtHM(first)} ~ ${fmtHM(last)}` : '';
-    // (fares known for none of the rides: no fare at all rather than "0엔"; some unknown: "+")
-    const stats = [`장소 ${day.stops.length}곳`, moveMin ? `이동 ${fmtDuration(moveMin)}` : '', fare ? `운임 ${fareApprox ? '약 ' : ''}${fmtYen(fare)}${fareUnknown ? '+' : ''}` : ''].filter(Boolean).join(' · ');
-    const allText = [day.title, dateText, span, stats, '일본 여행 경로 지도', ...day.stops.flatMap((s) => [s.name, notes ? s.note || '' : '', tagOf(s)?.label || '']),
-      ...legs.flatMap((l) => [l.text, ...l.rides.flatMap((r) => [r.name, r.sub, r.sym])]), '0123456789:→·~ 안분'].join('');
-    try { await Promise.all([400, 600, 700, 800].map((w) => document.fonts.load(picFont(w, 30), allText))); } catch { /* system font then */ }
-    const map = await picMap(484, 340);
-    const marks = new Map();
-    await Promise.all([...new Set(legs.flatMap((l) => l.rides.map((r) => r.src)).filter(Boolean))].map(async (src) => marks.set(src, await picImage(src))));
-
-    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
-    const layout = (draw, rail) => {
-      let y = P;
-      const text = (str, x, yy, font, color, align = 'left') => { if (!draw) return; ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.fillText(str, x, yy); };
-      // header
-      ctx.font = picFont(800, 54);
-      for (const l of picWrap(ctx, day.title || '일정', W - P * 2)) { y += 62; text(l, P, y, picFont(800, 54), PIC.ink); }
-      if (dateText || span) { y += 46; text([dateText, span].filter(Boolean).join('  '), P, y, picFont(500, 30), PIC.muted); }
-      y += 32;
-      // map
-      if (map) {
-        const mw = W - P * 2, mh = Math.round(mw * map.canvas.height / map.canvas.width);
-        if (draw) {
-          ctx.save(); picRound(ctx, P, y, mw, mh, 28); ctx.clip();
-          ctx.drawImage(map.canvas, P, y, mw, mh);
-          const k = mw / map.canvas.width * map.scale;
-          for (const pin of map.pins) {
-            const x = P + pin.at.x * k, py = y + pin.at.y * k, label = pin.label, color = pin.tag?.color || PIC.accent;
-            ctx.font = picFont(800, 22);
-            const pw = Math.max(40, ctx.measureText(label).width + 22);
-            picRound(ctx, x - pw / 2, py - 20, pw, 40, 20);
-            ctx.fillStyle = color; ctx.fill();
-            ctx.lineWidth = 4; ctx.strokeStyle = '#fff'; ctx.stroke();
-            text(label, x, py + 8, picFont(800, 22), '#fff', 'center');
-          }
-          ctx.restore();
-          picRound(ctx, P, y, mw, mh, 28); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.08)'; ctx.stroke();
-        }
-        y += mh + 48;
-      }
-      // timeline (the rail behind the numbers first, from where the measuring pass put them)
-      // (a walk is dotted, as on the map; anything else a solid line)
-      if (draw && rail?.length > 1) {
-        ctx.fillStyle = PIC.rail;
-        rail.slice(1).forEach((to, j) => {
-          const from = rail[j];
-          if (!legs[j]?.walk) { ctx.fillRect(dotX - 3, from, 6, to - from); return; }
-          for (let yy = from + 34; yy < to - 30; yy += 15) { ctx.beginPath(); ctx.arc(dotX, yy, 3.5, 0, Math.PI * 2); ctx.fill(); }
-        });
-      }
-      const dots = [];
-      day.stops.forEach((s, i) => {
-        if (i > 0) {
-          const leg = legs[i - 1];
-          y += 6;
-          ctx.font = picFont(600, 27);
-          picWrap(ctx, leg.text, textW).forEach((l, k) => {
-            y += 38;
-            text(l, textX, y, picFont(600, 27), PIC.ink2);
-            if (k === 0 && draw) picLegIcon(ctx, dotX, y - 9, leg); // on the rail, level with the route's line
-          });
-          for (const ride of leg.rides) {
-            y += 16;
-            const top = y, markS = 40;
-            if (draw) {
-              const im = ride.src && marks.get(ride.src);
-              if (im) ctx.drawImage(im, textX, top, markS, markS);
-              else {
-                ctx.beginPath(); ctx.arc(textX + markS / 2, top + markS / 2, markS / 2, 0, Math.PI * 2); ctx.fillStyle = ride.color; ctx.fill();
-                if (ride.sym) { ctx.font = picFont(800, ride.sym.length > 2 ? 14 : 18); text(ride.sym, textX + markS / 2, top + markS / 2 + 6, ctx.font, '#fff', 'center'); }
-              }
-            }
-            ctx.font = picFont(700, 28);
-            const nameLines = picWrap(ctx, ride.name, textW - markS - 14);
-            nameLines.forEach((l, k) => text(l, textX + markS + 14, top + 30 + k * 36, picFont(700, 28), PIC.ink));
-            y = top + 30 + (nameLines.length - 1) * 36;
-            if (ride.sub) {
-              ctx.font = picFont(500, 24);
-              for (const l of picWrap(ctx, ride.sub, textW - markS - 14)) { y += 34; text(l, textX + markS + 14, y, picFont(500, 24), PIC.muted); }
-            }
-            if (draw) { ctx.fillStyle = ride.color; ctx.fillRect(textX - 8 - 6, top, 6, y - top + 6); }
-          }
-          y += 30;
-        }
-        // the place: time, number, name, tag / 1안·2안, note
-        const t = sched.stops[i], tag = tagOf(s), top = y;
-        const cy = top + dotR + 4;
-        dots.push(cy);
-        if (t.arr != null) text(fmtHM(t.arr), timeR, cy + 12, picFont(700, 32), PIC.ink, 'right');
-        if (t.dep != null && t.dep !== t.arr && i < day.stops.length - 1) text(`~ ${fmtHM(t.dep)}`, timeR, cy + 48, picFont(500, 24), PIC.muted, 'right');
-        if (draw) {
-          ctx.beginPath(); ctx.arc(dotX, cy, dotR, 0, Math.PI * 2); ctx.fillStyle = tag?.color || PIC.accent; ctx.fill();
-          ctx.lineWidth = 5; ctx.strokeStyle = '#fff'; ctx.stroke();
-          text(String(i + 1), dotX, cy + 9, picFont(800, 24), '#fff', 'center');
-        }
-        ctx.font = picFont(750, 38);
-        const nameLines = picWrap(ctx, s.name, textW);
-        nameLines.forEach((l, k) => text(l, textX, cy + 13 + k * 48, picFont(750, 38), PIC.ink));
-        y = cy + 13 + (nameLines.length - 1) * 48;
-        const chips = [tag?.label, s.alt && day.alts?.[s.alt] ? `${day.alts[s.alt].pick + 1}안` : null].filter(Boolean);
-        if (chips.length) {
-          y += 18;
-          let x = textX;
-          chips.forEach((c, k) => {
-            ctx.font = picFont(700, 22);
-            const cw = ctx.measureText(c).width + 24, isAlt = k === chips.length - 1 && s.alt;
-            const color = isAlt ? PIC.alt : tag?.color || PIC.muted;
-            if (draw) {
-              picRound(ctx, x, y, cw, 36, 18);
-              ctx.fillStyle = isAlt ? PIC.alt : `${color}22`; ctx.fill();
-              text(c, x + cw / 2, y + 26, picFont(700, 22), isAlt ? '#fff' : color, 'center');
-            }
-            x += cw + 10;
-          });
-          y += 36;
-        }
-        if (notes && s.note?.trim()) {
-          // (the same space above the first line's letters as below the last's)
-          ctx.font = picFont(500, 27);
-          const noteLines = picWrap(ctx, s.note.trim(), textW - 40), padY = 18, lineH = 40, glyphH = 27;
-          const nh = padY * 2 + (noteLines.length - 1) * lineH + glyphH;
-          y += 16;
-          if (draw) { picRound(ctx, textX, y, textW, nh, 16); ctx.fillStyle = PIC.soft; ctx.fill(); }
-          noteLines.forEach((l, k) => text(l, textX + 20, y + padY + 22 + k * lineH, picFont(500, 27), PIC.ink2));
-          y += nh;
-        }
-        // (so a route's line sits as far from the place above as from the place below)
-        y += 14;
-      });
-      // footer
-      y += 26;
-      if (draw) { ctx.fillStyle = '#e4e4e0'; ctx.fillRect(P, y, W - P * 2, 2); }
-      y += 54;
-      text(stats, P, y, picFont(700, 28), PIC.ink);
-      text('일본 여행 경로 지도', W - P, y, picFont(600, 24), PIC.muted, 'right');
-      return { height: y + P, dots };
-    };
-    const measured = layout(false);
-    canvas.width = W;
-    canvas.height = Math.ceil(measured.height);
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    layout(true, measured.dots);
-    return canvas;
-  }
+  const dayPicture = (...args) => JRMPicture({ MODE_LABEL, h, ICONS, fmtHM, fmtDuration, fmtDist, fmtYen, mapView, tagOf, rideMin, routeFare, fareText, koOf, jk, computeSchedule, pinGroups, railArrows, MapLibreView, lineSymbol, lineIcon, operatorLogoKey, busRouteKo }).dayPicture(...args);
 
   async function makeShareLink(onlyActive) {
     const days = onlyActive ? [activeDay()] : state.days;
@@ -8562,7 +8018,7 @@
     const k = /^#s=([A-Za-z0-9]{6,20})$/.exec(location.hash);
     if (!m && !k) return false;
     const key = `${LS_STATE}:ws:${k ? `s-${k[1]}` : `h-${linkHash(m[1])}`}`;
-    const kept = load(key, null);
+    const { value: kept } = await readPlan(key);
     let data = null;
     if (!validState(kept)) {
       try {
@@ -8595,14 +8051,9 @@
     return true;
   }
   // ── 함께 편집 (#live=<id>) ──
-  // The itinerary lives in a room on the worker (a Durable Object); every device with the link is connected
-  // to it and sees the others' edits at once. Whole days go back and forth: the days changed since they were
-  // last sent or received go out 0.3 s after an edit, and a day another device sent replaces ours, unless we
-  // changed that day and have not sent it yet (then ours goes out and is the one kept). Which day is open
-  // stays each device's own. Offline, edits wait and go out when it connects again.
-  let live = null; // { id, me, ws, sent: Map(day id → json as last sent / received), order, timer, retry, peers }
+  // Local changes are compared to the last acknowledged snapshot, also kept offline.
+  let live = null;
   const liveBase = () => CFG.naviProxy.replace(/\/+$/, '');
-  const dayJson = (d) => JSON.stringify(d);
   function cachedRoute(key) { return live?.routes.get(key) || cache[key]; }
   function acceptLiveRoutes(routes) {
     let received = false;
@@ -8624,7 +8075,7 @@
         received = true;
       } catch { /* skip a damaged route */ }
     }
-    if (received) store(LS_CACHE, packCache(cache));
+    if (received) persistCache();
     return received;
   }
   function liveChanged() {
@@ -8642,36 +8093,17 @@
       live.ws.send(message);
       live.sentRoutes.add(key);
     }
-    const changed = state.days.filter((d) => live.sent.get(d.id) !== dayJson(d));
-    const order = state.days.map((d) => d.id);
-    if (!changed.length && order.join() === live.order) return;
-    live.ws.send(JSON.stringify({ t: 'days', from: live.me, order, days: changed }));
-    for (const d of changed) live.sent.set(d.id, dayJson(d));
-    for (const id of [...live.sent.keys()]) if (!order.includes(id)) live.sent.delete(id);
-    live.order = order.join();
+    const edit = live.sync.next(state.days);
+    if (edit) {
+      live.ws.send(JSON.stringify(edit));
+      clearTimeout(live.timeout);
+      live.timeout = setTimeout(() => live.ws?.close(), 15000);
+    }
   }
-  // days from the room (all of them, or the ones another device changed) and the room's day order
-  function liveApply(days, order) {
-    const local = new Map(state.days.map((d) => [d.id, d]));
-    const ours = (id) => local.has(id) && live.sent.get(id) !== dayJson(local.get(id)); // changed here, not sent
-    for (const d of days) {
-      if (ours(d.id)) continue;
-      local.set(d.id, d);
-      live.sent.set(d.id, dayJson(d));
-    }
-    const theirs = new Set(order), next = order.filter((id) => local.has(id)).map((id) => local.get(id));
-    for (const d of state.days) {
-      if (theirs.has(d.id)) continue;
-      // not in the room: made here and not sent yet (keep), or removed there (drop, unless changed here)
-      if (!live.sent.has(d.id) || ours(d.id)) next.push(d);
-      else live.sent.delete(d.id);
-    }
-    live.order = order.join();
-    if (!next.length) return;
-    state.days = next;
-    if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
-    store(stateKey, state);
-    render();
+
+  function chooseLocal(label, mine, remote) {
+    const preview = x => x === undefined ? '삭제됨' : JSON.stringify(x).slice(0, 150);
+    return confirm(`같은 항목이 변경됐습니다. ${label}\n내 변경 · ${preview(mine)}\n상대 변경 · ${preview(remote)}\n확인하면 내 변경을 유지하고 취소하면 상대 변경을 적용합니다.`);
   }
   // the banner shows for a moment when the link opens, stays while the connection is down, and goes again a
   // moment after it is back
@@ -8690,7 +8122,7 @@
   function liveStatus() {
     const box = $('#wsText');
     if (!live || !box) return;
-    const on = live.ws?.readyState === WebSocket.OPEN;
+    const on = live.ready && live.ws?.readyState === WebSocket.OPEN;
     if (on !== liveWasOn) {
       if (on) liveBanner(liveWasOn === false, liveWasOn === null ? 4000 : 2500);
       else if (liveWasOn !== null) liveBanner(true);
@@ -8703,22 +8135,50 @@
     if (!live) return;
     const ws = new WebSocket(`${liveBase().replace(/^http/, 'ws')}/live/${live.id}/ws`);
     live.ws = ws;
+    live.rejected = false;
     live.ready = false;
     live.sentRoutes.clear();
-    ws.onopen = () => { live.retry = 0; liveStatus(); };
+    ws.onopen = () => { live.retry = 0; };
     ws.onmessage = (e) => {
+      if (live.ws !== ws) return;
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
-      if (m.t === 'state' && Array.isArray(m.days)) {
+      if (m.t === 'error' || (m.t === 'state' && m.protocol !== 2)) {
+        clearTimeout(live.timeout);
+        live.sync.reset();
+        live.rejected = m.t === 'error';
+        live.ready = false;
+        liveBanner(true);
+        $('#wsText').textContent = m.message || '공동 편집 서버 업데이트 필요 · 이 기기에만 저장됩니다.';
+        return;
+      }
+      if (['state', 'retry', 'ack', 'days'].includes(m.t)) {
+        if (!live.ready && m.t !== 'state') return;
+        let days;
+        try { days = live.sync.receive(m, state.days); }
+        catch { ws.close(); return; }
+        if (live.sync.waiting) return;
+        clearTimeout(live.timeout);
         live.ready = true;
-        liveApply(m.days, m.days.map((d) => d.id)); liveSend(); liveStatus();
+        const changed = !JRMSync.equal(state.days, days);
+        if (changed) {
+          state.days = days;
+          if (!days.some(d => d.id === state.activeDayId)) state.activeDayId = days[0].id;
+          edits?.reset(state);
+          render();
+        }
+        persistState(changed);
+        liveSend();
+        liveStatus();
       }
       else if (m.t === 'routes' && acceptLiveRoutes(m.routes) && live.ready) scheduleRender();
-      else if (m.t === 'days' && m.from !== live.me && Array.isArray(m.days)) liveApply(m.days, m.order || []);
-      else if (m.t === 'peers') { live.peers = m.n; liveStatus(); }
+      else if (m.t === 'peers' && live.ready) { live.peers = m.n; liveStatus(); }
     };
     ws.onclose = () => {
       if (live.ws !== ws) return;
+      clearTimeout(live.timeout);
+      live.sync.reset();
+      live.ready = false;
       live.ws = null;
       liveStatus();
       setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** live.retry++));
@@ -8730,43 +8190,53 @@
     if (!location.hash && CFG.naviProxy && load(LS_LIVE_HOME, null)) history.replaceState(null, '', `${location.pathname}${location.search}#live=${load(LS_LIVE_HOME, null)}`);
     const l = /^#live=([A-Za-z0-9]{6,20})$/.exec(location.hash);
     if (!l || !CFG.naviProxy) return false;
-    const key = `${LS_STATE}:ws:l-${l[1]}`, kept = load(key, null);
+    const key = `${LS_STATE}:ws:l-${l[1]}`;
+    const { value: kept, checkpoint } = await readPlan(key);
     let data = null, gone = false;
     try {
       const res = await fetch(`${liveBase()}/live/${l[1]}`);
       if (res.ok) data = await res.json(); else gone = res.status === 404;
     } catch { /* offline: as kept on this device */ }
-    if (gone || (!data?.days?.length && !validState(kept))) {
+    if ((gone && (!checkpoint || JRMSync.equal(kept.days, checkpoint.base))) || (!data?.days?.length && !validState(kept))) {
       if (load(LS_LIVE_HOME, null) === l[1]) store(LS_LIVE_HOME, null);
       alert('함께 편집 링크를 열 수 없습니다. 링크가 잘못됐거나 지워졌을 수 있습니다.');
       history.replaceState(null, '', location.pathname + location.search);
       return false;
     }
-    const days = data?.days?.length ? data.days : kept.days;
+    // Replay unsent changes against the WebSocket snapshot, even after a reload.
+    if (gone) {
+      alert('서버에서 일정을 찾을 수 없어 이 기기에 남은 변경을 엽니다. 내보내기로 백업하세요.');
+      if (load(LS_LIVE_HOME, null) === l[1]) store(LS_LIVE_HOME, null);
+    }
+    const dirty = checkpoint && !JRMSync.equal(kept.days, checkpoint.base);
+    const days = dirty ? kept.days : data?.days?.length ? data.days : kept.days;
     stateKey = key;
     SHARED_WS = true;
     state = { version: 1, activeDayId: days.some((d) => d.id === kept?.activeDayId) ? kept.activeDayId : days[0].id, days };
-    store(key, state);
-    live = { id: l[1], me: uid('c'), sent: new Map(days.map((d) => [d.id, dayJson(d)])), order: days.map((d) => d.id).join(),
-      routes: new Map(), sentRoutes: new Set(), ready: false, retry: 0, peers: 1 };
+    const sync = JRMSync.create(structuredClone(dirty ? checkpoint.base : days), dirty ? checkpoint.rev : data?.rev, chooseLocal);
+    live = { id: l[1], sync, routes: new Map(), sentRoutes: new Set(), ready: false, retry: 0, peers: 1 };
+    persistState();
     acceptLiveRoutes(data?.routes);
     document.body.classList.add('shared-space', 'live-space');
     $('#wsBanner').hidden = false;
     $('#wsCopy').hidden = true; // (a live itinerary is everyone's already; copying it is for 복사본 links)
     liveStatus();
-    liveConnect();
+    if (gone) $('#wsText').textContent = '서버에 없는 일정 · 이 기기에만 저장됩니다.';
+    else liveConnect();
     return true;
   }
 
   // "내 일정에 복사": the shared days added to the visitor's own itinerary (fresh ids), then go there
-  function copySharedToMine() {
-    const mine = load(LS_STATE, null);
+  async function copySharedToMine() {
+    let mine;
+    try { mine = (await readPlan(LS_STATE)).value; }
+    catch { alert('기존 일정을 읽지 못해 복사를 중단했습니다.'); return; }
     const own = validState(mine) ? mine : { version: 1, activeDayId: null, days: [] };
     const added = state.days.map((d) => ({ ...clone(d), id: uid('d'), stops: d.stops.map((p) => ({ ...clone(p), id: uid('s') })) }));
     const onlyEmpty = own.days.length <= 1 && !own.days[0]?.stops.length;
     own.days = onlyEmpty ? added : [...own.days, ...added];
     own.activeDayId = added[0].id;
-    store(LS_STATE, own);
+    if (!await saves.commit(LS_STATE, own, null, true) || saves.busy()) return;
     location.href = location.pathname + location.search;
   }
 
@@ -8787,7 +8257,7 @@
       S.welcomeDismissed = false;
       saveSettings();
     }
-    if (validState(data.state)) { state = data.state; saveState(); }
+    if (validState(data.state)) { state = data.state; saveState(true); }
   }
 
   async function copyTransferLink(withState) {
@@ -8810,7 +8280,7 @@
     try {
       const html = await (await fetch(location.pathname, { cache: 'reload' })).text();
       const latest = (html.match(/app\.js\?v=(\d+)/) || [])[1];
-      if (!latest || latest === SELF_VERSION) return;
+      if (!latest || latest === SELF_VERSION || saves.busy()) return;
       const flag = `jrm:reloaded:${latest}`;
       if (sessionStorage.getItem(flag)) return;
       sessionStorage.setItem(flag, '1');
@@ -8852,11 +8322,15 @@
     // phones pause timers in background tabs: check again whenever the page comes back
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
     window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); });
-    bindUI();
+    const [personal, routes] = await Promise.all([
+      readPlan(LS_STATE), JRMStore.read(LS_CACHE).catch(() => ({}))
+    ]);
+    cache = unpackCache(routes.value);
+    $('#backupHistory').onclick = backupHistory;
     // a shared / view / transfer link pasted into a tab that already runs the app only changes the
     // hash, which starts nothing: start over so the link is opened
     window.addEventListener('hashchange', () => { if (/^#(s|share|v|view|import|live)=/.test(location.hash)) location.reload(); });
-    state = load(LS_STATE, null);
+    state = personal.value;
     if (!validState(state)) {
       try { state = MOCK ? await mockSeed() : null; } catch (e) { console.warn(e); state = null; }
       state = state || { version: 1, activeDayId: null, days: [newDay(1, todayStr())] };
@@ -8867,6 +8341,13 @@
       if (!(await openLiveSpace())) await openSharedSpace();
     }
     if (!state.days.some((d) => d.id === state.activeDayId)) state.activeDayId = state.days[0].id;
+    if (!VIEW) {
+      edits = JRMHistory(value => { state = value; saveState(true); render(); });
+      edits.reset(state);
+    } else {
+      $('#undoEdit').hidden = $('#redoEdit').hidden = $('#backupHistory').hidden = true;
+    }
+    bindUI();
     // The map is always OpenFreeMap (no key, no daily limit). The Google key is for place search,
     // place details and walking routes only; GoogleMapView / startGoogleMap are kept but unused.
     if (MOCK) {
@@ -8876,5 +8357,12 @@
     } else startFallbackMap('지도를 불러오지 못했습니다. 아래는 간이 미리보기입니다. 경로·시간은 그대로 맞습니다.');
   }
 
-  init();
+  init().catch(err => {
+    console.error(err);
+    const bar = $('#saveStatus');
+    bar.hidden = false;
+    bar.classList.add('failed');
+    bar.replaceChildren('일정을 열 수 없습니다. 브라우저 저장소를 확인한 뒤 다시 시도하세요.',
+      h('button', { type: 'button', onclick: () => location.reload() }, '다시 시도'));
+  });
 })();

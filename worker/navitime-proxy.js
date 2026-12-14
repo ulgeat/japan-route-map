@@ -144,11 +144,24 @@ async function translate(request, env, origin) {
 
 // ── 함께 편집: one Durable Object per live itinerary ──
 // It keeps the days (each its own storage key, 'd:<id>'), their order and a revision, plus shared routes
-// ('r:<key>'), and relays updates between everyone connected. Edits come whole days at a time:
-// two people editing different days both keep theirs; the same day at the same moment, the later wins.
+// ('r:<key>'). Only edits based on the current revision can commit. A
+// stale writer gets the current snapshot for a three-way merge and retry.
 const LIVE_MAX_DAY = 120 * 1024, LIVE_MAX_DAYS = 60, LIVE_MAX_ROUTE = 120 * 1024, LIVE_MAX_ROUTES = 600;
 const isDay = (d) => d && typeof d.id === 'string' && d.id.length <= 40 && Array.isArray(d.stops);
 const liveRouteSize = (v) => new TextEncoder().encode(JSON.stringify(v)).byteLength;
+
+function validEdit(days, order, previous = []) {
+  if (!Array.isArray(days) || !Array.isArray(order) || !order.length ||
+      order.length > LIVE_MAX_DAYS || new Set(order).size !== order.length) return false;
+  const ids = new Set();
+  for (const day of days) {
+    if (!isDay(day) || !day.id || !order.includes(day.id) || ids.has(day.id) ||
+        liveRouteSize(day) > LIVE_MAX_DAY || day.stops.some(s => !s?.id) ||
+        new Set(day.stops.map(s => s.id)).size !== day.stops.length) return false;
+    ids.add(day.id);
+  }
+  return order.every(id => previous.includes(id) || ids.has(id));
+}
 
 export class LiveRoom {
   constructor(ctx) { this.ctx = ctx; }
@@ -165,14 +178,14 @@ export class LiveRoom {
     return out;
   }
   async putDays(days, order, meta) {
-    const puts = {};
-    for (const d of days) if (isDay(d) && JSON.stringify(d).length <= LIVE_MAX_DAY) puts[`d:${d.id}`] = d;
+    const puts = Object.fromEntries(days.map(d => ['d:' + d.id, d]));
     const keep = new Set(order);
-    const gone = (meta?.order || []).filter((id) => !keep.has(id)).map((id) => `d:${id}`);
-    if (Object.keys(puts).length) await this.ctx.storage.put(puts);
-    if (gone.length) await this.ctx.storage.delete(gone);
+    const gone = (meta?.order || []).filter(id => !keep.has(id)).map(id => 'd:' + id);
     const next = { rev: (meta?.rev || 0) + 1, order };
-    await this.ctx.storage.put('meta', next);
+    await this.ctx.storage.transaction(async tx => {
+      await tx.put({ ...puts, meta: next });
+      if (gone.length) await tx.delete(gone);
+    });
     return next;
   }
   async putRoutes(routes) {
@@ -203,7 +216,8 @@ export class LiveRoom {
     if (url.pathname === '/init') {
       if (await this.ctx.storage.get('meta')) return new Response('exists', { status: 409 });
       const { days, routes } = await request.json();
-      const order = days.filter(isDay).slice(0, LIVE_MAX_DAYS).map((d) => d.id);
+      const order = days.map(d => d?.id);
+      if (!validEdit(days, order)) return new Response('Invalid itinerary', { status: 400 });
       await this.putDays(days, order, null);
       await this.putRoutes(routes);
       return new Response('ok');
@@ -216,7 +230,7 @@ export class LiveRoom {
       for (const [key, route] of Object.entries(routes)) {
         server.send(JSON.stringify({ t: 'routes', routes: { [key]: route } }));
       }
-      server.send(JSON.stringify({ t: 'state', ...state }));
+      server.send(JSON.stringify({ t: 'state', protocol: 2, ...state }));
       this.peers();
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -233,12 +247,28 @@ export class LiveRoom {
       for (const other of this.ctx.getWebSockets()) if (other !== ws) try { other.send(out); } catch { /* closing */ }
       return;
     }
-    if (m.t !== 'days' || !Array.isArray(m.days) || !Array.isArray(m.order)) return;
-    const order = [...new Set(m.order.filter((id) => typeof id === 'string' && id.length <= 40))].slice(0, LIVE_MAX_DAYS);
-    const days = m.days.filter((d) => isDay(d) && order.includes(d.id));
-    const meta = await this.putDays(days, order, await this.ctx.storage.get('meta'));
-    const out = JSON.stringify({ t: 'days', days, order, rev: meta.rev, from: String(m.from || '').slice(0, 40) });
-    for (const other of this.ctx.getWebSockets()) if (other !== ws) try { other.send(out); } catch { /* closing */ }
+    if (m.t === 'days') return ws.close(4009, 'Reload to update the editor');
+    if (m.t !== 'edit') return;
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const send = (socket, payload) => {
+        try { socket.send(JSON.stringify(payload)); } catch { /* reconnect gets a snapshot */ }
+      };
+      const current = await this.ctx.storage.get('meta');
+      if (m.rev !== current.rev) {
+        send(ws, { t: 'retry', ...await this.snapshot(false) });
+        return;
+      }
+      const { days, order } = m;
+      if (!validEdit(days, order, current.order)) {
+        send(ws, { t: 'error', message: '서버 저장 실패 · 날짜 수(60일), 하루 용량(120KB), 중복 항목을 확인하세요.' });
+        return;
+      }
+      const { rev } = await this.putDays(days, order, current);
+      send(ws, { t: 'ack', rev });
+      for (const other of this.ctx.getWebSockets()) {
+        if (other !== ws) send(other, { t: 'days', days, order, rev });
+      }
+    });
   }
   webSocketClose(ws) { try { ws.close(); } catch { /* closed */ } this.peers(ws); }
   webSocketError(ws) { this.peers(ws); }

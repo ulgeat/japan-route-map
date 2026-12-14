@@ -5,7 +5,7 @@
 - 대중교통: [Transitous](https://transitous.org/)(공개 GTFS 시간표를 모은 무료 길찾기, 키 없음). 실패하면 도쿄는 도에이 시간표(ODPT)로 직접 길찾기. 운임은 도에이 경로에만 있습니다.
 - 도보·자동차: Google Routes API, 한도를 넘으면 OpenStreetMap 경로
 - 지도: [OpenFreeMap](https://openfreemap.org/)(OpenStreetMap, 키·한도 없음). 장소 검색·정보: Google Places API (New)
-- 백엔드 없음. 키는 브라우저 localStorage에만 저장됩니다.
+- 개인 일정은 브라우저에 저장합니다. 링크 공유와 공동 편집에는 Cloudflare Worker를 사용합니다.
 
 ## 바로 둘러보기 (키 없이)
 
@@ -122,16 +122,33 @@ export default {
 2. 저장소 **Settings → Pages → Build and deployment**에서 Source를 `Deploy from a branch`, 브랜치를 `main` / `(root)`로 고릅니다.
 3. `https://<github-username>.github.io/<저장소 이름>/`에서 열립니다. 빌드 단계는 없습니다(`.nojekyll` 포함).
 
+공동 편집을 업데이트할 때는 `worker/`에서 `npx wrangler deploy`로 Worker를 먼저 배포하고 정적 파일을 함께 업데이트합니다. 기존 탭은 저장 중인 일정을 내보낸 후 새로고침합니다. 새 클라이언트는 프로토콜 2가 확인되기 전까지 서버에 일정을 보내지 않습니다.
+
+## 저장과 복구
+
+- 일정과 경로 캐시는 IndexedDB의 `jrm-itineraries/records`에 저장합니다. 기존 localStorage 항목은 해당 일정을 처음 열 때 옮기고 쓰기가 완료된 후에만 원본을 지웁니다. 설정과 키는 localStorage에 유지됩니다.
+- 저장에 실패하면 경로 캐시를 비우고 한 번 더 저장합니다. 계속 실패하면 화면 하단에서 JSON 백업 또는 다시 저장을 선택하세요. ‘이 기기에 저장됨’은 서버 동기화와 별개입니다.
+- 설정에서 ‘이전 일정 백업 다운로드’를 눌러 최근 백업 5개 중 하나를 JSON으로 받고 ‘가져오기’로 복원합니다. 변경 시 약 1분 간격으로 기록하며 파일 가져오기, 실행 취소, 다른 사람의 변경 적용 등에서는 추가로 기록합니다. 사이트 데이터를 삭제하면 백업도 사라집니다.
+- 날짜 탭 옆 ↶와 ↷ 또는 모바일 메뉴에서 최대 50단계까지 되돌리거나 다시 실행합니다. 단축키는 Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z 또는 Ctrl+Y입니다. 입력창 안에서는 브라우저 기본 기능을 사용합니다. 새로고침하거나 상대방의 변경이 적용되면 실행 취소 기록이 초기화됩니다.
+- 공동 편집은 마지막으로 확인한 서버 버전과 현재 변경을 기기에 같이 저장합니다. 재접속하면 날짜와 장소 ID별로 변경을 합칩니다. 같은 필드를 다르게 고치거나 한쪽에서 삭제한 장소를 다른 쪽에서 수정하면 선택 창이 열립니다. 공동 일정으로 이전 버전을 가져오면 다른 참여자에게도 변경이 전송됩니다.
+
 ## 파일 구성
 
 ```
 index.html   마크업
 style.css    스타일 (라이트·다크, 600px 미만은 지도 위·일정 아래)
-app.js       상태, 렌더링, API 호출
+app.js       화면, 지도, 검색과 API 연결
+schedule.js  일본 시각, 일정 계산과 형식 검사
+route-codec.js  경로 압축, 복원과 캐시 키
+fares.js     운임 계산
+day-picture.js  일정 이미지 출력
+itinerary-store.js / save-status.js  저장과 복구
+live-sync.js / worker/navitime-proxy.js  공동 편집과 버전 확인
+edit-history.js  실행 취소와 다시 실행
 fixtures/    ?mock=1 에서 쓰는 목업 응답
 ```
 
-저장 위치(localStorage): 일정 `jrm:v1`, 경로 캐시 `jrm:cache2`, 설정과 키 `jrm:settings`. 목업 모드는 `:mock`이 붙은 별도 키를 씁니다.
+목업 모드는 일정과 경로 키에 `:mock`을 붙여 분리합니다. Node.js 24에서 `node --test tests/*.test.mjs`로 회귀 테스트를 실행합니다.
 
 ## 아이콘 출처
 

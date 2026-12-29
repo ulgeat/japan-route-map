@@ -44,7 +44,9 @@ async function get(url) {
     const r = await fetch(url, { headers: { 'user-agent': `transit-map-icon-lookup/1.0${process.env.CONTACT ? ` (${process.env.CONTACT})` : ''}` } }).catch(() => null);
     if (r?.ok) return Buffer.from(await r.arrayBuffer());
     if (r?.status === 404) return null;
-    await sleep(Math.max(30, Number(r?.headers.get('retry-after')) || 0) * 1000);
+    const wait = Number(r?.headers.get('retry-after')) || 30;
+    console.log(r?.status, `waiting ${wait} s`);
+    await sleep((wait + 1) * 1000);
   }
   throw new Error('Commons keeps refusing: run again later');
 }
@@ -76,7 +78,7 @@ if (download) for (const [name, x] of Object.entries(info)) {
   if (fs.existsSync(local(name)) && fs.statSync(local(name)).size) continue;
   const data = await get(preview(x));
   if (data) fs.writeFileSync(local(name), data);
-  await sleep(3000);
+  await sleep(800); // (two at a time, or faster, soon meets 429)
 }
 
 const server = http.createServer((req, res) => {

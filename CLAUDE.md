@@ -239,7 +239,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 ## 아이콘
 
 - 노선 마크는 Wikimedia Commons PD 파일을 `icons/lines/<회사>-<기호>.svg`로 저장해 쓴다(`app.js` `LINE_ICON_SETS`). 기호만으로는 회사가 겹치므로(오사카메트로 M 등) 노선·회사 이름이 맞을 때만 쓴다.
-- 역 번호 표지는 직접 그리지 않고 Commons의 역별 공식 파일을 쓴다. 목록은 `station-signs.js`(`tools/build-station-signs.mjs`가 만듦): 값이 `''`이면 저장소의 `icons/stations/<기호>-<번호>.webp`, 아니면 Commons 이미지 서버에서 바로 불러 여백을 자른다(`loadSign`). 회사·기호는 도구의 `SETS`와 `app.js` `STATION_ICON_SETS` 둘 다에 넣는다. 도구로 한꺼번에 받으면 Commons가 막는다(429, 로봇 정책: 연락처 있는 User-Agent 필요). 파일이 없는 역은 번호를 글자로만(`.stno-text`).
+- 역 번호 표지는 직접 그리지 않고 Commons의 역별 공식 파일을 쓴다. 목록은 `station-signs.js`(`tools/build-station-signs.mjs`가 만듦): 값이 `''`이면 저장소의 `icons/stations/<기호>-<번호>.webp`, 아니면 Commons 이미지 서버에서 바로 불러 여백을 자른다(`loadSign`). 회사·기호는 도구의 `SETS`와 `app.js` `STATION_ICON_SETS` 둘 다에 넣는다. 받을 때(`--download`)는 `CONTACT`에 사이트 주소를 넣는다(사용자 허락): 연락처 없는 User-Agent는 Commons가 막고(429, 로봇 정책), 연락처가 있어도 둘씩 받으면 곧 429라 한 장씩 받는다(전부 약 35분). 파일이 없는 역은 번호를 글자로만(`.stno-text`).
 - Commons 다운로드는 연락처가 든 User-Agent가 없으면 429로 막힌다.
 
 ## ODPT 시간표 길찾기
@@ -497,6 +497,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
   - **앱**: `detailLineInfo`가 `sk:`(회사 신칸센 마크 `shinkansen-<jre|jrc|jrw|jrk|jrh>.svg`), `op:`(운영사 로고·이름) 처리, 이름이 "본선"뿐이면 회사 붙임(게이큐 본선), 이름 조회 중이면 `wait` → station-detail.js가 마크만 먼저 그리고 2.5초마다 최대 12번 다시(이름 오면 다시 그림).
   - **렉**: 배지 이미지 교체(마크·이름 도착)는 모아서 지도가 멈춘 뒤 한 번에(`swap`/`flushSwaps`; 교체마다 라벨 배치를 다시 하므로). 16번 이동 측정: 50 ms 넘는 프레임 0~3(구내도 끔 0~8과 같은 수준), station-detail.js 자체 1~2 ms.
   - 결과: 배지 5,348, 노선 찾은 승강장 9,482 / 11,320(이전 7,976). 도구 산출: `lines by symbol … by shape … other company …`.
+- 굽기 도구를 저장소 폴더에서 돌리면 Node가 매번 다른 묶음에서 0xC0000409로 죽었다(HEAD 도구도 같음, 헤드리스 셸 환경 문제로 보임). 필요한 파일(data/station-detail, stations-national, line-shapes, names.js, tools/line-colours·n02-stations)을 임시 폴더에 복사해 거기서 돌리고, 새 묶음과 manifest만 저장소로 복사하면 끝까지 돈다.
 - v337 출구 조회 호출 줄이기: `ensureNavExits`가 `fetchNavitime` 전체(종점 추가 조회·Google 도보 최대 5번)를 부르던 것을 `fetchNavGates` 한 번으로. 중계 서버를 쓰면 Worker `GET /exits`(두 지점마다 KV에 60일 보관해 방문자 모두가 같이 씀, 월 잔량 100회 미만이면 429), 자기 키를 쓰거나 Worker에 `/exits`가 아직 없으면(404) `/route_transit` 한 번. 공유 보관은 Worker를 다시 배포해야 켜진다. 달이 바뀌어도 옛 잔량 기록 때문에 조회가 계속 막히던 것도 고침. 테스트 `tests/nav-exits.test.mjs`.
 - v337 같은 구간을 여러 날 타면 앞 날짜 경로가 지워지던 것: `cachePut`이 두 지점마다 최근 4개만 남겨서, 5일 이상 같은 구간을 타면 앞 날짜를 다시 조회하고 공유 링크에서도 빠졌다. 이제 날짜마다 4개(`TIMES_PER_PAIR`). 캐시 키·형식은 그대로. 테스트 `tests/route-cache.test.mjs`.
 - v338 마크는 공식 파일만(사용자: "마크는 항상 공식을 참고해야지", 잘된 예 = 도쿄메트로 F15·F16): 앱이 비슷하게 그리던 노선 기호 고리·역 번호 배지(`drawnMark`·`drawnBadge`, 구내도의 색 원, 시간표의 `ring`)를 전부 지웠다. 순서는 공식 노선 마크 → 회사 로고(가로로 길면 `.wide`) → 글자. 역 번호는 도에이 A·I·S·E, JR 동일본, 도큐, 소테쓰, 게이큐, 게이세이, 에노덴, 쇼난모노레일, 미나토미라이 등도 공식 표지를 부른다. 노선 마크 18개 추가(`icons/lines/CREDITS.md`). `__jrmStationLine.marks(s, no)`(`?debug`)로 한 탈것의 마크를 확인. 점검: 540개 노선 모두 마크나 로고가 있음.
@@ -505,6 +506,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - v339 마크가 늦게 뜨던 것(사용자: 구내도 확대·일정의 마크 로딩이 너무 늦다). 원인: (1) 역 번호 표지를 Commons `Special:FilePath`로 불러 하나마다 캐시 안 되는 redirect 2번, 0.9~1.5초, → 받아 둔 52개는 저장소에서, 나머지 1,427개는 이미지 서버 주소로 바로(redirect 없음, 캐시됨). JR 표지는 파일 높이의 69%에만 그려져 있어 작아 보였다 → 여백을 자름. (2) 구내도 배지는 이름표로 먼저 그린 뒤 마크 파일을 받고, 지도가 멈춘 다음 조금씩 바꿔 그렸다 → `icons/marks.webp`(+`.json`, 노선 마크와 노선 있는 회사 로고 한 장)를 지도와 함께 받아 처음부터 마크로 그린다(그 전에 확대하면 개별 파일과 먼저 온 쪽). (3) 구내도 자료는 z15.5에서 멈춘 뒤에야 받았다 → 확대하는 중(z14~)과 그날 탈것의 타고 내리는 역(`detail.prefetch`)을 미리. 배지 완성(헤드리스, 지연 60ms): 가마쿠라 1034 → 710, 우에노 1229 → 777, 우메다 1374 → 642 ms.
 - v339 로고 크기(사용자: JR 동일본 로고가 너무 큼, "일반화해서"): 파일마다 비율(0.6~17:1)과 여백이 달라 높이를 같게 하면 보이는 크기가 제각각이었다. `tools/build-marks.mjs`가 로고 189개의 여백을 자르고 넓이가 비슷하게 맞춰 `icons/operators/fit/<id>.webp`로 만든다(CSS는 높이 하나). 지도 역 이름 아래 로고(sprite)도 같은 규칙. `operators.js`의 `logo`는 이 파일, `svg`는 원본. 마크·로고를 바꾸면 이 도구를 다시 돌릴 것.
 - v339 출구 이름 뒤의 일본어 괄호를 뺌("2번 출구로 나가기"); 원문은 마우스를 올리면 나온다.
+- v340 역 번호 표지를 모두 저장소(`icons/stations/`)에 둠: Commons 서버가 느리거나 막혀도 뜬다.
 
 ## 렌더링 최적화 3 (PROTO, 사용자가 준 분석 두 편 적용 → 측정)
 

@@ -4878,16 +4878,25 @@
     { re: /相鉄|相模鉄道/, syms: ['SO'] },
     { re: /北総/, syms: ['HS'] },
     { re: /埼玉新都市交通|ニューシャトル/, syms: ['NS'] },
-    { re: /シーサイドライン/, syms: ['SL'] },
     { re: /銚子電/, syms: ['CD'] },
     { re: /京急|京浜急行/, syms: ['KK'] },
-    { re: /京成|成田スカイアクセス/, syms: ['KS'] },
+    { re: /京成|成田スカイアクセス/, syms: ['KS', 'SL'] }, // (SL: 新京成)
     { re: /ゆりかもめ/, syms: ['U'] },
+    { re: /西武/, syms: ['SI', 'SS', 'SK', 'ST', 'SW', 'SY'] },
+    { re: /東葉高速/, syms: ['TR'] },
+    { re: /りんかい|東京臨海高速/, syms: ['R'] },
+    { re: /埼玉高速|埼玉スタジアム/, syms: ['SR'] },
+    { re: /わたらせ/, syms: ['WK'] },
+    { re: /南海|泉北/, syms: ['NK', 'SB'] },
+    { re: /横浜市/, pre: 'yokohama-', syms: ['B', 'G'] },
+    { re: /札幌市/, pre: 'sapporo-', syms: ['H', 'N', 'T'] },
+    { re: /名鉄|名古屋鉄道/, pre: 'meitetsu-', syms: ['NH', 'TK', 'TA', 'KC', 'CH', 'GN', 'TT', 'MY', 'MU', 'TH', 'ST', 'TB', 'IY', 'BS', 'CE', 'HM', 'KM', 'KG'] },
+    { re: /近鉄|近畿日本鉄道/, pre: 'kintetsu-', syms: ['F', 'O', 'N', 'P', 'B'] },
   ];
   function stationSign(no, s) {
     const who = `${s?.line || ''} ${s?.company || ''}`.normalize('NFKC');
     const set = STATION_ICON_SETS.find((x) => x.re.test(who) && x.syms.includes(no.s) && !(x.jrEast && OTHER_JR.test(rideOperator(s))));
-    const id = `${no.s}-${String(Number(no.n)).padStart(2, '0')}`, at = set ? window.JRMStationSigns?.[id] : null;
+    const id = `${set?.pre || ''}${no.s}-${String(Number(no.n)).padStart(2, '0')}`, at = set ? window.JRMStationSigns?.[id] : null;
     if (at == null) return null;
     return at ? `https://upload.wikimedia.org/wikipedia/commons/thumb/${at}/120px-${at.slice(5)}${/\.svg$/.test(at) ? '.png' : ''}` : `icons/stations/${id}.webp`;
   }

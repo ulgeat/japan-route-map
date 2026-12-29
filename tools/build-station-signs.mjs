@@ -16,7 +16,9 @@ import puppeteer from 'puppeteer-core';
 const root = process.cwd(), cache = process.argv[2];
 if (!cache) throw new Error('usage: node tools/build-station-signs.mjs <folder for the downloads>');
 fs.mkdirSync(cache, { recursive: true });
-const SETS = [ // app.js STATION_ICON_SETS: the symbols, and how Commons names the files
+// app.js STATION_ICON_SETS: the symbols, how Commons names the files, and the company's prefix where another
+// company uses the same symbol (札幌 H and 東京メトロ H, 名鉄 ST and 西武 ST)
+const SETS = [
   [['G', 'M', 'Mb', 'H', 'T', 'C', 'Y', 'Z', 'N', 'F'], (s, n) => `Tokyo Metro station ${s}-${n}.svg`],
   [['TS', 'TI', 'TN', 'TJ', 'TD'], (s, n) => `Tobu station ${s}-${n}.svg`],
   [['KO', 'IN'], (s, n) => `Keio station ${s}-${n}.svg`],
@@ -28,14 +30,23 @@ const SETS = [ // app.js STATION_ICON_SETS: the symbols, and how Commons names t
   [['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'], (s, n) => `JR ${s}-${n} station number.png`],
   [['EN', 'SO', 'HS', 'NS', 'SA', 'SL', 'CD', 'KK', 'KS', 'U'], (s, n) => `${s}-${n} station number.png`],
   [['SMR'], (s, n) => `Shonan SMR${Number(n)}.svg`],
+  [['SI', 'SS', 'SK', 'ST', 'SW', 'SY'], (s, n) => `${s}-${n}.svg`], // 西武
+  [['TR', 'R', 'SR'], (s, n) => `${s}-${n}.png`], // 東葉高速, りんかい線, 埼玉高速
+  [['WK'], (s, n) => `Watarase Keikoku Railway station icon ${Number(n)}.svg`],
+  [['NK'], (s, n) => `Nankai ${s}${n} station number.png`],
+  [['SB'], (s, n) => `Semboku ${s}${n} station number.png`],
+  [['B', 'G'], (s, n) => `${s}-${n} station number.png`, 'yokohama-'],
+  [['H', 'N', 'T'], (s, n) => `Sapporo Station ${s}${n}.svg`, 'sapporo-'],
+  [['NH', 'TK', 'TA', 'KC', 'CH', 'GN', 'TT', 'MY', 'MU', 'TH', 'ST', 'TB', 'IY', 'BS', 'CE', 'HM', 'KM', 'KG'], (s, n) => `MSN-${s}${n}.svg`, 'meitetsu-'],
+  [['F', 'O', 'N', 'P', 'B'], (s, n) => `${s}${n} kintetsu.png`, 'kintetsu-'], // (only some lines are there)
 ];
 const top = {}; // the highest number each symbol has (station-codes.json)
 for (const x of JSON.parse(fs.readFileSync(path.join(root, 'data/station-codes.json'), 'utf8')).s) {
   for (const code of x[2].split(' ')) { const m = /^([A-Za-z]{1,3})-?(\d{1,2})$/.exec(code); if (m) top[m[1]] = Math.max(top[m[1]] || 0, +m[2]); }
 }
 const wanted = new Map(); // Commons file → "JO-21"
-for (const [syms, name] of SETS) for (const s of syms) {
-  for (let i = 1; i <= Math.min(99, Math.max(top[s] || 37, 12) + 3); i++) { const n = String(i).padStart(2, '0'); wanted.set(name(s, n), `${s}-${n}`); }
+for (const [syms, name, pre = ''] of SETS) for (const s of syms) {
+  for (let i = 1; i <= Math.min(99, Math.max(top[s] || 37, 12) + 3); i++) { const n = String(i).padStart(2, '0'); wanted.set(name(s, n), `${pre}${s}-${n}`); }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -51,10 +62,9 @@ async function get(url) {
   throw new Error('Commons keeps refusing: run again later');
 }
 const infoFile = path.join(cache, 'info.json');
-let info = fs.existsSync(infoFile) ? JSON.parse(fs.readFileSync(infoFile, 'utf8')) : null;
-if (!info) {
-  info = {};
-  const names = [...wanted.keys()];
+const info = fs.existsSync(infoFile) ? JSON.parse(fs.readFileSync(infoFile, 'utf8')) : {}; // name → file, null for none
+const names = [...wanted.keys()].filter((x) => info[x] === undefined);
+if (names.length) {
   for (let i = 0; i < names.length; i += 50) {
     const q = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', prop: 'imageinfo', iiprop: 'url|size|extmetadata',
       iiextmetadatafilter: 'LicenseShortName|Artist', redirects: '1', titles: names.slice(i, i + 50).map((x) => `File:${x}`).join('|') });
@@ -65,7 +75,8 @@ if (!info) {
       if (ii) info[(from[p.title] || p.title).slice(5)] = { file: p.title.slice(5), url: ii.url.split('?')[0], w: ii.width, lic: ii.extmetadata?.LicenseShortName?.value || '',
         by: String(ii.extmetadata?.Artist?.value || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) };
     }
-    await sleep(4000);
+    for (const x of names.slice(i, i + 50)) info[x] ??= null;
+    await sleep(1500);
   }
   fs.writeFileSync(infoFile, JSON.stringify(info));
 }
@@ -75,7 +86,7 @@ const preview = ({ url, w }) => (/\.png$/.test(url) && w <= 250 ? url
 const download = process.argv.includes('--download');
 if (download && !process.env.CONTACT) throw new Error('set CONTACT (Commons robot policy)');
 if (download) for (const [name, x] of Object.entries(info)) {
-  if (fs.existsSync(local(name)) && fs.statSync(local(name)).size) continue;
+  if (!x || !wanted.has(name) || (fs.existsSync(local(name)) && fs.statSync(local(name)).size)) continue;
   const data = await get(preview(x));
   if (data) fs.writeFileSync(local(name), data);
   await sleep(800); // (two at a time, or faster, soon meets 429)
@@ -111,7 +122,17 @@ try {
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (at(x, y)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
         let w = x1 - x0 + 1, h = y1 - y0 + 1;
         if (w < 40 || h < 40) return null;
-        const cut = make(w, h); cut.getContext('2d').drawImage(c, x0, y0, w, h, 0, 0, w, h); c = cut;
+        const cut = make(w, h); g = cut.getContext('2d', { willReadFrequently: true }); g.drawImage(c, x0, y0, w, h, 0, 0, w, h); c = cut;
+        // a round sign on an opaque white square: the white outside it, from the corners in, made clear
+        const px = g.getImageData(0, 0, w, h), q = px.data, todo = [0, w - 1, (h - 1) * w, h * w - 1];
+        while (todo.length) {
+          const i = todo.pop(), o = i * 4;
+          if (q[o + 3] < 250 || Math.min(q[o], q[o + 1], q[o + 2]) < 236) continue;
+          q[o + 3] = 0;
+          const x = i % w;
+          if (x) todo.push(i - 1); if (x < w - 1) todo.push(i + 1); if (i >= w) todo.push(i - w); if (i < w * (h - 1)) todo.push(i + w);
+        }
+        g.putImageData(px, 0, 0);
         const s = 72 / Math.max(w, h), tw = Math.round(w * s), th = Math.round(h * s);
         while (c.width > tw * 2) { const half = make(Math.ceil(c.width / 2), Math.ceil(c.height / 2)), hg = half.getContext('2d'); hg.imageSmoothingQuality = 'high'; hg.drawImage(c, 0, 0, half.width, half.height); c = half; }
         const o = make(tw, th), og = o.getContext('2d'); og.imageSmoothingQuality = 'high'; og.drawImage(c, 0, 0, tw, th);

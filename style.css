@@ -686,7 +686,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 
 /* official icons (Wikimedia Commons) */
 .lmark-img { display: block; width: 24px; height: 24px; object-fit: contain; }
-.lmark-img.wide { width: 36px; }
+.lmark-img.logo { width: auto; max-width: 36px; } /* (a company's logo: sized in its file, tools/build-marks.mjs) */
 .t-ride .lmark-img { margin-top: 1px; }
 .stno-img { display: block; width: 24px; height: 24px; object-fit: contain; flex: none; }
 .pill-icon { width: 15px; height: 15px; margin-right: 4px; vertical-align: -3px; object-fit: contain; background: #fff; border-radius: 50%; }
@@ -696,8 +696,9 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 }
 .slower:hover { filter: brightness(0.97); }
 .op { white-space: nowrap; }
-.pill-op { height: 15px; width: auto; max-width: 30px; margin-right: 4px; padding: 2px 3px; vertical-align: -4px; background: #fff; border-radius: 4px; box-sizing: border-box; }
-.op-logo { height: 13px; width: auto; max-width: 30px; object-fit: contain; margin-right: 4px; vertical-align: -2px; }
+.pill-op { height: 15px; width: auto; margin-right: 4px; padding: 1px 3px; vertical-align: -4px; background: #fff; border-radius: 4px; box-sizing: border-box; }
+/* logos come sized to look alike (tools/build-marks.mjs): one height here for all */
+.op-logo { height: 16px; width: auto; margin: 0 4px 0 1px; vertical-align: -3.5px; }
 /* a company without a mark: its short name as a small badge */
 .op-fallback {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 0 4px;
@@ -706,7 +707,7 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
 }
 .pc-operators { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .pc-operators li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.pc-operators .op-logo { max-width: 32px; height: 15px; margin: 0; }
+.pc-operators .op-logo { height: 18px; margin: 0; }
 .pc-unknown { color: var(--text-2); margin: 0 0 12px; }
 .wait { font-size: 11.5px; color: var(--muted); }
 .est.tt { background: #e3f4e8; color: #17733a; }
@@ -1007,7 +1008,6 @@ dialog::backdrop { background: rgba(15, 15, 18, .45); backdrop-filter: blur(2px)
   display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 5px; vertical-align: 1px;
   background: #ffd400; color: #1c1d21; font-size: 12px; font-weight: 700; letter-spacing: -0.01em;
 }
-.exit-chip .ja { color: #5a4a00; font-weight: 500; }
 .is-flight .step-sub a { display: inline-flex; align-items: center; gap: 3px; }
 .is-flight .step-sub a svg { width: 12px; height: 12px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; }
 

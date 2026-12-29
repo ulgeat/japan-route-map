@@ -239,7 +239,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 ## 아이콘
 
 - 노선 마크는 Wikimedia Commons PD 파일을 `icons/lines/<회사>-<기호>.svg`로 저장해 쓴다(`app.js` `LINE_ICON_SETS`). 기호만으로는 회사가 겹치므로(오사카메트로 M 등) 노선·회사 이름이 맞을 때만 쓴다.
-- 역 번호 표지는 직접 그리지 않고 Commons의 역별 공식 파일을 `Special:FilePath`로 불러온다(`app.js` `STATION_ICON_SETS`: 회사마다 파일 이름 규칙). 파일이 없는 역은 번호를 글자로만(`.stno-text`). 새 회사를 넣을 때는 `XX-01 station number.png`, `<회사> station XX-01.svg` 두 꼴부터 찾는다.
+- 역 번호 표지는 직접 그리지 않고 Commons의 역별 공식 파일을 쓴다. 목록은 `station-signs.js`(`tools/build-station-signs.mjs`가 만듦): 값이 `''`이면 저장소의 `icons/stations/<기호>-<번호>.webp`, 아니면 Commons 이미지 서버에서 바로 불러 여백을 자른다(`loadSign`). 회사·기호는 도구의 `SETS`와 `app.js` `STATION_ICON_SETS` 둘 다에 넣는다. 도구로 한꺼번에 받으면 Commons가 막는다(429, 로봇 정책: 연락처 있는 User-Agent 필요). 파일이 없는 역은 번호를 글자로만(`.stno-text`).
 - Commons 다운로드는 연락처가 든 User-Agent가 없으면 429로 막힌다.
 
 ## ODPT 시간표 길찾기
@@ -395,7 +395,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 
 ## v133 렌더링 최적화 (사용자가 준 분석 4항목 적용)
 
-- 역 마크: `icons/operators/sprite.png`+`.json`(로고 189개를 36px 높이로 한 장에, 426KB; `tools/build-operator-sprite.mjs`로 생성, puppeteer-core 필요)을 한 번 받아 `addImage`. 역 GeoJSON은 마크 이름까지 넣어 **한 번만** 만들고 moveend의 `loadMarks`/`setData`는 없앴다(v130의 이동마다 전국 9,219역 재배치가 원인). 스프라이트에 없는 마크만 SVG로 따로.
+- 역 마크: `icons/operators/sprite.png`+`.json`(로고 189개를 36px 높이로 한 장에, 426KB; `tools/build-marks.mjs`로 생성, puppeteer-core 필요)을 한 번 받아 `addImage`. 역 GeoJSON은 마크 이름까지 넣어 **한 번만** 만들고 moveend의 `loadMarks`/`setData`는 없앴다(v130의 이동마다 전국 9,219역 재배치가 원인). 스프라이트에 없는 마크만 SVG로 따로.
 - 글리프: 기본값을 다시 로컬(`localIdeographFontFamily: 'sans-serif'`)로. 사용자: 멈춤보다 "그려지는 게 느린" 것이 문제 — 서버 글리프는 새 글자 범위를 받아야 라벨이 나온다. `?glyphs=server`로 비교 가능.
 - 전국 자료(`nationalCoverage`)가 있으면 타일 역 레이어(`jrm-station-tiles`)와 `stationCover`의 `within` 필터를 만들지 않는다.
 - 번역 후 타일 재로드는 v131 그대로(멈춘 뒤, 10초 간격, 20초 상한).
@@ -502,6 +502,9 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 - v338 마크는 공식 파일만(사용자: "마크는 항상 공식을 참고해야지", 잘된 예 = 도쿄메트로 F15·F16): 앱이 비슷하게 그리던 노선 기호 고리·역 번호 배지(`drawnMark`·`drawnBadge`, 구내도의 색 원, 시간표의 `ring`)를 전부 지웠다. 순서는 공식 노선 마크 → 회사 로고(가로로 길면 `.wide`) → 글자. 역 번호는 도에이 A·I·S·E, JR 동일본, 도큐, 소테쓰, 게이큐, 게이세이, 에노덴, 쇼난모노레일, 미나토미라이 등도 공식 표지를 부른다. 노선 마크 18개 추가(`icons/lines/CREDITS.md`). `__jrmStationLine.marks(s, no)`(`?debug`)로 한 탈것의 마크를 확인. 점검: 540개 노선 모두 마크나 로고가 있음.
 - v338 구내도 전수 점검(사용자: 가마쿠라역 에노덴, "일반화해서"): (1) 승강장 14,611개 중 3,262개(210개 노선)가 기본 청회색 → 일본어 위키백과 노선 문서의 路線色(`tools/line-colours-wiki.json`, `apply-wiki-colours.mjs`)로 683개(60개)까지 줄임; 남은 노선은 문서에 색이 없다. (2) 법정 노선명으로 배정된 승강장 → 실제 표지 노선(센다가야 JC → JB, 센겐다이 TI → TS, 이마미야에비스 난카이 본선 → 고야선 등; 굽기 도구 `RIDDEN_AS`와 신주쿠 1~4·우에노 5·6·다마코 3번선). 모든 노선에 자동으로 적용하면 게이세이나리타·고우·가나메초가 틀리므로 짝 목록만 쓴다. (3) 노선 모양이 자기 승강장 위를 지나던 곳 1,096 / 6,417 → 10: `tools/snap-line-shapes.mjs`가 역 구간을 실제 OSM 선로에 맞춘다(line-shapes 1.26 → 1.77 MB). 앱의 자르기 함수로 2,443개 구간을 전후 비교해 잃은 것 0.
 - 데이터를 다시 만들 때 순서: stations-national·line-shapes → `apply-wiki-colours` → `snap-line-shapes` → `build-line-colours` → `bake-station-detail-colours`. Transitous는 도구의 User-Agent에 앱 이름·버전·연락처를 요구하고 대량 조회를 금한다.
+- v339 마크가 늦게 뜨던 것(사용자: 구내도 확대·일정의 마크 로딩이 너무 늦다). 원인: (1) 역 번호 표지를 Commons `Special:FilePath`로 불러 하나마다 캐시 안 되는 redirect 2번, 0.9~1.5초, → 받아 둔 52개는 저장소에서, 나머지 1,427개는 이미지 서버 주소로 바로(redirect 없음, 캐시됨). JR 표지는 파일 높이의 69%에만 그려져 있어 작아 보였다 → 여백을 자름. (2) 구내도 배지는 이름표로 먼저 그린 뒤 마크 파일을 받고, 지도가 멈춘 다음 조금씩 바꿔 그렸다 → `icons/marks.webp`(+`.json`, 노선 마크와 노선 있는 회사 로고 한 장)를 지도와 함께 받아 처음부터 마크로 그린다(그 전에 확대하면 개별 파일과 먼저 온 쪽). (3) 구내도 자료는 z15.5에서 멈춘 뒤에야 받았다 → 확대하는 중(z14~)과 그날 탈것의 타고 내리는 역(`detail.prefetch`)을 미리. 배지 완성(헤드리스, 지연 60ms): 가마쿠라 1034 → 710, 우에노 1229 → 777, 우메다 1374 → 642 ms.
+- v339 로고 크기(사용자: JR 동일본 로고가 너무 큼, "일반화해서"): 파일마다 비율(0.6~17:1)과 여백이 달라 높이를 같게 하면 보이는 크기가 제각각이었다. `tools/build-marks.mjs`가 로고 189개의 여백을 자르고 넓이가 비슷하게 맞춰 `icons/operators/fit/<id>.webp`로 만든다(CSS는 높이 하나). 지도 역 이름 아래 로고(sprite)도 같은 규칙. `operators.js`의 `logo`는 이 파일, `svg`는 원본. 마크·로고를 바꾸면 이 도구를 다시 돌릴 것.
+- v339 출구 이름 뒤의 일본어 괄호를 뺌("2번 출구로 나가기"); 원문은 마우스를 올리면 나온다.
 
 ## 렌더링 최적화 3 (PROTO, 사용자가 준 분석 두 편 적용 → 측정)
 

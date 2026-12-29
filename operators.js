@@ -67,6 +67,8 @@
     else{op={id:entry.id,label:entry.label||entry.name,short:entry.short||entry.name,logo:entry.logo,source:entry.source,re:/$a/};definitions.push(op);byId.set(op.id,op);}
     for(const alias of [entry.name,...entry.aliases||[]])exactAliases.set(normalize(alias),op);
   }
+  // svg: the company's file as published; logo: the same cut and sized for the app (tools/build-marks.mjs)
+  for(const op of definitions)if(op.logo){op.svg=op.logo;op.logo='icons/operators/fit/'+op.id+'.webp';}
   function hash(s){let h=2166136261;for(const ch of s){h^=ch.codePointAt(0);h=Math.imul(h,16777619);}return(h>>>0).toString(36);}
   function fallback(name){const label=String(name||'').normalize('NFKC').trim();return{id:'other-'+hash(label),label,short:label.replace(/株式会社|有限会社|一般財団法人|一般社団法人/g,'').trim().slice(0,6)||label.slice(0,6),logo:null};}
   function identify(name,{knownOnly=false}={}) {

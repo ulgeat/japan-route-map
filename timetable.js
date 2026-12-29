@@ -110,7 +110,7 @@
       return;
     }
     const icon = P.get('icon');
-    if (icon && /^icons\/(?:lines|operators(?:\/marks)?)\/[\w-]+\.svg$/.test(icon)) {
+    if (icon && /^icons\/(?:lines\/[\w-]+\.svg|operators\/fit\/[\w-]+\.webp)$/.test(icon)) {
       const img = el('img');
       img.src = icon; img.alt = sym || '';
       img.onerror = () => box.replaceChildren(text(sym || ''));
@@ -120,12 +120,12 @@
     box.replaceChildren(text(sym || ''));
   }
   drawMark(P.get('sym') || '');
-  // station number as on the signs: S 09, Mb 03 (the company's own sign, from Commons), else as text
+  // station number as on the signs: S 09, Mb 03 (the company's own sign), else as text
   const no = /^([A-Z][A-Za-z]{0,2})-(\d+)$/.exec(P.get('no') || '');
   if (no) {
     const plain = () => el('span', 'stno-text', `${no[1]}${no[2]}`);
     const src = P.get('noimg') || '';
-    if (/^https:\/\/commons\.wikimedia\.org\//.test(src)) {
+    if (/^(?:icons\/stations\/[\w-]+\.webp$|https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/thumb\/)/.test(src)) {
       const img = el('img', 'stno-img');
       img.src = src; img.alt = `${no[1]}${no[2]}`;
       img.onerror = () => img.replaceWith(plain());

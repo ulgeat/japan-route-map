@@ -85,23 +85,26 @@
   // the route cards show: `img`) and its name under it in dark letters with a white edge (no box); with no
   // mark file, or while it loads: its name in its colour on a white tag. No sign is ever imitated here.
   const BADGE_D = 26, BADGE_PAD = 3;
+  const ratioOf = (img) => (img.naturalWidth || img.width) / (img.naturalHeight || img.height) || 1;
   function lineBadge(info, colour, img) {
     const sym = info?.sym || '', name = info?.name || '', col = colour || '#3b82d6';
     const m = measure, pad = BADGE_PAD;
     if (img) {
-      const nameSize = 13.5, ratio = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1;
-      const D = BADGE_D, Dw = Math.min(D * 3, Math.round(D * ratio));
+      const nameSize = 13.5, ratio = ratioOf(img);
+      // (a logo on a tag: about the same area whatever its shape, never squeezed)
+      const D = BADGE_D, tag = ratio > 1.15, Lh = Math.min(D - 6, Math.sqrt(540 / ratio), 62 / ratio);
+      const Dw = tag ? Math.round(Lh * ratio) : Math.round(D * ratio);
       m.font = `800 ${nameSize * PR}px ${FONT}`;
       const nw = name ? m.measureText(name).width / PR : 0;
       // (a wide one is a company's logo, often in the platform's own colour: on a white tag)
-      const tag = ratio > 1.15, Tw = tag ? Dw + 8 : Dw;
+      const Tw = tag ? Dw + 8 : Dw;
       const W = Math.max(Tw, Math.ceil(nw + 8)) + 2, H = D + (name ? 19 : 0);
       return canvas((W + pad * 2) * PR, (H + pad * 2) * PR, (g) => {
         g.scale(PR, PR);
         const cx = pad + W / 2;
         // (a soft shade lifts it off the platform's colour)
         g.save(); g.shadowColor = 'rgba(0, 0, 0, 0.35)'; g.shadowBlur = 3 * PR; g.shadowOffsetY = 0.8 * PR;
-        if (tag) { roundRect(g, cx - Tw / 2, pad, Tw, D, 6); g.fillStyle = '#ffffff'; g.fill(); g.restore(); g.drawImage(img, cx - Dw / 2 + 1, pad + 3, Dw - 2, D - 6); }
+        if (tag) { roundRect(g, cx - Tw / 2, pad, Tw, D, 6); g.fillStyle = '#ffffff'; g.fill(); g.restore(); g.drawImage(img, cx - Dw / 2, pad + (D - Lh) / 2, Dw, Lh); }
         else { g.drawImage(img, cx - Dw / 2, pad, Dw, D); g.restore(); g.drawImage(img, cx - Dw / 2, pad, Dw, D); }
         if (!name) return;
         g.font = `800 ${nameSize}px ${FONT}`; g.textAlign = 'center';
@@ -134,7 +137,7 @@
         const row = Math.floor(i / columns), rowColumns = Math.min(columns, marks.length - row * columns);
         const x = (w - rowColumns * slot) / 2 + (i % columns) * slot, y = pad + row * slot;
         if (img) {
-          const ratio = img.naturalWidth / img.naturalHeight || 1;
+          const ratio = ratioOf(img);
           const dw = Math.min(markSize, markSize * ratio), dh = dw / ratio;
           g.drawImage(img, x + (slot - dw) / 2, y + (slot - dh) / 2, dw, dh);
         } else {
@@ -185,7 +188,7 @@
   // OSM levels as Japanese floors: 0 → 1F, 1 → 2F, -1 → B1
   const floorName = (n) => (n >= 0 ? `${n + 1}F` : `B${-n}`);
 
-  function attach({ map, under, top, onFocus, onLine, lineInfo }) {
+  function attach({ map, under, top, onFocus, onLine, lineInfo, marks: sheetLoading }) {
     const client = window.JRMStationTiles.createWorkerClient();
     window.maplibregl.addProtocol('jrmstation', client.protocol); // (the library's, not the map's)
     map.addSource(SRC, { type: 'vector', tiles: ['jrmstation://detail/14/{x}/{y}'], minzoom: 14, maxzoom: 14, bounds: [122, 20, 154, 46],
@@ -290,14 +293,31 @@
       layout: { 'icon-image': ['concat', 'jrm-sd-x:', exitKey], 'icon-size': ['interpolate', ['linear'], ['zoom'], 16.8, 0.88, 18.5, 1.08],
         'icon-allow-overlap': true, 'symbol-sort-key': ['length', exitKey] },
       paint: {} });
-    // the line marks: the app's SVG files, each loaded once (an <img> → drawn into the badge's canvas)
-    const marks = new Map(); // url → { image, waiting }, with undefined while loading
+    // the line marks: cut from one image fetched with the map (`marks`: { index, image }), so a badge has
+    // them the first time it is drawn; a mark not in it: its own file, loaded once
+    let sheet = null;
+    const marks = new Map(); // url → { image, waiting, finish }, image undefined while loading
+    const fromSheet = (url) => {
+      const at = sheet?.index[url];
+      if (!at) return null;
+      const image = Object.assign(document.createElement('canvas'), { width: at[2], height: at[3] });
+      image.getContext('2d').drawImage(sheet.image, ...at, 0, 0, at[2], at[3]);
+      return image;
+    };
+    Promise.resolve(sheetLoading).then((s) => {
+      sheet = s || null;
+      // (marks asked for before it came: whichever is first, it or their own files)
+      for (const [url, mark] of marks) if (mark.image === undefined) { const image = fromSheet(url); if (image) mark.finish(image); }
+    });
     function markImage(url, id) {
       let mark = marks.get(url);
+      const ready = !mark && fromSheet(url);
+      if (ready) marks.set(url, mark = { image: ready, waiting: new Set() });
       if (!mark) {
         const img = new Image();
         mark = { image: undefined, waiting: new Set() };
-        const finish = (image) => {
+        const finish = mark.finish = (image) => {
+          if (mark.image) return;
           mark.image = image;
           for (const key of mark.waiting) swap(key);
           mark.waiting.clear();
@@ -360,7 +380,7 @@
       }
       queueSwaps(16);
     };
-    const queueSwaps = (delay = 120) => {
+    const queueSwaps = (delay = 30) => {
       if (!gone && swaps.size && swapTimer == null && !map.isMoving()) swapTimer = setTimeout(flushSwaps, delay);
     };
     const swap = (id) => { if (gone) return; swaps.add(id); queueSwaps(); };
@@ -400,8 +420,8 @@
     // ── data ahead: the groups around the middle of the view, once the map stops close in ──
     let lastAhead = '';
     const ahead = () => {
-      if (map.getZoom() < 15.5) return;
-      const c = map.getCenter(), key = `${c.lng.toFixed(3)},${c.lat.toFixed(3)}`;
+      if (map.getZoom() < 14) return;
+      const c = map.getCenter(), key = `${c.lng.toFixed(2)},${c.lat.toFixed(2)}`;
       if (key === lastAhead) return;
       lastAhead = key;
       client.prefetch(c.lng, c.lat).catch(() => {});
@@ -418,6 +438,9 @@
       raise(); ahead(); redrawPending(); queueSwaps();
     };
     map.on('moveend', onMoveEnd);
+    // (already on the way in, not only once the map stops; and the index before the first station)
+    map.on('zoom', ahead);
+    map.once('idle', () => { if (!gone) client.manifest().catch(() => {}); });
 
     // ── a tap on an exit or facility: what OSM says about it ──
     let popup = null;
@@ -529,7 +552,25 @@
     let focusRequest = 0, viewIndex;
     const cancelFocus = (e) => { if (e.originalEvent) focusRequest++; };
     map.on('movestart', cancelFocus);
+    let prefetched = '';
     return {
+      // the groups of the stations the day's rides start and end at ([lat, lng] each), once the map is still,
+      // one after another; kept on the device, so a station opens without waiting for the network
+      prefetch(points) {
+        if (navigator.connection?.saveData) return;
+        const list = [...new Map(points.map((p) => [`${p[0].toFixed(2)},${p[1].toFixed(2)}`, p])).entries()].slice(0, 12);
+        const key = list.map(([k]) => k).join(' ');
+        if (!key || key === prefetched) return;
+        prefetched = key;
+        map.once('idle', async () => {
+          for (const [, [lat, lng]] of list) {
+            if (gone || key !== prefetched) return;
+            await client.prefetchBounds([lng - 0.002, lat - 0.002, lng + 0.002, lat + 0.002]).catch(() => {});
+          }
+        });
+      },
+      // the station data came in: the badges drawn without it, now
+      refresh() { if (!gone) { lastAhead = ''; redrawPending(); } },
       async focus(st, id) {
         const request = ++focusRequest, center = [st[4], st[3]];
         onFocus?.();
@@ -546,7 +587,7 @@
       destroy() {
         popup?.remove();
         gone = true; clearTimeout(retry); clearTimeout(swapTimer); clearHover();
-        map.off('moveend', onMoveEnd); map.off('movestart', cancelFocus); map.off('styleimagemissing', onMissing); map.off('click', onClick);
+        map.off('moveend', onMoveEnd); map.off('zoom', ahead); map.off('movestart', cancelFocus); map.off('styleimagemissing', onMissing); map.off('click', onClick);
         map.off('mousemove', onHover); map.off('mouseout', clearHover);
         client.destroy?.();
       },

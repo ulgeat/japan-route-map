@@ -2245,7 +2245,7 @@
   function operatorLogos(value, knownOnly = false) {
     const ops = value && typeof value === 'object' && value.id ? [value] : O.identify(value, { knownOnly });
     return ops.map((op) => (op.logo
-      ? h('img', { class: 'op-logo', src: op.logo, alt: op.label, title: op.label, loading: 'lazy',
+      ? h('img', { class: 'op-logo', src: op.logo, alt: op.label, title: op.label,
         onerror: (e) => e.currentTarget.replaceWith(operatorFallback(op)) })
       : knownOnly ? null : operatorFallback(op)));
   }
@@ -2270,13 +2270,12 @@
   function gateJk(ja) {
     if (!ja) return null;
     const ko = N.gateKo(ja, learned);
-    return ko ? h('span', null, ko, h('span', { class: 'ja' }, ` (${jaShow(ja)})`)) : h('span', null, jaShow(ja));
+    return h('span', { title: jaShow(ja) }, ko || jaShow(ja));
   }
-  // "14번 출구로 나가기 (14番口)", styled like the yellow exit signs in Japanese stations
+  // "14번 출구로 나가기", styled like the yellow exit signs in Japanese stations (the sign's Japanese on hover)
   function exitChip(ja) {
     const ko = N.gateKo(ja, learned);
-    return h('span', { class: 'exit-chip', title: '이 출구로 나가세요' },
-      `${ko || jaShow(ja)}로 나가기`, ko && h('span', { class: 'ja' }, ` (${jaShow(ja)})`));
+    return h('span', { class: 'exit-chip', title: `이 출구로 나가세요 (${jaShow(ja)})` }, `${ko || jaShow(ja)}로 나가기`);
   }
   // ── entrances and exits for timetable routes, from NAVITIME ──
   // Transitous and ODPT give no exits, and picking one from the OSM entrances by distance matched
@@ -3016,15 +3015,23 @@
     return g.getImageData(0, 0, width, height);
   }
   // Operator marks as map images ("op-<id>"), all at once from one packed image like a map style's
-  // sprite (icons/operators/sprite.png + .json, built by tools/build-operator-sprite.mjs; 36 px high,
+  // sprite (icons/operators/sprite.png + .json, built by tools/build-marks.mjs; 36 px high,
   // ~430 KB instead of ~190 SVG files and 4.7 MB). Registered before the station source is made, so the
   // source is never laid out again. A mark missing from the sprite: fetched and drawn on its own.
   const SPRITE_H = 36, MARK_CSS_H = 13.8;
   function operatorSprite() {
     return Promise.all([
-        fetch(`icons/operators/sprite.json?v=${SELF_VERSION || 0}`).then((r) => r.json()).then((j) => { logoSizes = j; return j; }),
+        fetch(`icons/operators/sprite.json?v=${SELF_VERSION || 0}`).then((r) => r.json()),
         fetch(`icons/operators/sprite.png?v=${SELF_VERSION || 0}`).then((r) => r.blob()),
     ]).catch((e) => { console.warn('operator sprite', e); return null; });
+  }
+  // Every line mark and logo of the station map's badges in one image (icons/marks.webp + .json, by the
+  // same tool), fetched with the map: a badge is drawn with its marks the first time, not as a name tag
+  // whose mark comes a second later. { index: { "<icon path>": [x, y, width, height] }, image }, or null
+  function badgeMarks() {
+    const get = (f) => fetch(`icons/${f}?v=${SELF_VERSION || 0}`, { priority: 'low' }).then((r) => { if (!r.ok) throw new Error(`${f} ${r.status}`); return r; });
+    return Promise.all([get('marks.json').then((r) => r.json()), get('marks.webp').then((r) => r.blob()).then((b) => createImageBitmap(b))])
+      .then(([index, image]) => ({ index, image }), (e) => { console.warn('badge marks', e); return null; });
   }
   // Decode after WebGL initialization so the first canvas readback cannot
   // block the map's network requests while the graphics process starts.
@@ -3053,7 +3060,7 @@
       const r = sheet && index[op.id];
       try {
         if (r) map.addImage(id, sheet.getImageData(r.x, r.y, r.width, r.height), { pixelRatio: SPRITE_H / MARK_CSS_H });
-        else if (op.logo) map.addImage(id, await svgImage(op.logo, 72), { pixelRatio: 72 / MARK_CSS_H });
+        else if (op.svg || op.logo) map.addImage(id, await svgImage(op.svg || op.logo, 72), { pixelRatio: 72 / MARK_CSS_H });
         else map.addImage(id, fallbackOperatorImage(op), { pixelRatio: 3.4 });
       } catch (e) {
         try { map.addImage(id, fallbackOperatorImage(op), { pixelRatio: 3.4 }); } catch { console.warn('operator mark', op.id, e); }
@@ -3414,14 +3421,15 @@
     });
     const ready = Promise.all([library, style]);
     ready.catch(() => {}); // init handles failure even if the live link is still loading
-    return { ready, stations: loadStations(), tiles: library.then(loadStationTiles, () => null), sprite: operatorSprite() };
+    return { ready, stations: loadStations(), tiles: library.then(loadStationTiles, () => null), sprite: operatorSprite(), marks: badgeMarks() };
   }
 
   class MapLibreView {
     constructor(el) { this.el = el; this.markers = []; this.fitKey = ''; this.model = null; }
     async init() {
-      const { ready, stations, tiles: stationTiles, sprite } = mapStartup || prepareMap();
+      const { ready, stations, tiles: stationTiles, sprite, marks } = mapStartup || prepareMap();
       mapStartup = null;
+      this.badgeMarks = marks;
       const [ml, style] = await ready;
       this.el.replaceChildren();
       this.el.classList.add('ml');
@@ -3657,7 +3665,8 @@
       // above them (the station names, added later, above those). ?detail=0 leaves it out (for comparing).
       if (window.JRMStationDetail && params.get('detail') !== '0' && !this.detail) {
         try {
-          this.detail = window.JRMStationDetail.attach({ map: this.map, under: 'jrm-casing', onFocus: () => { if (isPhone()) setSheet('peek'); }, lineInfo: detailLineInfo, onLine: showStationLine });
+          this.detail = window.JRMStationDetail.attach({ map: this.map, under: 'jrm-casing', marks: this.badgeMarks, onFocus: () => { if (isPhone()) setSheet('peek'); }, lineInfo: detailLineInfo, onLine: showStationLine });
+          loadStations().then(() => this.detail?.refresh()); // (badges drawn before the station data came)
           // a line badge under the mouse: its station's trains fetched ahead, ready when it is clicked
           this.map.on('mouseenter', 'jrm-sd-line', (e) => {
             const f = e.features?.[0], st = f && stationsData?.stations[Number(f.properties.st)];
@@ -3768,6 +3777,8 @@
         this.fitKey = model.fitKey;
         this.fit(itineraryFitPoints(model));
       }
+      // the day's stations: their detail maps ready before anyone zooms in
+      this.detail?.prefetch(model.paths.filter((p) => p.coords.length > 1 && p.style !== 'dashed').flatMap((p) => [p.coords[0], p.coords[p.coords.length - 1]]));
       // a ride just picked on the route card: bring it into view
       if (model.highlight && model.highlight !== this.hlFit) {
         const pts = model.paths.filter((p) => p.ride === model.highlight).flatMap((p) => p.coords);
@@ -4848,44 +4859,68 @@
     'nankai-main': '#3B73C2', 'nankai-airport': '#534AA8', 'nankai-koya': '#378740', 'nankai-semboku': '#9BB43B',
   };
 
-  // Station-number signs: the real ones, one file per station on Commons, loaded from there. `file`: how
-  // each company's files are named. A sign with no file (or one that fails to load) shows the number as
-  // plain text; the app never draws an imitation of a sign.
-  const numberFile = (set) => (no) => `${set} ${no.s}-${no.n}.svg`;
+  // Station-number signs: the companies' own, one file per station, from Commons. station-signs.js (built by
+  // tools/build-station-signs.mjs) lists them: '' = kept in icons/stations/, else the file's path on Commons,
+  // loaded straight from its image server (Special:FilePath went through two redirects never cached, about a
+  // second each). A sign with no file shows the number as plain text; the app never draws an imitation.
   const STATION_ICON_SETS = [
-    { re: /東京メトロ|東京地下鉄/, file: numberFile('Tokyo Metro station') },
-    { re: /東武/, file: numberFile('Tobu station') },
-    { re: /京王/, file: numberFile('Keio station') },
-    { re: /小田急/, file: numberFile('Odakyu station') },
-    { re: /都営|東京都交通局/, syms: ['A', 'I', 'S', 'E'], file: numberFile('Toei Subway station') },
-    { re: /東急/, file: numberFile('Tokyu station') },
-    { re: /湘南モノレール/, syms: ['SMR'], file: (no) => `Shonan SMR${Number(no.n)}.svg` },
-    { re: /みなとみらい|横浜高速鉄道/, syms: ['MM'], file: numberFile('Minatomirai station') },
-    { re: /東京モノレール/, syms: ['MO'], file: (no) => `Tokyo Monorail MO-${no.n} station number.png` },
-    { re: /^JR|JR東日本|東日本旅客鉄道/, jrEast: true, syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'],
-      file: (no) => `JR ${no.s}-${no.n} station number.png` },
-    { re: /江ノ電|江ノ島電鉄/, syms: ['EN'], file: (no) => `EN-${no.n} station number.png` },
-    { re: /相鉄|相模鉄道/, syms: ['SO'], file: (no) => `SO-${no.n} station number.png` },
-    { re: /北総/, syms: ['HS'], file: (no) => `HS-${no.n} station number.png` },
-    { re: /埼玉新都市交通|ニューシャトル/, syms: ['NS'], file: (no) => `NS-${no.n} station number.png` },
-    { re: /都電|さくらトラム|都営|東京都交通局/, syms: ['SA'], file: (no) => `SA-${no.n} station number.png` },
-    { re: /シーサイドライン/, syms: ['SL'], file: (no) => `SL-${no.n} station number.png` },
-    { re: /銚子電/, syms: ['CD'], file: (no) => `CD-${no.n} station number.png` },
-    { re: /京急|京浜急行/, syms: ['KK'], file: (no) => `KK-${no.n} station number.png` },
-    { re: /京成|成田スカイアクセス/, syms: ['KS'], file: (no) => `KS-${no.n} station number.png` },
-    { re: /ゆりかもめ/, syms: ['U'], file: (no) => `U-${no.n} station number.png` },
+    { re: /東京メトロ|東京地下鉄/, syms: ['G', 'M', 'Mb', 'H', 'T', 'C', 'Y', 'Z', 'N', 'F'] },
+    { re: /東武/, syms: ['TS', 'TI', 'TN', 'TJ', 'TD'] },
+    { re: /京王/, syms: ['KO', 'IN'] },
+    { re: /小田急/, syms: ['OH', 'OE', 'OT'] },
+    { re: /都営|東京都交通局|都電|さくらトラム/, syms: ['A', 'I', 'S', 'E', 'SA'] },
+    { re: /東急/, syms: ['TY', 'DT', 'MG', 'OM', 'IK', 'TM', 'SG', 'SH', 'KD'] },
+    { re: /湘南モノレール/, syms: ['SMR'] },
+    { re: /みなとみらい|横浜高速鉄道/, syms: ['MM'] },
+    { re: /東京モノレール/, syms: ['MO'] },
+    { re: /^JR|JR東日本|東日本旅客鉄道/, jrEast: true, syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'] },
+    { re: /江ノ電|江ノ島電鉄/, syms: ['EN'] },
+    { re: /相鉄|相模鉄道/, syms: ['SO'] },
+    { re: /北総/, syms: ['HS'] },
+    { re: /埼玉新都市交通|ニューシャトル/, syms: ['NS'] },
+    { re: /シーサイドライン/, syms: ['SL'] },
+    { re: /銚子電/, syms: ['CD'] },
+    { re: /京急|京浜急行/, syms: ['KK'] },
+    { re: /京成|成田スカイアクセス/, syms: ['KS'] },
+    { re: /ゆりかもめ/, syms: ['U'] },
   ];
   function stationSign(no, s) {
     const who = `${s?.line || ''} ${s?.company || ''}`.normalize('NFKC');
-    const set = STATION_ICON_SETS.find((x) => x.re.test(who) && (!x.syms || x.syms.includes(no.s)) && !(x.jrEast && OTHER_JR.test(rideOperator(s))));
-    return set ? set.file(no) : null;
+    const set = STATION_ICON_SETS.find((x) => x.re.test(who) && x.syms.includes(no.s) && !(x.jrEast && OTHER_JR.test(rideOperator(s))));
+    const id = `${no.s}-${String(Number(no.n)).padStart(2, '0')}`, at = set ? window.JRMStationSigns?.[id] : null;
+    if (at == null) return null;
+    return at ? `https://upload.wikimedia.org/wikipedia/commons/thumb/${at}/120px-${at.slice(5)}${/\.svg$/.test(at) ? '.png' : ''}` : `icons/stations/${id}.webp`;
   }
-  const commonsFile = (file, px) => `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file.replace(/ /g, '_'))}?width=${px}`;
+  // a sign from Commons without the file's empty margin (JR's are drawn in 69% of their height, so they
+  // looked smaller than the others): cut once per page, then shown from memory
+  const signShown = new Map(); // address → data URL, null for one that failed
+  const signLoading = new Map();
+  function loadSign(src) {
+    if (!signLoading.has(src)) signLoading.set(src, (async () => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = src;
+      await img.decode();
+      const W = img.naturalWidth, H = img.naturalHeight, c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, W, H).data;
+      let x0 = W, x1 = -1, y0 = H, y1 = -1;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3] > 40) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      if (x1 < 0) throw new Error('empty sign');
+      const o = document.createElement('canvas');
+      o.width = x1 - x0 + 1; o.height = y1 - y0 + 1;
+      o.getContext('2d').drawImage(c, -x0, -y0);
+      return o.toDataURL();
+    })().then((url) => { signShown.set(src, url); return url; }, () => { signShown.set(src, null); return null; }));
+    return signLoading.get(src);
+  }
 
   // An <img> that swaps itself for the plain text if the file can't be loaded.
   function iconOr(src, alt, cls, fallback) {
     return h('img', {
-      class: cls, src, alt, title: alt, loading: 'lazy', decoding: 'async',
+      class: cls, src, alt, title: alt, decoding: 'sync',
       onerror: (e) => e.currentTarget.replaceWith(fallback()),
     });
   }
@@ -4988,14 +5023,7 @@
     const src = lineIcon(s);
     if (src) return iconOr(src, lineSymbol(s), 'lmark-img', () => textMark(s));
     const logo = operatorLogoKey(s);
-    return logo ? iconOr(logo, '', `lmark-img${wideLogo(logo) ? ' wide' : ''}`, () => textMark(s)) : textMark(s);
-  }
-  // a company logo much wider than tall (湘南モノレール's M, KEIO) gets a wider box than a line's mark. The
-  // shapes are the operator sprite's (every logo at 36 px high), fetched when the map starts.
-  let logoSizes = null;
-  function wideLogo(src) {
-    const size = logoSizes?.[String(src).replace(/^.*\//, '').replace(/\.svg$/, '')];
-    return !!size && size.width / size.height > 1.9;
+    return logo ? iconOr(logo, '', 'lmark-img logo', () => textMark(s)) : textMark(s);
   }
   // A ride with no line symbol (named trains: はるか) shows its operator's logo instead of an empty
   // ring. The per-trip feed names every JR company just "JR": which one comes from the station data
@@ -5021,11 +5049,17 @@
     }
     return null;
   }
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
   function stationBadge(no, color, s) {
     if (!no) return null;
     const label = `${no.s}${no.n}`, file = stationSign(no, s);
     const text = () => h('span', { class: 'stno-text', title: `역 번호 ${label}` }, label);
-    return file ? iconOr(commonsFile(file, 60), `역 번호 ${label}`, 'stno-img', text) : text();
+    if (!file || signShown.get(file) === null) return text();
+    if (file.startsWith('icons/')) return iconOr(file, `역 번호 ${label}`, 'stno-img', text);
+    const ready = signShown.get(file);
+    const img = h('img', { class: 'stno-img', src: ready || BLANK, alt: `역 번호 ${label}`, title: `역 번호 ${label}`, decoding: 'sync' });
+    if (!ready) loadSign(file).then((url) => { if (url) img.src = url; else img.replaceWith(text()); });
+    return img;
   }
 
   // 普通 → 보통 … (the type NAVITIME gives each ride)
@@ -5111,7 +5145,7 @@
         if (s.fromNo) {
           q.set('no', `${s.fromNo.s}-${s.fromNo.n}`);
           const sign = stationSign(s.fromNo, s);
-          if (sign) q.set('noimg', commonsFile(sign, 120));
+          if (sign) q.set('noimg', sign);
         }
       }
       return h('button', { type: 'button', class: 'tt-btn', title: '이 역의 이 노선 하루 시간표',

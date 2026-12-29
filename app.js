@@ -254,7 +254,7 @@
     return s;
   }
 
-  const TIMES_PER_PAIR = 4;
+  const TIMES_PER_PAIR = 4; // a date
   function cachePut(key, route) {
     route.savedAt = Date.now();
     cache[key] = route;
@@ -263,10 +263,11 @@
       live.sentRoutes.delete(key);
       liveChanged();
     }
-    // keep the latest few departures of one pair
-    const pair = /^(tw8\|[^|]+\|[^|]+)\|/.exec(key)?.[1];
-    if (pair) {
-      const same = Object.keys(cache).filter((k) => k.startsWith(`${pair}|`)).sort((x, y) => (cache[y].savedAt || 0) - (cache[x].savedAt || 0));
+    // keep the latest few departures of one pair on each date (over the whole trip, the same ride every
+    // morning pushed out the first days' routes); old dates go with the 14-day limit in unpackCache
+    const pairDay = key.startsWith(`${TRANSIT_KEY}|`) && /^([^|]+\|[^|]+\|[^|]+\|\d{4}-\d\d-\d\d)T/.exec(key)?.[1];
+    if (pairDay) {
+      const same = Object.keys(cache).filter((k) => k.startsWith(`${pairDay}T`)).sort((x, y) => (cache[y].savedAt || 0) - (cache[x].savedAt || 0));
       same.slice(TIMES_PER_PAIR).forEach((k) => delete cache[k]);
     }
     persistCache();

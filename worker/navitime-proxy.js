@@ -1,5 +1,7 @@
 // Cloudflare Worker for japan-route-map:
 //   GET  /route_transit, /shape_transit  relay to NAVITIME (RapidAPI) with the key kept here
+//   GET  /exits?start=lat,lng&goal=lat,lng&start_time=…   NAVITIME's candidates without shapes, for station
+//                                        exits: kept in KV 60 days for every visitor (keys "ex:<start>|<goal>")
 //   POST /share                          store a shared itinerary (with its routes) in KV → { id }
 //   GET  /share/<id>                     read it back
 //   POST /live                           a live (함께 편집) itinerary → { id }; GET /live/<id> its state,
@@ -59,6 +61,38 @@ async function relay(url, env, origin) {
   const headers = new Headers(corsHeaders(origin));
   for (const h of PASS_HEADERS) { const v = upstream.headers.get(h); if (v) headers.set(h, v); }
   return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+// ── /exits: one NAVITIME call per pair of places, shared by every visitor ──
+// The month's last calls (EXITS_MIN_LEFT) are held back for "NAVITIME 경로도 찾기".
+const EXITS_TTL = 60 * 24 * 3600, EXITS_MIN_LEFT = 100, EXITS_QUOTA_KEY = 'ex-quota';
+async function exits(url, env, origin) {
+  if (!env.RAPIDAPI_KEY) return reply(origin, 'RAPIDAPI_KEY secret is not set', 500);
+  const point = (k) => {
+    const m = /^(\d{2}(?:\.\d+)?),(\d{3}(?:\.\d+)?)$/.exec(url.searchParams.get(k) || '');
+    return m && +m[1] > 20 && +m[1] < 46 && +m[2] > 122 && +m[2] < 154 ? `${(+m[1]).toFixed(5)},${(+m[2]).toFixed(5)}` : null;
+  };
+  const start = point('start'), goal = point('goal'), time = url.searchParams.get('start_time') || '';
+  if (!start || !goal || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(time)) return reply(origin, 'bad request', 400);
+  const kv = env.SHARES, key = `ex:${start}|${goal}`, json = { 'content-type': 'application/json' };
+  const [kept, quota] = kv ? await Promise.all([kv.get(key), kv.get(EXITS_QUOTA_KEY, 'json')]).catch(() => []) : [];
+  if (kept) return reply(origin, kept, 200, json);
+  if (quota && quota.left < EXITS_MIN_LEFT && quota.resetAt > Date.now()) return reply(origin, 'monthly calls nearly used up', 429);
+  const qs = new URLSearchParams({ start, goal, start_time: time, limit: '10', datum: 'wgs84', coord_unit: 'degree' });
+  const upstream = await fetch(`https://${UPSTREAM_HOST}/route_transit?${qs}`, {
+    headers: { 'x-rapidapi-key': env.RAPIDAPI_KEY, 'x-rapidapi-host': UPSTREAM_HOST },
+  });
+  const body = await upstream.text(), headers = {};
+  for (const h of PASS_HEADERS) { const v = upstream.headers.get(h); if (v) headers[h] = v; }
+  let ok = false;
+  try { ok = upstream.ok && Array.isArray(JSON.parse(body).items); } catch { /* not JSON: not kept */ }
+  const left = upstream.headers.get(PASS_HEADERS[2]), reset = Number(upstream.headers.get(PASS_HEADERS[3]));
+  // (a failed write still answers; the pair is asked again next time)
+  if (kv) await Promise.all([
+    ok && kv.put(key, body, { expirationTtl: EXITS_TTL }),
+    left != null && reset > 0 && kv.put(EXITS_QUOTA_KEY, JSON.stringify({ left: Number(left), resetAt: Date.now() + reset * 1000 })),
+  ]).catch((e) => console.log('kv put failed', e.message));
+  return reply(origin, body, upstream.status, headers);
 }
 
 async function saveShare(request, env, origin) {
@@ -379,6 +413,7 @@ export default {
 
     const url = new URL(request.url);
     if (request.method === 'GET' && RELAY_PATHS.has(url.pathname)) return relay(url, env, origin);
+    if (request.method === 'GET' && url.pathname === '/exits') return exits(url, env, origin);
     if (request.method === 'POST' && url.pathname === '/share') return saveShare(request, env, origin);
     if (request.method === 'POST' && url.pathname === '/translate') return translate(request, env, origin);
     if (request.method === 'POST' && url.pathname === '/live') return createLive(request, env, origin);

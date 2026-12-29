@@ -497,6 +497,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
   - **앱**: `detailLineInfo`가 `sk:`(회사 신칸센 마크 `shinkansen-<jre|jrc|jrw|jrk|jrh>.svg`), `op:`(운영사 로고·이름) 처리, 이름이 "본선"뿐이면 회사 붙임(게이큐 본선), 이름 조회 중이면 `wait` → station-detail.js가 마크만 먼저 그리고 2.5초마다 최대 12번 다시(이름 오면 다시 그림).
   - **렉**: 배지 이미지 교체(마크·이름 도착)는 모아서 지도가 멈춘 뒤 한 번에(`swap`/`flushSwaps`; 교체마다 라벨 배치를 다시 하므로). 16번 이동 측정: 50 ms 넘는 프레임 0~3(구내도 끔 0~8과 같은 수준), station-detail.js 자체 1~2 ms.
   - 결과: 배지 5,348, 노선 찾은 승강장 9,482 / 11,320(이전 7,976). 도구 산출: `lines by symbol … by shape … other company …`.
+- v337 출구 조회 호출 줄이기: `ensureNavExits`가 `fetchNavitime` 전체(종점 추가 조회·Google 도보 최대 5번)를 부르던 것을 `fetchNavGates` 한 번으로. 중계 서버를 쓰면 Worker `GET /exits`(두 지점마다 KV에 60일 보관해 방문자 모두가 같이 씀, 월 잔량 100회 미만이면 429), 자기 키를 쓰거나 Worker에 `/exits`가 아직 없으면(404) `/route_transit` 한 번. 공유 보관은 Worker를 다시 배포해야 켜진다. 달이 바뀌어도 옛 잔량 기록 때문에 조회가 계속 막히던 것도 고침. 테스트 `tests/nav-exits.test.mjs`.
 - v337 같은 구간을 여러 날 타면 앞 날짜 경로가 지워지던 것: `cachePut`이 두 지점마다 최근 4개만 남겨서, 5일 이상 같은 구간을 타면 앞 날짜를 다시 조회하고 공유 링크에서도 빠졌다. 이제 날짜마다 4개(`TIMES_PER_PAIR`). 캐시 키·형식은 그대로. 테스트 `tests/route-cache.test.mjs`.
 
 ## 렌더링 최적화 3 (PROTO, 사용자가 준 분석 두 편 적용 → 측정)

@@ -2278,6 +2278,78 @@
     return h('span', { class: 'exit-chip', title: '이 출구로 나가세요' },
       `${ko || jaShow(ja)}로 나가기`, ko && h('span', { class: 'ja' }, ` (${jaShow(ja)})`));
   }
+  // ── entrances and exits for timetable routes, from NAVITIME ──
+  // Transitous and ODPT give no exits, and picking one from the OSM entrances by distance matched
+  // NAVITIME's exit only 16 times in 44 (2026-12-21 check: the exit depends on the line's platform and the
+  // passages, which the data lacks). So for a timetable route the app asks NAVITIME once for the same two
+  // places (one call: no shapes, no extra walking or terminal candidates), keeps each candidate's entrance into its first station and exit
+  // from its last, and shows one only where the timetable route boards / alights at the same station with
+  // the same company. Kept per pair of places (exits don't change with the time); not asked when the
+  // month's NAVITIME calls are nearly used up (the relay's key is shared by everyone using the site).
+  const LS_NAVEXITS = 'jrm:navexits';
+  const navExits = load(LS_NAVEXITS, {});
+  const NAV_EXIT_DAYS = 60, NAV_EXIT_FAILED_DAYS = 3, NAV_EXIT_MIN_QUOTA = 100;
+  const navExitWait = new Set();
+  let navExitChain = Promise.resolve();
+  const navExitKey = (a, b) => [a.lat, a.lng, b.lat, b.lng].map(round5).join(',');
+  // "押上[スカイツリー前]", "大門（東京都）", "なんば〔Osaka Metro〕" → the name alone
+  const gateStation = (n) => stKey(String(n || '').normalize('NFKC').replace(/[[〔(（〈<【].*$/, ''));
+  function navGates(options) {
+    const gates = [];
+    for (const o of options || []) {
+      const rails = o.steps.map((s, i) => [s, i]).filter(([s]) => s.kind === 'rail' && !s.bus && !s.flight);
+      if (!rails.length) continue;
+      const [first, fi] = rails[0], [last, li] = rails.at(-1);
+      const inWalk = o.steps.slice(0, fi).reverse().find((s) => s.kind === 'walk');
+      const outWalk = o.steps.slice(li + 1).find((s) => s.kind === 'walk');
+      if (inWalk?.gateway) gates.push({ side: 'in', st: gateStation(first.from), co: companyKey(rideOperator(first)) || '', gw: inWalk.gateway });
+      if (outWalk?.exit) gates.push({ side: 'out', st: gateStation(last.to), co: companyKey(rideOperator(last)) || '', gw: outWalk.exit });
+    }
+    return gates;
+  }
+  // Through the relay: its /exits, which keeps the answer for every visitor and holds back the last calls
+  // of the month. With one's own key, or a relay without /exits yet: the plain search.
+  async function fetchNavGates(a, b, depMs) {
+    const qs = new URLSearchParams({ start: `${a.lat},${a.lng}`, goal: `${b.lat},${b.lng}`, start_time: fmtLocalIso(depMs) });
+    let json = null;
+    if (naviViaRelay()) {
+      try { json = await naviGet('/exits', qs); } catch (e) { if (e.message !== 'NAVITIME 404: not found') throw e; }
+    }
+    if (!json) {
+      for (const [k, v] of Object.entries({ limit: String(NAVI_CANDIDATES), datum: 'wgs84', coord_unit: 'degree' })) qs.set(k, v);
+      json = await naviGet('/route_transit', qs);
+    }
+    return navGates((json.items || []).map((item) => normalizeNavitime(item, null, a, b, depMs)));
+  }
+  function ensureNavExits(leg) {
+    if (VIEW || MOCK || !leg.a || !leg.b || leg.depMs == null || (!S.rapidKey && !naviViaRelay())) return;
+    const key = navExitKey(leg.a, leg.b), have = navExits[key];
+    const fresh = have && Date.now() - have.at < (have.failed ? NAV_EXIT_FAILED_DAYS : NAV_EXIT_DAYS) * 864e5;
+    if (fresh || navExitWait.has(key)) return;
+    // NAVITIME candidates already fetched for this leg ("NAVITIME 경로도 찾기") answer without a call
+    const known = (cachedRoute(leg.key)?.options || []).filter((o) => o.provider === 'navitime');
+    if (known.length) { navExits[key] = { at: Date.now(), gates: navGates(known) }; store(LS_NAVEXITS, navExits); return; }
+    const quota = load(LS_QUOTA, null);
+    if (quota && quota.remaining < NAV_EXIT_MIN_QUOTA && !(quota.resetAt && quota.resetAt <= Date.now())) return;
+    navExitWait.add(key);
+    navExitChain = navExitChain.then(() => fetchNavGates(leg.a, leg.b, leg.depMs))
+      .then((gates) => { navExits[key] = { at: Date.now(), gates }; })
+      .catch((e) => { console.warn('NAVITIME exits', e); navExits[key] = { at: Date.now(), gates: [], failed: true }; })
+      .finally(() => { navExitWait.delete(key); store(LS_NAVEXITS, navExits); scheduleRender(); });
+  }
+  // the entrance ('in') into / exit ('out') from ride `s`'s station, if NAVITIME gave one for the same
+  // station and company; never a guess between two companies' exits
+  function navGate(leg, s, side) {
+    const gates = navExits[navExitKey(leg.a, leg.b)]?.gates;
+    if (!gates?.length) return null;
+    const name = side === 'in' ? s.from : s.to, st = gateStation(name), ko = stReading(name);
+    const co = companyKey(rideOperator(s)) || '';
+    const same = gates.filter((g) => g.side === side && (g.st === st || (ko && stReading(g.st) === ko)));
+    const hit = same.filter((g) => co && g.co === co);
+    const pick = hit.length ? hit : !co && same.length && same.every((g) => g.gw === same[0].gw) ? same : [];
+    return pick.length && pick.every((g) => g.gw === pick[0].gw) ? pick[0].gw : null;
+  }
+
   function wayJk(dest) {
     if (!dest) return null;
     const parts = jaShow(dest).replace(/\s*方面$/, '').split(/[·・,、]/).map((x) => cleanName(x.trim(), 'station')).filter(Boolean);
@@ -5456,9 +5528,23 @@
       const alts = !VIEW && !custom && routeOptions(leg, b);
       if (alts) lines.push(legLine('alts-line', null, railPiece('link'), alts));
       let ride = 0;
+      const train = (s) => s?.kind === 'rail' && !s.bus && !s.flight;
+      const trainAt = custom ? [] : r.steps.flatMap((s, i) => (train(s) ? [i] : []));
+      const firstTrain = trainAt[0], lastTrain = trainAt.at(-1);
+      // a timetable route's entrance and exit, from NAVITIME (navGate); NAVITIME routes carry their own
+      const gateAt = new Map();
+      if (!custom && ['transitous', 'odpt'].includes(r.provider) && trainAt.length) {
+        ensureNavExits(leg);
+        const inWalk = r.steps.findIndex((s, i) => i < firstTrain && s.kind === 'walk');
+        const outWalk = r.steps.findIndex((s, i) => i > lastTrain && s.kind === 'walk');
+        const gin = inWalk >= 0 && navGate(leg, r.steps[firstTrain], 'in');
+        const gout = outWalk >= 0 && navGate(leg, r.steps[lastTrain], 'out');
+        if (gin) gateAt.set(inWalk, { gateway: gin });
+        if (gout) gateAt.set(outWalk, { exit: gout });
+      }
       if (custom) lines.push(customLine(leg, b));
       else r.steps.forEach((s, stepIndex) => {
-        const row = stepLine(leg, s, b);
+        const row = stepLine(leg, gateAt.has(stepIndex) ? { ...s, ...gateAt.get(stepIndex) } : s, b);
         // a ride: click to bring out that ride on the map (again, Esc or an empty spot of the map: back).
         // The k-th ride is the route's k-th solid line, as in styleRoute (renderMap's `ride` key).
         if (s.kind === 'rail') {

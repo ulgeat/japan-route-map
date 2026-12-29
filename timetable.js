@@ -98,9 +98,9 @@
     P.set('date', e.target.value); P.delete('at'); location.search = P.toString();
   });
 
-  // marks as on the route card: official line mark image, else the symbol in a ring; bus: a bus mark
+  // marks as on the route card: official line mark or company logo, else the symbol as text; bus: a bus mark
   const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, text != null ? { textContent: text } : {});
-  const ring = (sym) => el('span', `lring${sym.length > 1 ? ' sq' : ''}`, sym);
+  const text = (sym) => el('span', 'lmark-text', sym);
   function drawMark(sym) {
     const box = $('#mark');
     if (P.get('bus')) {
@@ -110,27 +110,27 @@
       return;
     }
     const icon = P.get('icon');
-    if (icon && /^icons\/lines\/[\w-]+\.svg$/.test(icon)) {
+    if (icon && /^icons\/(?:lines|operators(?:\/marks)?)\/[\w-]+\.svg$/.test(icon)) {
       const img = el('img');
       img.src = icon; img.alt = sym || '';
-      img.onerror = () => box.replaceChildren(sym ? ring(sym) : el('span', 'lring'));
+      img.onerror = () => box.replaceChildren(text(sym || ''));
       box.replaceChildren(img);
       return;
     }
-    box.replaceChildren(sym ? ring(sym) : el('span', 'lring'));
+    box.replaceChildren(text(sym || ''));
   }
   drawMark(P.get('sym') || '');
-  // station number as on the signs: S 09, Mb 03 (Commons image for Metro / Tobu / Keio / Odakyu, else drawn)
+  // station number as on the signs: S 09, Mb 03 (the company's own sign, from Commons), else as text
   const no = /^([A-Z][A-Za-z]{0,2})-(\d+)$/.exec(P.get('no') || '');
   if (no) {
-    const drawn = () => { const b = el('span', `stno${no[1].length > 1 ? ' sq' : ''}`); b.append(el('b', null, no[1]), el('i', null, no[2])); return b; };
+    const plain = () => el('span', 'stno-text', `${no[1]}${no[2]}`);
     const src = P.get('noimg') || '';
     if (/^https:\/\/commons\.wikimedia\.org\//.test(src)) {
       const img = el('img', 'stno-img');
       img.src = src; img.alt = `${no[1]}${no[2]}`;
-      img.onerror = () => img.replaceWith(drawn());
+      img.onerror = () => img.replaceWith(plain());
       $('#stno').replaceChildren(img);
-    } else $('#stno').replaceChildren(drawn());
+    } else $('#stno').replaceChildren(plain());
   }
 
   // Title: the station's Korean name. Until it is known (Korean dictionary, else the romaji in the

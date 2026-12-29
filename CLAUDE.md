@@ -239,7 +239,7 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
 ## 아이콘
 
 - 노선 마크는 Wikimedia Commons PD 파일을 `icons/lines/<회사>-<기호>.svg`로 저장해 쓴다(`app.js` `LINE_ICON_SETS`). 기호만으로는 회사가 겹치므로(오사카메트로 M 등) 노선·회사 이름이 맞을 때만 쓴다.
-- 역 번호 아이콘은 Commons에 역마다 파일이 있는 회사만 `Special:FilePath`로 불러온다: `Tokyo Metro station G-19.svg`, `Tobu station TS-01.svg`, `Keio station KO-01.svg`, `Odakyu station OH-01.svg`. 도에이·JR·게이세이는 같은 규칙의 파일이 없다.
+- 역 번호 표지는 직접 그리지 않고 Commons의 역별 공식 파일을 `Special:FilePath`로 불러온다(`app.js` `STATION_ICON_SETS`: 회사마다 파일 이름 규칙). 파일이 없는 역은 번호를 글자로만(`.stno-text`). 새 회사를 넣을 때는 `XX-01 station number.png`, `<회사> station XX-01.svg` 두 꼴부터 찾는다.
 - Commons 다운로드는 연락처가 든 User-Agent가 없으면 429로 막힌다.
 
 ## ODPT 시간표 길찾기
@@ -499,6 +499,9 @@ NAVITIME은 추정 시간 기반이라 출발 시각이 달라져도 경로와 �
   - 결과: 배지 5,348, 노선 찾은 승강장 9,482 / 11,320(이전 7,976). 도구 산출: `lines by symbol … by shape … other company …`.
 - v337 출구 조회 호출 줄이기: `ensureNavExits`가 `fetchNavitime` 전체(종점 추가 조회·Google 도보 최대 5번)를 부르던 것을 `fetchNavGates` 한 번으로. 중계 서버를 쓰면 Worker `GET /exits`(두 지점마다 KV에 60일 보관해 방문자 모두가 같이 씀, 월 잔량 100회 미만이면 429), 자기 키를 쓰거나 Worker에 `/exits`가 아직 없으면(404) `/route_transit` 한 번. 공유 보관은 Worker를 다시 배포해야 켜진다. 달이 바뀌어도 옛 잔량 기록 때문에 조회가 계속 막히던 것도 고침. 테스트 `tests/nav-exits.test.mjs`.
 - v337 같은 구간을 여러 날 타면 앞 날짜 경로가 지워지던 것: `cachePut`이 두 지점마다 최근 4개만 남겨서, 5일 이상 같은 구간을 타면 앞 날짜를 다시 조회하고 공유 링크에서도 빠졌다. 이제 날짜마다 4개(`TIMES_PER_PAIR`). 캐시 키·형식은 그대로. 테스트 `tests/route-cache.test.mjs`.
+- v338 마크는 공식 파일만(사용자: "마크는 항상 공식을 참고해야지", 잘된 예 = 도쿄메트로 F15·F16): 앱이 비슷하게 그리던 노선 기호 고리·역 번호 배지(`drawnMark`·`drawnBadge`, 구내도의 색 원, 시간표의 `ring`)를 전부 지웠다. 순서는 공식 노선 마크 → 회사 로고(가로로 길면 `.wide`) → 글자. 역 번호는 도에이 A·I·S·E, JR 동일본, 도큐, 소테쓰, 게이큐, 게이세이, 에노덴, 쇼난모노레일, 미나토미라이 등도 공식 표지를 부른다. 노선 마크 18개 추가(`icons/lines/CREDITS.md`). `__jrmStationLine.marks(s, no)`(`?debug`)로 한 탈것의 마크를 확인. 점검: 540개 노선 모두 마크나 로고가 있음.
+- v338 구내도 전수 점검(사용자: 가마쿠라역 에노덴, "일반화해서"): (1) 승강장 14,611개 중 3,262개(210개 노선)가 기본 청회색 → 일본어 위키백과 노선 문서의 路線色(`tools/line-colours-wiki.json`, `apply-wiki-colours.mjs`)로 683개(60개)까지 줄임; 남은 노선은 문서에 색이 없다. (2) 법정 노선명으로 배정된 승강장 → 실제 표지 노선(센다가야 JC → JB, 센겐다이 TI → TS, 이마미야에비스 난카이 본선 → 고야선 등; 굽기 도구 `RIDDEN_AS`와 신주쿠 1~4·우에노 5·6·다마코 3번선). 모든 노선에 자동으로 적용하면 게이세이나리타·고우·가나메초가 틀리므로 짝 목록만 쓴다. (3) 노선 모양이 자기 승강장 위를 지나던 곳 1,096 / 6,417 → 10: `tools/snap-line-shapes.mjs`가 역 구간을 실제 OSM 선로에 맞춘다(line-shapes 1.26 → 1.77 MB). 앱의 자르기 함수로 2,443개 구간을 전후 비교해 잃은 것 0.
+- 데이터를 다시 만들 때 순서: stations-national·line-shapes → `apply-wiki-colours` → `snap-line-shapes` → `build-line-colours` → `bake-station-detail-colours`. Transitous는 도구의 User-Agent에 앱 이름·버전·연락처를 요구하고 대량 조회를 금한다.
 
 ## 렌더링 최적화 3 (PROTO, 사용자가 준 분석 두 편 적용 → 측정)
 

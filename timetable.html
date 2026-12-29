@@ -21,17 +21,11 @@
     /* line mark like the station signs: white face, line-colour ring (or the official mark image) */
     .mark { flex: none; width: 40px; height: 40px; display: grid; place-items: center; }
     .mark img { width: 40px; height: 40px; object-fit: contain; }
-    .lring { box-sizing: border-box; width: 38px; height: 38px; border: 4px solid var(--line); border-radius: 50%; background: #fff; color: #1c1d21;
-      display: grid; place-items: center; font: 800 16px/1 var(--font); letter-spacing: -0.03em; }
-    .lring.sq { width: auto; min-width: 44px; padding: 0 4px; border-radius: 9px; }
+    .lmark-text { color: var(--muted); font: 700 16px/38px var(--font); }
     .lbus { width: 38px; height: 38px; border-radius: 10px; background: var(--line); display: grid; place-items: center; }
     .lbus svg { width: 24px; height: 24px; fill: var(--ink); }
-    /* station number: S 09 */
-    .stno { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box;
-      width: 30px; height: 30px; margin-right: 8px; border: 2.5px solid var(--line); border-radius: 50%; background: #fff; color: #1c1d21;
-      line-height: 1; vertical-align: -6px; }
-    .stno.sq { width: auto; min-width: 34px; padding: 0 3px; border-radius: 7px; }
-    .stno b { font: 700 9px/1 var(--font); } .stno i { font: 800 12px/1 var(--font); font-style: normal; font-variant-numeric: tabular-nums; margin-top: 1px; }
+    /* station number: the company's sign, else plain text */
+    .stno-text { margin-right: 8px; color: var(--muted); font: 700 14px/1 var(--font); }
     .stno-img { width: 30px; height: 30px; object-fit: contain; margin-right: 8px; vertical-align: -7px; }
     h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
     .sub { color: var(--text-2); font-size: 13px; }
@@ -68,7 +62,7 @@
     /* line mark | station number + name on one line, details under it */
     header { align-items: center; }
     h1 { display: flex; align-items: center; gap: 8px; line-height: 1.2; }
-    h1 .stno, h1 .stno-img { margin-right: 0; vertical-align: 0; flex: none; }
+    h1 .stno-text, h1 .stno-img { margin-right: 0; vertical-align: 0; flex: none; }
     #stno:empty { display: none; }
   </style>
 </head>
@@ -92,6 +86,6 @@
     <p class="foot">실제 시간표 기준 (Transitous, 공개 GTFS 데이터). 지연·운휴는 반영되지 않습니다.</p>
   </main>
   <script src="names.js?v=238"></script>
-  <script src="timetable.js?v=179"></script>
+  <script src="timetable.js?v=338"></script>
 </body>
 </html>

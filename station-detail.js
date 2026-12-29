@@ -82,9 +82,8 @@
     });
   }
   // a line's badge in a station, as Naver's map draws one: the line's mark (the app's own file, the one
-  // the route cards show: `img`), else its symbol white on a disc of its colour with a white rim, and its
-  // name under it in dark letters with a white edge (no box); a line with neither: its name in its colour
-  // on a white tag with a rim of its colour (as "경의중앙")
+  // the route cards show: `img`) and its name under it in dark letters with a white edge (no box); with no
+  // mark file, or while it loads: its name in its colour on a white tag. No sign is ever imitated here.
   const BADGE_D = 26, BADGE_PAD = 3;
   function lineBadge(info, colour, img) {
     const sym = info?.sym || '', name = info?.name || '', col = colour || '#3b82d6';
@@ -111,43 +110,17 @@
         g.fillStyle = '#26292e'; g.fillText(name, cx, y);
       });
     }
-    if (!sym) {
-      const text = name || '노선', size = 13;
-      m.font = `800 ${size * PR}px ${FONT}`;
-      const tw = m.measureText(text).width / PR, H = 24, W = Math.ceil(tw + 14);
-      return canvas((W + pad * 2) * PR, (H + pad * 2) * PR, (g) => {
-        g.scale(PR, PR);
-        roundRect(g, pad + 0.4, pad + 1, W, H, 7); g.fillStyle = 'rgba(0, 0, 0, 0.16)'; g.fill();
-        roundRect(g, pad, pad, W, H, 7); g.fillStyle = '#ffffff'; g.fill();
-        g.lineWidth = 2; g.strokeStyle = col; g.stroke();
-        g.font = `800 ${size}px ${FONT}`; g.fillStyle = col; g.textAlign = 'center';
-        const mm = g.measureText(text);
-        g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
-      });
-    }
-    const symSize = sym.length >= 3 ? 9.5 : sym.length === 2 ? 11 : 13.5, nameSize = 13.5;
-    m.font = `800 ${symSize * PR}px ${FONT}`;
-    const sw = m.measureText(sym).width / PR;
-    m.font = `800 ${nameSize * PR}px ${FONT}`;
-    const nw = name ? m.measureText(name).width / PR : 0;
-    const D = BADGE_D, Dw = Math.max(D, Math.ceil(sw + 11));   // the disc (a capsule round "SMR")
-    const nameH = name ? 19 : 0;
-    const W = Math.max(Dw, Math.ceil(nw + 8)), H = D + nameH;
+    const text = name || sym || '노선', size = 13;
+    m.font = `800 ${size * PR}px ${FONT}`;
+    const tw = m.measureText(text).width / PR, H = 24, W = Math.ceil(tw + 14);
     return canvas((W + pad * 2) * PR, (H + pad * 2) * PR, (g) => {
       g.scale(PR, PR);
-      const x0 = pad + (W - Dw) / 2, cx = pad + W / 2, cy = pad + D / 2;
-      roundRect(g, x0 + 0.4, pad + 1, Dw, D, D / 2); g.fillStyle = 'rgba(0, 0, 0, 0.2)'; g.fill(); // a faint shade
-      roundRect(g, x0, pad, Dw, D, D / 2); g.fillStyle = '#ffffff'; g.fill();                     // the rim
-      roundRect(g, x0 + 2.5, pad + 2.5, Dw - 5, D - 5, (D - 5) / 2); g.fillStyle = col; g.fill();
-      g.font = `800 ${symSize}px ${FONT}`; g.fillStyle = '#ffffff'; g.textAlign = 'center';
-      let mm = g.measureText(sym);
-      g.fillText(sym, cx, cy + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
-      if (!name) return;
-      g.font = `800 ${nameSize}px ${FONT}`;
-      mm = g.measureText(name);
-      const y = pad + D + 2 + mm.actualBoundingBoxAscent;
-      g.lineJoin = 'round'; g.lineWidth = 4; g.strokeStyle = '#ffffff'; g.strokeText(name, cx, y);
-      g.fillStyle = '#26292e'; g.fillText(name, cx, y);
+      roundRect(g, pad + 0.4, pad + 1, W, H, 7); g.fillStyle = 'rgba(0, 0, 0, 0.16)'; g.fill();
+      roundRect(g, pad, pad, W, H, 7); g.fillStyle = '#ffffff'; g.fill();
+      g.lineWidth = 2; g.strokeStyle = col; g.stroke();
+      g.font = `800 ${size}px ${FONT}`; g.fillStyle = col; g.textAlign = 'center';
+      const mm = g.measureText(text);
+      g.fillText(text, pad + W / 2, pad + H / 2 + (mm.actualBoundingBoxAscent - mm.actualBoundingBoxDescent) / 2);
     });
   }
   function groupedBadge(marks, name) {
@@ -166,12 +139,11 @@
           g.drawImage(img, x + (slot - dw) / 2, y + (slot - dh) / 2, dw, dh);
         } else {
           const center = slot / 2;
-          g.beginPath(); g.arc(x + center, y + center, 13, 0, Math.PI * 2);
-          g.fillStyle = colour || STATION; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
-          if (info?.sym) {
-            g.font = `800 ${info.sym.length > 2 ? 9 : 12}px ${FONT}`;
-            g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
-            g.fillText(info.sym, x + center, y + center);
+          if (info?.sym) { // (no mark file: the symbol as text)
+            g.font = `800 ${info.sym.length > 2 ? 11 : 14}px ${FONT}`;
+            g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; g.lineWidth = 3;
+            g.strokeStyle = '#fff'; g.strokeText(info.sym, x + center, y + center);
+            g.fillStyle = colour || STATION; g.fillText(info.sym, x + center, y + center);
           }
         }
       });

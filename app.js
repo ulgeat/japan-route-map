@@ -3022,7 +3022,7 @@
   const SPRITE_H = 36, MARK_CSS_H = 13.8;
   function operatorSprite() {
     return Promise.all([
-        fetch(`icons/operators/sprite.json?v=${SELF_VERSION || 0}`).then((r) => r.json()),
+        fetch(`icons/operators/sprite.json?v=${SELF_VERSION || 0}`).then((r) => r.json()).then((j) => { logoSizes = j; return j; }),
         fetch(`icons/operators/sprite.png?v=${SELF_VERSION || 0}`).then((r) => r.blob()),
     ]).catch((e) => { console.warn('operator sprite', e); return null; });
   }
@@ -3459,7 +3459,9 @@
           return stationsData.lines.map((L, i) => lineColor(i, stationsData.stations.find((st) => st[5].includes(i))));
         };
         // (and the station + line card's timetable: why a line shows no trains)
-        window.__jrmStationLine = { meta: stationLineMeta, departures: stationDepartures, onLine: departuresOnLine, data: () => stationsData, load: () => Promise.all([loadStations(), loadLineShapes()]) };
+        window.__jrmStationLine = { meta: stationLineMeta, departures: stationDepartures, onLine: departuresOnLine, data: () => stationsData, load: () => Promise.all([loadStations(), loadLineShapes()]),
+          // (a ride's line mark and station number, as the route card shows them)
+          marks: (s, no) => h('span', { class: 'st' }, lineMark(s), stationBadge(no, s.color, s)) };
         // (a place added as from a search result, for trying 1안·2안 without the Places API)
         window.__jrmAddStop = (p) => addStop(p);
         window.__jrmKo = { unread: () => [...mapMissing.keys(), ...mapAskedNames], learn: (fresh) => { Object.assign(learned, fresh); koWorker?.postMessage({ names: fresh }); }, worker: () => koWorker };
@@ -4736,7 +4738,7 @@
     { re: /京急|京浜急行/, prefix: 'keikyu', syms: ['KK'] },
     { re: /京王/, prefix: 'keio', syms: ['KO', 'IN'] },
     { re: /東武/, prefix: 'tobu', syms: ['TS', 'TI', 'TN', 'TJ', 'TD'] },
-    { re: /東急/, prefix: 'tokyu', syms: ['TY', 'DT', 'MG', 'OM', 'IK', 'TM'] },
+    { re: /東急/, prefix: 'tokyu', syms: ['TY', 'DT', 'MG', 'OM', 'IK', 'TM', 'SG', 'SH', 'KD'] },
     { re: /小田急/, prefix: 'odakyu', syms: ['OH', 'OE', 'OT'] },
     { re: /東京モノレール/, prefix: 'monorail', syms: ['MO'] },
     { re: /りんかい|東京臨海/, prefix: 'rinkai', syms: ['R'] },
@@ -4744,6 +4746,15 @@
     { re: /相鉄|相模鉄道/, prefix: 'sotetsu', syms: ['SO'] },
     { re: /つくばエクスプレス|首都圏新都市/, prefix: 'tx', syms: ['TX'] },
     { re: /北総/, prefix: 'hokuso', syms: ['HS'] },
+    { re: /江ノ電|江ノ島電鉄/, prefix: 'enoden', syms: ['EN'] },
+    { re: /銚子電/, prefix: 'choshi', syms: ['CD'] },
+    { re: /東葉高速/, prefix: 'toyo', syms: ['TR'] },
+    { re: /みなとみらい|横浜高速鉄道/, prefix: 'minatomirai', syms: ['MM'] },
+    { re: /西武/, prefix: 'seibu', syms: ['SI', 'SS', 'SK', 'ST', 'SW', 'SY'] },
+    { re: /多摩都市モノレール|多摩モノレール/, prefix: 'tamamonorail', syms: ['TT'] },
+    { re: /横浜市営地下鉄|横浜市交通局/, prefix: 'yokohama', syms: ['B', 'G'] },
+    { re: /シーサイドライン/, prefix: 'seaside', syms: ['SL'] },
+    { re: /埼玉高速/, prefix: 'saitama', syms: ['SR'] },
   ];
   function lineIcon(s) {
     const key = lineIconKey(s);
@@ -4833,20 +4844,45 @@
     'meitetsu-CH': '#717071', 'meitetsu-TH': '#D8A50F', 'meitetsu-ST': '#7F1084', 'meitetsu-HM': '#008B41', 'meitetsu-KG': '#008B41',
     'meitetsu-MU': '#654D9D', 'meitetsu-TK': '#D1031F',
     'hanshin-HS': '#1F64B1', 'keihan-KH': '#1D2088', 'hankyu-kobe': '#007AC2', 'hankyu-kyoto': '#34B580', 'hankyu-takarazuka': '#F1662B',
+    'enoden-EN': '#00593E',
     'nankai-main': '#3B73C2', 'nankai-airport': '#534AA8', 'nankai-koya': '#378740', 'nankai-semboku': '#9BB43B',
   };
 
-  // Station-number signs that exist on Commons as one file per station ("Tokyo Metro station G-19.svg").
-  // Toei, JR and Keisei have none there, so they keep the drawn badge.
+  // Station-number signs: the real ones, one file per station on Commons, loaded from there. `file`: how
+  // each company's files are named. A sign with no file (or one that fails to load) shows the number as
+  // plain text; the app never draws an imitation of a sign.
+  const numberFile = (set) => (no) => `${set} ${no.s}-${no.n}.svg`;
   const STATION_ICON_SETS = [
-    { re: /東京メトロ|東京地下鉄/, name: 'Tokyo Metro station' },
-    { re: /東武/, name: 'Tobu station' },
-    { re: /京王/, name: 'Keio station' },
-    { re: /小田急/, name: 'Odakyu station' },
+    { re: /東京メトロ|東京地下鉄/, file: numberFile('Tokyo Metro station') },
+    { re: /東武/, file: numberFile('Tobu station') },
+    { re: /京王/, file: numberFile('Keio station') },
+    { re: /小田急/, file: numberFile('Odakyu station') },
+    { re: /都営|東京都交通局/, syms: ['A', 'I', 'S', 'E'], file: numberFile('Toei Subway station') },
+    { re: /東急/, file: numberFile('Tokyu station') },
+    { re: /湘南モノレール/, syms: ['SMR'], file: (no) => `Shonan SMR${Number(no.n)}.svg` },
+    { re: /みなとみらい|横浜高速鉄道/, syms: ['MM'], file: numberFile('Minatomirai station') },
+    { re: /東京モノレール/, syms: ['MO'], file: (no) => `Tokyo Monorail MO-${no.n} station number.png` },
+    { re: /^JR|JR東日本|東日本旅客鉄道/, jrEast: true, syms: ['JY', 'JC', 'JB', 'JK', 'JA', 'JS', 'JE', 'JJ', 'JT', 'JO', 'JU', 'JH', 'JN', 'JL', 'JM', 'JI'],
+      file: (no) => `JR ${no.s}-${no.n} station number.png` },
+    { re: /江ノ電|江ノ島電鉄/, syms: ['EN'], file: (no) => `EN-${no.n} station number.png` },
+    { re: /相鉄|相模鉄道/, syms: ['SO'], file: (no) => `SO-${no.n} station number.png` },
+    { re: /北総/, syms: ['HS'], file: (no) => `HS-${no.n} station number.png` },
+    { re: /埼玉新都市交通|ニューシャトル/, syms: ['NS'], file: (no) => `NS-${no.n} station number.png` },
+    { re: /都電|さくらトラム|都営|東京都交通局/, syms: ['SA'], file: (no) => `SA-${no.n} station number.png` },
+    { re: /シーサイドライン/, syms: ['SL'], file: (no) => `SL-${no.n} station number.png` },
+    { re: /銚子電/, syms: ['CD'], file: (no) => `CD-${no.n} station number.png` },
+    { re: /京急|京浜急行/, syms: ['KK'], file: (no) => `KK-${no.n} station number.png` },
+    { re: /京成|成田スカイアクセス/, syms: ['KS'], file: (no) => `KS-${no.n} station number.png` },
+    { re: /ゆりかもめ/, syms: ['U'], file: (no) => `U-${no.n} station number.png` },
   ];
+  function stationSign(no, s) {
+    const who = `${s?.line || ''} ${s?.company || ''}`.normalize('NFKC');
+    const set = STATION_ICON_SETS.find((x) => x.re.test(who) && (!x.syms || x.syms.includes(no.s)) && !(x.jrEast && OTHER_JR.test(rideOperator(s))));
+    return set ? set.file(no) : null;
+  }
   const commonsFile = (file, px) => `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file.replace(/ /g, '_'))}?width=${px}`;
 
-  // An <img> that swaps itself for the drawn fallback if the file can't be loaded.
+  // An <img> that swaps itself for the plain text if the file can't be loaded.
   function iconOr(src, alt, cls, fallback) {
     return h('img', {
       class: cls, src, alt, title: alt, loading: 'lazy', decoding: 'async',
@@ -4854,18 +4890,16 @@
     });
   }
 
-  // Always returns a mark (an empty ring when the symbol is unknown) so every ride's text starts
-  // at the same column.
-  // the line's symbol in a ring of its colour; a line with neither symbol nor operator logo gets the
-  // first letter of its name, never an empty ring
-  function drawnMark(s) {
+  // A line with no official mark and no company logo: its symbol, else the first letter of its name, as
+  // plain text in the line's colour. No ring or box: that would pass for a sign the company does not have.
+  function textMark(s) {
     let sym = lineSymbol(s) || '';
     if (!sym) {
       const n = String(koOf(cleanName(s.line || '', 'line'), 'line') || cleanName(s.line || '', 'line'))
         .replace(OPERATOR_PREFIX, '').replace(/^JR\s*/, '').trim();
       sym = [...n][0] || '';
     }
-    return h('span', { class: `lmark${sym.length > 1 ? ' sq' : ''}`, style: `--c:${s.color}`, 'aria-hidden': 'true' }, sym);
+    return h('span', { class: 'lmark-text', 'aria-hidden': 'true' }, sym);
   }
   // ── flights ──
   // NAVITIME's domestic flights carry no airline or flight number ("航空各社"), estimated times and
@@ -4952,9 +4986,16 @@
     if (s.bus) return busMark();
     if (s.flight) return planeMark();
     const src = lineIcon(s);
-    if (src) return iconOr(src, lineSymbol(s), 'lmark-img', () => drawnMark(s));
-    const logo = !lineSymbol(s) && operatorLogoKey(s);
-    return logo ? iconOr(logo, '', 'lmark-img', () => drawnMark(s)) : drawnMark(s);
+    if (src) return iconOr(src, lineSymbol(s), 'lmark-img', () => textMark(s));
+    const logo = operatorLogoKey(s);
+    return logo ? iconOr(logo, '', `lmark-img${wideLogo(logo) ? ' wide' : ''}`, () => textMark(s)) : textMark(s);
+  }
+  // a company logo much wider than tall (湘南モノレール's M, KEIO) gets a wider box than a line's mark. The
+  // shapes are the operator sprite's (every logo at 36 px high), fetched when the map starts.
+  let logoSizes = null;
+  function wideLogo(src) {
+    const size = logoSizes?.[String(src).replace(/^.*\//, '').replace(/\.svg$/, '')];
+    return !!size && size.width / size.height > 1.9;
   }
   // A ride with no line symbol (named trains: はるか) shows its operator's logo instead of an empty
   // ring. The per-trip feed names every JR company just "JR": which one comes from the station data
@@ -4980,17 +5021,11 @@
     }
     return null;
   }
-  function drawnBadge(no, color) {
-    return h('span', { class: `stno${no.s.length > 1 ? ' sq' : ''}`, style: `--c:${color}`, title: `역 번호 ${no.s}${no.n}` },
-      h('span', { class: 'stno-s' }, no.s), h('span', { class: 'stno-n' }, no.n));
-  }
   function stationBadge(no, color, s) {
     if (!no) return null;
-    const who = `${s?.line || ''} ${s?.company || ''}`.normalize('NFKC');
-    const set = STATION_ICON_SETS.find((x) => x.re.test(who));
-    return set
-      ? iconOr(commonsFile(`${set.name} ${no.s}-${no.n}.svg`, 48), `역 번호 ${no.s}${no.n}`, 'stno-img', () => drawnBadge(no, color))
-      : drawnBadge(no, color);
+    const label = `${no.s}${no.n}`, file = stationSign(no, s);
+    const text = () => h('span', { class: 'stno-text', title: `역 번호 ${label}` }, label);
+    return file ? iconOr(commonsFile(file, 60), `역 번호 ${label}`, 'stno-img', text) : text();
   }
 
   // 普通 → 보통 … (the type NAVITIME gives each ride)
@@ -5070,14 +5105,13 @@
       // the same marks as the route card: official line mark, station number (S 09)
       if (s.bus) q.set('bus', '1');
       else {
-        const icon = lineIcon(s), sym = lineSymbol(s);
+        const icon = lineIcon(s) || operatorLogoKey(s), sym = lineSymbol(s);
         if (icon) q.set('icon', icon);
         if (sym) q.set('sym', sym);
         if (s.fromNo) {
           q.set('no', `${s.fromNo.s}-${s.fromNo.n}`);
-          const who = `${s.line || ''} ${s.company || ''}`.normalize('NFKC');
-          const set = STATION_ICON_SETS.find((x) => x.re.test(who));
-          if (set) q.set('noimg', commonsFile(`${set.name} ${s.fromNo.s}-${s.fromNo.n}.svg`, 96));
+          const sign = stationSign(s.fromNo, s);
+          if (sign) q.set('noimg', commonsFile(sign, 120));
         }
       }
       return h('button', { type: 'button', class: 'tt-btn', title: '이 역의 이 노선 하루 시간표',
@@ -5244,14 +5278,14 @@
     const { short, full } = shortLine(s);
     const sym = lineSymbol(s);
     // white face with line-colour letters; a light line colour (総武線 yellow) gets dark letters instead
-    const mark = () => h('span', { class: `pill-mark${sym.length > 1 ? ' sq' : ''}`, style: `color:${inkFor(s.color) === '#fff' ? s.color : '#1c1d21'}` }, sym);
+    const mark = () => h('span', { class: 'pill-mark', style: `color:${inkFor(s.color) === '#fff' ? s.color : '#1c1d21'}` }, sym);
     const src = lineIcon(s), train = !!trainMark(s);
-    const logo = !sym && !src && operatorLogoKey(s);
+    const logo = !src && operatorLogoKey(s);
     return h('span', { class: 'pill', title: full, style: `background:${s.color};color:${inkFor(s.color)}` },
       // a train's own mark (N'EX, square) sits on a small white plate like the operator logos
       src && train ? h('img', { class: 'pill-op', src, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() })
-        : sym ? (src ? iconOr(src, sym, 'pill-icon', mark) : mark())
-          : logo && h('img', { class: 'pill-op', src: logo, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }),
+        : src ? iconOr(src, sym, 'pill-icon', mark)
+          : logo ? h('img', { class: 'pill-op', src: logo, alt: '', 'aria-hidden': 'true', onerror: (e) => e.currentTarget.remove() }) : sym && mark(),
       short);
   }
 
@@ -6980,6 +7014,9 @@
       // OpenStreetMap's "JR常磐線" (the line through 日暮里, 上野) says JL, the local line on the Chiyoda
       // line that never comes here: it is JJ
       if (L.n === 'JR常磐線' && L.ref === 'JL') L.ref = 'JJ';
+      // operators cut short or since merged: the companies whose marks these lines carry
+      if (L.op === '四日市') L.op = '四日市あすなろう鉄道';
+      if (L.op === '泉北高速鉄道') L.op = '南海電気鉄道';
       if (!BAD.test(L.op || '')) return;
       if (/^西武/.test(L.n)) L.op = '西武鉄道';
       else if (/^名古屋鉄道|^名鉄/.test(L.n)) L.op = '名古屋鉄道';
@@ -7086,7 +7123,7 @@
     // (where the line is, for the marks of a region: the badge's station, else the line's first)
     const step = lineStep(L, S && S[5].includes(idx) ? S : stationsData.stations.find((x) => x[5].includes(idx)));
     const sym = lineSymbol(step) || '';
-    return { sym, name, lineName, wait, icon: lineIcon(step) || (!sym && operatorLogoKey(step)) || null };
+    return { sym, name, lineName, wait, icon: lineIcon(step) || operatorLogoKey(step) || null };
   }
   // a station of the data as a place card opens it (no Google lookup)
   function stationPlace(st) {

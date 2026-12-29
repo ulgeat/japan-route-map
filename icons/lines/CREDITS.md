@@ -178,3 +178,28 @@ Wikimedia Commons에서 그대로 내려받았습니다. CC BY-SA / CC BY 파일
 - `shinkansen-jrw.svg` ← [Shinkansen jrw.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrw.svg) (CC BY-SA 4.0, 저작자: 西日本旅客鉄道)
 - `shinkansen-jrk.svg` ← [Shinkansen jrk.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrk.svg) (CC BY-SA 4.0, 저작자: Mliu92)
 - `shinkansen-jrh.svg` ← [Shinkansen jrh.svg](https://commons.wikimedia.org/wiki/File:Shinkansen_jrh.svg) (CC BY-SA 4.0, 저작자: KANAO22)
+
+## 추가 노선 마크 (2026-12-29)
+
+- `choshi-CD.svg` ← [Number prefix Choshi.svg](https://commons.wikimedia.org/wiki/File:Number_prefix_Choshi.svg) (Public domain)
+- `enoden-EN.svg` ← [Number prefix Enoden.svg](https://commons.wikimedia.org/wiki/File:Number_prefix_Enoden.svg) (Public domain)
+- `minatomirai-MM.svg` ← [Number prefix Minatomirai.svg](https://commons.wikimedia.org/wiki/File:Number_prefix_Minatomirai.svg) (Public domain)
+- `saitama-SR.svg` ← [Saitama Stadium Line symbol.svg](https://commons.wikimedia.org/wiki/File:Saitama_Stadium_Line_symbol.svg) (Public domain)
+- `seaside-SL.svg` ← [Yokohama Seaside Line Symbol.svg](https://commons.wikimedia.org/wiki/File:Yokohama_Seaside_Line_Symbol.svg) (Public domain)
+- `seibu-SI.svg` ← [SeibuIkebukuro.svg](https://commons.wikimedia.org/wiki/File:SeibuIkebukuro.svg) (CC BY-SA 4.0, 저작자: Hide1228 / Syohei Arai (talk))
+- `seibu-SK.svg` ← [SeibuKokubunji.svg](https://commons.wikimedia.org/wiki/File:SeibuKokubunji.svg) (CC BY-SA 4.0, 저작자: Kaze315 / ButuCC)
+- `seibu-SS.svg` ← [SeibuShinjuku.svg](https://commons.wikimedia.org/wiki/File:SeibuShinjuku.svg) (CC BY-SA 4.0, 저작자: Hide1228 / Syohei Arai (talk))
+- `seibu-ST.svg` ← [SeibuTamako.svg](https://commons.wikimedia.org/wiki/File:SeibuTamako.svg) (CC BY-SA 4.0, 저작자: Kaze315 / ButuCC)
+- `seibu-SW.svg` ← [SeibuTamagawa.svg](https://commons.wikimedia.org/wiki/File:SeibuTamagawa.svg) (CC BY-SA 4.0, 저작자: Kaze315 / ButuCC)
+- `seibu-SY.svg` ← [SeibuYamaguchi.svg](https://commons.wikimedia.org/wiki/File:SeibuYamaguchi.svg) (CC BY-SA 4.0, 저작자: Kaze315 / ButuCC)
+- `tamamonorail-TT.svg` ← [Tama Monorail Line symbol.svg](https://commons.wikimedia.org/wiki/File:Tama_Monorail_Line_symbol.svg) (CC BY-SA 4.0, 저작자: Tokyo Tama Intercity Monorail Co., Ltd.)
+- `tokyu-KD.svg` ← [Tokyu KD line symbol.svg](https://commons.wikimedia.org/wiki/File:Tokyu_KD_line_symbol.svg) (Public domain)
+- `tokyu-SG.svg` ← [Tokyu SG line symbol.svg](https://commons.wikimedia.org/wiki/File:Tokyu_SG_line_symbol.svg) (Public domain)
+- `tokyu-SH.svg` ← [Tokyu SH line symbol.svg](https://commons.wikimedia.org/wiki/File:Tokyu_SH_line_symbol.svg) (Public domain)
+- `toyo-TR.svg` ← [Number prefix Toyo-Rapid.svg](https://commons.wikimedia.org/wiki/File:Number_prefix_Toyo-Rapid.svg) (Public domain)
+- `yokohama-B.svg` ← [Yokohama Municipal Subway Blue Line symbol.svg](https://commons.wikimedia.org/wiki/File:Yokohama_Municipal_Subway_Blue_Line_symbol.svg) (Public domain)
+- `yokohama-G.svg` ← [Yokohama Municipal Subway Green Line symbol.svg](https://commons.wikimedia.org/wiki/File:Yokohama_Municipal_Subway_Green_Line_symbol.svg) (Public domain)
+
+## 역 번호 표지
+
+역 번호 표지는 저장하지 않고 Commons에서 바로 불러온다(파일 이름 규칙은 `app.js` `STATION_ICON_SETS`). 저작자와 이용 조건은 파일마다 Commons 문서에 있다. 확인한 것: 도쿄메트로·도에이·도큐·쇼난모노레일은 퍼블릭 도메인, 에노덴(`EN-01 station number.png` …)은 CC BY-SA 4.0, 저작자 CrossHatch.

@@ -334,13 +334,18 @@ function shinkansen(label, pt) {
 }
 // Overrides use published platform floors and track numbers. A through service keeps
 // both physical line names where the operator lists a shared platform.
-function publishedPlatformLines(station, ref, floors, pt) {
+function publishedPlatformLines(station, ref, floors, pt, osm) {
   // Shiodome's B3 platform is the Oedo Line. The elevated Yurikamome follows the same corridor.
   // https://www.kotsu.metro.tokyo.jp/subway/stations/shiodome.html
   if (station === '汐留' && floors.includes('|-3|')) {
     const line = national.lines.findIndex((L) => L.n === '都営大江戸線');
     return line >= 0 ? [line] : [];
   }
+  // platforms whose nearest named track is a neighbour's: 新宿 1~4 (埼京線・湘南新宿ライン, not the 山手線
+  // beside them), 上野 5・6 (宇都宮線・高崎線), 多摩湖 3 (山口線)
+  const mapped = { 'way/155285254': ['湘南新宿ライン', 'JR埼京線'], 'way/155285270': ['湘南新宿ライン', 'JR埼京線'],
+    'way/175222081': ['JR宇都宮線', 'JR高崎線'], 'way/1408941839': ['西武山口線'] }[osm];
+  if (mapped) return mapped.map((name) => national.lines.findIndex((L) => L.n === name)).filter((i) => i >= 0);
   const tracks = ref.split(/[;:・,]/).map((r) => Number(r.trim()));
   if (!tracks.length || tracks.some((n) => !Number.isInteger(n) || n <= 0)) return [];
   const published = {
@@ -393,7 +398,7 @@ function shapeLine(pt, dir, cand) {
 }
 const colour = new Map();  // osm id → colour
 const linesOf = new Map(); // platform osm id → its lines (the app's line index, or 'jr:<company>'), the first its colour's
-const platCentre = new Map(), platBox = new Map();
+const platCentre = new Map(), platBox = new Map(), publishedPlatforms = new Set();
 const how = { ref: 0, name: 0, n02: 0, colour: 0, shinkansen: 0, shape: 0, edge: 0, track: 0, jr: 0 };
 for (const [id, s] of sums) {
   if (s.kind !== 'platform' || !s.n) continue;
@@ -408,8 +413,9 @@ for (const [id, s] of sums) {
   const tr = nearTrack(pt, 40, false, dir, s.floors) || nearTrack(pt, 25, false, dir);
   const ctr = tr?.color ? tr : nearTrack(pt, 40, true, dir);
   const edges = dir != null ? edgeTracks(s, b, dir) : [];
-  const lines = publishedPlatformLines(near[0]?.[0], s.ref, s.floors, pt);
+  const lines = publishedPlatformLines(near[0]?.[0], s.ref, s.floors, pt, id);
   const published = lines.length > 0;
+  if (published) publishedPlatforms.add(id);
   // (the nearest track first; one with no name, a siding, gives way to those along its edges)
   if (!lines.length) for (const t of [...edges, tr]) {
     const sk = shinkansen(t?.label, pt), f = sk != null ? [sk, 'shinkansen'] : trackLine(t, cand);
@@ -519,6 +525,47 @@ const platformStations = new Map(); // platform id → (line → station), verif
     if (PROBE && dist(pt, PROBE) < 400) console.log(id, 'drawn from N02 | lines', lines.map((l) => (typeof l === 'number' ? `${l}:${national.lines[l].n}` : l)).join(' + '), c);
   }
   console.log(`platforms drawn from N02 ${generated.length} (left out, mapped already ${skipped})`);
+}
+
+// ── the line its trains are known by ──
+// N02 and OSM name some tracks by the line's legal name, the signs by the line people ride: 千駄ケ谷 stands on
+// the 中央線 but only 中央・総武緩行線 trains stop (JB, not JC), せんげん台 is the スカイツリーライン's (TS, not
+// 伊勢崎線's TI), 今宮戎 the 南海高野線's. For these pairs only, a platform given the first line at a station
+// where that line does not stop takes the second, if it stops there and its route runs along the platform.
+// (Not for every line: a station's list can lack one of its lines, 京成成田's 京成本線 or 要町's 副都心線.)
+{
+  const RIDDEN_AS = [
+    ['伊勢崎線', '東武スカイツリーライン'], ['JR中央線', 'JR中央・総武緩行線'], ['JR根岸線', 'JR京浜東北線・根岸線'],
+    ['JR武蔵野線', 'JR京浜東北線・根岸線'], ['JR南武線', 'JR南武線浜川崎支線'], ['JR成田線', 'JR成田線 我孫子支線'],
+    ['JR阪和線', 'JR阪和線東羽衣支線'], ['東北新幹線', 'JR宇都宮線'], ['東北新幹線', 'JR埼京線'],
+    ['南海本線', '南海電気鉄道高野線'], ['南海電気鉄道高野線', '南海電気鉄道汐見橋線'],
+    ['京成本線', '京成電鉄 京成本線'], ['伊予鉄道城南線', '伊予鉄道城北線'],
+  ];
+  const shapeDist = (pt, li) => {
+    let best = Infinity;
+    around(shapeSegs, pt, ([a, b, l]) => { if (l === li) best = Math.min(best, segDist(pt, a, b)); });
+    return best;
+  };
+  let changed = 0;
+  for (const [id, lines] of linesOf) {
+    const li = lines[0], pt = platCentre.get(id);
+    if (typeof li !== 'number' || publishedPlatforms.has(id)) continue;
+    const pairs = RIDDEN_AS.filter(([legal]) => national.lines[li].n === legal);
+    const near = pairs.length ? stationsNear(pt, 250) : [];
+    if (!near.length) continue;
+    const reach = Math.max(120, dist(pt, [near[0][4], near[0][3]]) + 60);
+    const serves = near.filter((st) => dist(pt, [st[4], st[3]]) <= reach).flatMap((st) => st[5]);
+    if (serves.includes(li)) continue;
+    const to = serves.find((i) => pairs.some(([, name]) => national.lines[i].n === name) && shapeDist(pt, i) <= 20);
+    if (to == null) continue;
+    linesOf.set(id, [to, ...lines.slice(1).filter((l) => l !== to)]);
+    colour.set(id, lineColourFor(to) || STATION);
+    const st = platformStations.get(id)?.get(li);
+    if (st != null) platformStations.get(id).set(to, st);
+    changed++;
+    if (process.argv.includes('--list')) console.log(`  ${near[0][0]}: ${national.lines[li].n} -> ${national.lines[to].n}`);
+  }
+  console.log(`platforms given the line that stops there ${changed}`);
 }
 
 // each exit's badge, as station-detail.js draws it (xk: the text, "!" after it when closed), so exits of
